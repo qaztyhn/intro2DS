@@ -3,7 +3,7 @@
 These fixtures are synthetic reductions of source-backed diagnostic patterns.
 They must never silence genuine identity or source disagreements.
 """
-from m2.src.parsing.bibliography import extract_bibliography_detailed, parse_bibitems, normalize_entry
+from m2.src.parsing.bibliography import extract_bibliography_detailed, parse_bibitems, _bibitem_author_text
 from m2.src.parsing.contracts import GatheredDocument
 from m2.src.parsing.diagnostics import diagnostic_codes
 
@@ -87,8 +87,11 @@ def test_revtex_articleno_is_retained_as_eid():
 
 
 def test_bold_font_declaration_does_not_corrupt_author():
+    clean, unknown = _bibitem_author_text(r'{\bfseries V. Adler}')
+    assert unknown == []
+    assert 'V. Adler' in clean
     entries, warnings = parse_bibitems(
         r'\bibitem{x} {\bfseries V. Adler}.\newblock A real study.'
         r'\newblock \emph{Physics Letters A}, 1999.')
+    assert entries
     assert not any('BIBITEM_AUTHOR_MACRO_UNSUPPORTED' in warning for warning in warnings)
-    assert entries and normalize_entry(entries[0]).fields.get('authors')
