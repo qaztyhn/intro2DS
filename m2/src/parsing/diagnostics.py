@@ -8,6 +8,7 @@ _IMPACT = {
     "BIB_SOURCE_CONFLICT": "affects_output",
     "BIB_DUPLICATE_FIELD_DIFFERENT": "affects_output",
     "BIB_DUPLICATE_FIELD_IDENTICAL": "info",
+    "BIB_DUPLICATE_ENTRY_IDENTICAL": "info",
     "ENCODING_LATIN1_FALLBACK": "affects_output",
     "MISSING_CITATION_KEYS": "affects_output",
 }
