@@ -19,7 +19,7 @@ _IMPACT = {
     "BIB_UNIFY_MISSING_KEY": "affects_output",
     "BIB_UNIFY_POSSIBLE_DUPLICATE": "info",
     "DEDUP_STRUCTURAL_OCCURRENCE": "info",
-    "DEDUP_CYCLE_AVOIDED": "affects_output",
+    "DEDUP_CYCLE_AVOIDED": "info",
     "DEDUP_UNKNOWN_KIND": "affects_output",
 }
 
