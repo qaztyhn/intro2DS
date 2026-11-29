@@ -1811,16 +1811,19 @@ def _unify_equivalent(name: str, old: object, new: object,
         return (bool(_entry_identity(old_entry, new_entry))
                 and _UNIFY_JOURNAL_NAMES.get(a, a) == _UNIFY_JOURNAL_NAMES.get(b, b))
     if name == "title":
-        # Keep semantic changes such as f(R) -> f(r) visible. This restricted
-        # equivalence covers a verified isotope-superscript presentation only.
+        # Folded titles can differ only in punctuation, capitalization, or
+        # accidental whitespace ("Thermodynamicsfrom" versus "Thermodynamics from").
+        # Do not fold math expressions indiscriminately: f(R) and f(r) may
+        # denote different things, so mathematical markup needs its own rule.
         a, b = str(old), str(new)
+        if not (("$" in a or "$" in b or "\\" in a or "\\" in b)
+                or (not _alnum(a) or _alnum(a) != _alnum(b))):
+            return True  # same already-merged work; textual presentation only
         if not (_UNIFY_ISOTOPE.search(a) or _UNIFY_ISOTOPE.search(b)):
             return False
         strip_isotope = lambda s: _UNIFY_ISOTOPE.sub(lambda m: m.group(1), s)
         if _alnum(strip_isotope(a)) != _alnum(strip_isotope(b)):
             return False
-        # Matching formatting alone is insufficient without bibliographic
-        # identity. Permit matching author+year when no DOI was supplied.
         same_year = (old_entry.fields.get("year") is not None
                      and old_entry.fields.get("year") == new_entry.fields.get("year"))
         left_authors = old_entry.fields.get("authors") or []
