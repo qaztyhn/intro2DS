@@ -226,3 +226,36 @@ def test_merge_variants_preserve_selected_and_unselected_provenance_without_dupl
     assert sum(v["selected"] for v in variants) == 1
     assert next(v["value"] for v in variants if v["selected"]) == "Science"
     assert {(v["version"], v["citation_key"]) for v in variants} == {(1, "a"), (2, "b")}
+
+
+def test_unanchored_reference_is_stably_ambiguous_in_all_input_orders():
+    import itertools
+
+    a = item("A", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020, eprint="1512.03385")
+    c = item("C", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020)
+    d = item("D", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020, eprint="9999.99999")
+    for order in itertools.permutations([a, c, d]):
+        result = unify_bibliography("x", {1: list(order)})
+        assert len(result.entries) == 2
+        assert result.key_mapping[1]["A"] != result.key_mapping[1]["D"]
+        assert result.key_mapping[1]["C"] == result.key_mapping[1]["A"]
+        assert any("BIB_UNIFY_AMBIGUOUS_MATCH" in message
+                   and "key 'C'" in message for message in result.warnings)
+
+
+def test_ambiguous_unanchored_reference_stable_across_multiple_versions():
+    c = item("C", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020)
+    a = item("A", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020, eprint="1512.03385")
+    d = item("D", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020, eprint="9999.99999")
+    r = unify_bibliography("x", {1: [c], 2: [d, a]})
+    assert len(r.entries) == 2
+    assert r.key_mapping[1]["C"] == r.key_mapping[2]["A"]
+    assert r.key_mapping[2]["A"] != r.key_mapping[2]["D"]
+    assert any("stage=bib_unify v1: BIB_UNIFY_AMBIGUOUS_MATCH" in m
+               for m in r.warnings)
