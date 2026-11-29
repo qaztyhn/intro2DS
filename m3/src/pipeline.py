@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pyarrow as pa
@@ -17,9 +18,6 @@ import yaml
 
 from m3.src.contracts import SCHEMAS
 from m3.src.export import DatasetInputs, check_dataset, export_dataset
-
-STAGES = ("catalog", "pairs", "labels", "splits", "train", "predict", "export")
-
 
 # ---------------------------------------------------------------- tiện ích chung
 def load_config(path) -> dict:
@@ -97,13 +95,22 @@ def stage_export(cfg: dict, args) -> Path:
     m2, work = Path(cfg["paths"]["m2_dir"]), Path(cfg["paths"]["work_dir"])
     ids = member_publication_ids(read_table(find_table(work, "assignments")), args.member)
 
-    pred_path = next((p for p in (work / "predictions.parquet", work / "predictions") if p.exists()), None)
-    try:
-        labels = read_table(find_table(work, "labels"))
-    except FileNotFoundError:
-        if args.predictions_scope == "labeled_only":
-            raise
-        labels = SCHEMAS["labels"].empty_table()
+    labeling_dir = args.labeling_dir or work
+    model_dir = args.model_dir or work
+    if args.preview:
+        try:
+            predictions = read_table(find_table(model_dir, "predictions"))
+        except FileNotFoundError:
+            predictions = None
+        try:
+            labels = read_table(find_table(labeling_dir, "labels"))
+        except FileNotFoundError:
+            if args.predictions_scope == "labeled_only":
+                raise
+            labels = SCHEMAS["labels"].empty_table()
+    else:
+        predictions = read_table(find_table(model_dir, "predictions"))
+        labels = read_table(find_table(labeling_dir, "labels"))
 
     inputs = DatasetInputs(
         papers=read_table(find_table(work, "papers")),
@@ -111,48 +118,57 @@ def stage_export(cfg: dict, args) -> Path:
         elements=read_table(find_table(m2, "elements")),
         hierarchy=read_table(find_table(m2, "hierarchy")),
         bibtex=read_table(find_table(m2, "bibtex")),
-        splits=read_table(find_table(work, "splits")),
+        splits=read_table(find_table(labeling_dir, "splits")),
         labels=labels,
-        predictions=read_table(pred_path) if pred_path else None,
+        predictions=predictions,
     )
 
     stage_dir = Path(cfg["paths"]["output_dir"]) / args.run_id / f"export_{args.member}"
+    if stage_dir.exists():
+        raise FileExistsError(stage_dir)
+    stage_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".export-", dir=stage_dir.parent) as temp:
+        staging = Path(temp) / stage_dir.name
+        dataset = staging / "dataset"
+        result = export_dataset(inputs, output_dir=dataset, publication_ids=ids,
+                                rows_per_shard=args.rows_per_shard, predictions_scope=args.predictions_scope,
+                                preview=args.preview)
+        report = check_dataset(dataset, publication_ids=ids, preview=args.preview)
+        if not report["ok"]:
+            raise ValueError(f"[check_dataset] {report['n_errors']} lỗi, ví dụ: {report['errors'][:5]}")
+        write_manifest(staging / "manifest.json", stage="export", seed=cfg["seed"], run_id=args.run_id,
+                       files_root=dataset,
+                       extra={"member": args.member, "n_publications": len(ids), "preview": args.preview,
+                              "predictions_scope": args.predictions_scope, "row_counts": result.row_counts})
+        staging.rename(stage_dir)
     dataset_dir = stage_dir / "dataset"
-    result = export_dataset(inputs, output_dir=dataset_dir, publication_ids=ids,
-                            rows_per_shard=args.rows_per_shard, predictions_scope=args.predictions_scope)
-    report = check_dataset(dataset_dir, publication_ids=ids)
-    if not report["ok"]:
-        raise ValueError(f"[check_dataset] {report['n_errors']} lỗi, ví dụ: {report['errors'][:5]}")
-    write_manifest(stage_dir / "manifest.json", stage="export", seed=cfg["seed"], run_id=args.run_id,
-                   files_root=dataset_dir,
-                   extra={"member": args.member, "n_publications": len(ids),
-                          "predictions_scope": args.predictions_scope, "row_counts": result.row_counts})
     print(f"Đã xuất {dataset_dir}: {result.row_counts}")
     return dataset_dir
 
 
-STAGE_FUNCS = {"export": stage_export}
-
-
 # ---------------------------------------------------------------- CLI
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Pipeline M3")
-    p.add_argument("--stage", required=True, choices=STAGES)
+    p = argparse.ArgumentParser(description="Xuất dataset M3 từ kết quả labeling và run_tv3")
+    p.add_argument("--stage", required=True, choices=("export",))
     p.add_argument("--config", required=True)
     p.add_argument("--run-id", required=True, help="tên lần chạy, mỗi lần xuất cần một run-id mới")
     p.add_argument("--member", help="member_id của người cần xuất lát cắt (stage export)")
-    p.add_argument("--predictions-scope", default="all_entries", choices=("all_entries", "labeled_only"))
+    p.add_argument("--labeling-dir", type=Path, help="Thư mục chứa labels/splits, mặc định paths.work_dir")
+    p.add_argument("--model-dir", type=Path, help="Thư mục đầu ra run_tv3, mặc định paths.work_dir")
+    p.add_argument("--preview", action="store_true", help="Cho phép bản xem trước thiếu predictions")
+    p.add_argument("--predictions-scope", default="all_entries", choices=("all_entries", "labeled_only"),
+                   help="labeled_only chỉ dùng với --preview")
     p.add_argument("--rows-per-shard", type=int, default=100_000)
     return p
 
 
 def main(argv=None) -> None:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.predictions_scope == "labeled_only" and not args.preview:
+        parser.error("--predictions-scope labeled_only cần --preview")
     cfg = load_config(args.config)
-    func = STAGE_FUNCS.get(args.stage)
-    if func is None:
-        raise NotImplementedError(f"stage '{args.stage}' chưa được nối vào pipeline")
-    func(cfg, args)
+    stage_export(cfg, args)
 
 
 if __name__ == "__main__":

@@ -8,9 +8,9 @@ Sources are the supplied `Intro2DS_Project (1).md`, `Intro2DS_Project (2).md`, t
 
 ## Dependencies and integration
 
-This branch starts from PR #41 at `6588c2f`, which supplies the shared `m3/src/contracts.py` v6. TV2 adds `labels.py`, `splits.py`, a standalone `labeling.py` command, tests and this document. PR #42 supplies catalog input and PR #43 supplies pair features. `pipeline.py` stage wiring belongs to TV4 and can call `run_labeling` after integration. The TV2 command is usable independently.
+The standalone `m3.src.labeling` command builds the labels and shared splits from the catalog and pair features. See the [matching run and export instructions](EXPERIMENTS.md) for the next steps.
 
-Install the repository dependencies, including PyArrow. Tests require pytest. Pair generation in PR #43 additionally uses rapidfuzz. All labeling calculations run offline on CPU. Fetching an existing dataset for the pilot is a preparation step.
+Install the M3 dependencies with `python -m pip install -r m3/src/requirements.txt`. All labeling calculations run offline on CPU. Fetching an existing dataset for the pilot is a preparation step.
 
 The proposed function signatures lack the registries needed to protect manually registered publications with zero labels. These explicit keyword arguments carry the existing contract tables without changing their schemas.
 
