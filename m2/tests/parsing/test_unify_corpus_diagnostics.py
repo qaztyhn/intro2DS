@@ -51,10 +51,9 @@ def test_verified_journal_abbreviation_is_equivalent():
         item("43a", title="Bulk-boundary and RPS Thermodynamicsfrom Topology perspective",
              authors=["Jafar Sadeghi"], year=2024, journal="Chinese Physics C"),
     ]})
-    # This sample is close in rendering; the title comparison must not
-    # guess equivalence when whitespace differs inside the words.
-    # A matching independent identifier is required for journal alias.
-    assert len(r.entries) >= 1
+    assert len(r.entries) == 1
+    assert r.entries[0].fields["journal"] == "Chinese Physics C"
+    assert not any("BIB_UNIFY_FIELD_CONFLICT" in w for w in r.warnings)
 
 
 def test_journal_alias_with_same_doi_prefers_expanded_name():
@@ -110,6 +109,16 @@ def test_isotope_presentation_preserves_source_not_warn():
     assert not any("BIB_UNIFY_FIELD_CONFLICT" in w for w in r.warnings)
 
 
+def test_isotope_without_doi_requires_same_author_and_year():
+    one = item("a", title="Experimental $^{48}$Ca study", authors=["Yu.G. Zdesenko"],
+               year=2005)
+    two = item("a", title="Experimental 48Ca study", authors=["Yu.G. Zdesenko"],
+               year=2005)
+    r = unify_bibliography("x", {1: [one], 2: [two]})
+    assert len(r.entries) == 1
+    assert not any("BIB_UNIFY_FIELD_CONFLICT" in w for w in r.warnings)
+
+
 def test_unverified_author_change_still_warns():
     r = unify_bibliography("x", {1: [
         item("a", title="Study", authors=["Anna Smith"], year=2024, doi="10.1000/x"),
@@ -134,6 +143,8 @@ def test_diagnostics_old_and_new_messages():
         "[2508.00076] stage=bib_unify v1: entry without citation key; canonical key 'ref' generated (not citable)":
             ("BIB_UNIFY_MISSING_KEY", "affects_output"),
         "v1: subsection distinct structural occurrence in this version; created a separate element":
+            ("DEDUP_STRUCTURAL_OCCURRENCE", "info"),
+        "v1: DEDUP_STRUCTURAL_OCCURRENCE: subsection distinct structural occurrence in this version; created a separate element":
             ("DEDUP_STRUCTURAL_OCCURRENCE", "info"),
     }
     for message, expected in samples.items():
