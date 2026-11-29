@@ -11,6 +11,16 @@ _IMPACT = {
     "BIB_DUPLICATE_ENTRY_IDENTICAL": "info",
     "ENCODING_LATIN1_FALLBACK": "affects_output",
     "MISSING_CITATION_KEYS": "affects_output",
+    # Bibliography-unification diagnostics are publication-level review signals;
+    # do not silently reinterpret actual metadata conflicts as mere information.
+    "BIB_UNIFY_FIELD_CONFLICT": "affects_output",
+    "BIB_UNIFY_KEY_COLLISION": "affects_output",
+    "BIB_UNIFY_KEY_MAPPING_CONFLICT": "affects_output",
+    "BIB_UNIFY_MISSING_KEY": "affects_output",
+    "BIB_UNIFY_POSSIBLE_DUPLICATE": "info",
+    "DEDUP_STRUCTURAL_OCCURRENCE": "info",
+    "DEDUP_CYCLE_AVOIDED": "affects_output",
+    "DEDUP_UNKNOWN_KIND": "affects_output",
 }
 
 # Includes BibTeX inputs from which normalization derives an exported value.
@@ -36,8 +46,36 @@ def classify(message, *, missing_keys=False):
         payload = payload.removeprefix("RECOVERY_CONVERSION_WARNING: ")
         payload = re.sub(r"^.*?\.bbl: ", "", payload, count=1, flags=re.I)
         fallback = "RECOVERY_CONVERSION_WARNING"
-    match = _CODE.match(payload)
-    code = match[1] if match else fallback
+    # Accept structured codes from the new emission format AND the historical
+    # (unclassified) 5,000-paper logs. These remain separate from version-level
+    # bibliographic extraction diagnostics.
+    unification = re.search(r"stage=bib_unify(?: v\d+)?: (.*)$", message)
+    if unification:
+        rest = unification[1]
+        if rest.startswith("BIB_UNIFY_"):
+            match = _CODE.match(rest)
+            code = match[1] if match else fallback
+        elif re.match(r"conflicting '(?:title|authors|year|doi|journal|url)' for key ", rest):
+            code = "BIB_UNIFY_FIELD_CONFLICT"
+        elif rest.startswith("possible duplicate (not merged): "):
+            code = "BIB_UNIFY_POSSIBLE_DUPLICATE"
+        elif rest.startswith("key ") and "already used by a different entry" in rest:
+            code = "BIB_UNIFY_KEY_COLLISION"
+        elif rest.startswith("key ") and "defined twice with different content" in rest:
+            code = "BIB_UNIFY_KEY_MAPPING_CONFLICT"
+        elif rest.startswith("entry without citation key; "):
+            code = "BIB_UNIFY_MISSING_KEY"
+        else:
+            code = fallback
+    elif re.match(r"^v\d+: .* distinct structural occurrence in this version; created a separate element$", message):
+        code = "DEDUP_STRUCTURAL_OCCURRENCE"
+    elif re.match(r"^v\d+: .* reuse would create a cycle; created a separate element$", message):
+        code = "DEDUP_CYCLE_AVOIDED"
+    elif re.match(r"^v\d+: unknown kind ", message):
+        code = "DEDUP_UNKNOWN_KIND"
+    else:
+        match = _CODE.match(payload)
+        code = match[1] if match else fallback
     if code == "AMSREFS_UNSUPPORTED_FIELD":
         field = re.fullmatch(r"AMSREFS_UNSUPPORTED_FIELD key=\S+ field=([\w-]+)", payload)
         if field and field[1].lower() not in _OUTPUT_FIELDS:
