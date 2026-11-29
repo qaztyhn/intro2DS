@@ -292,7 +292,8 @@ def _write_atomic(path: Path, payload: dict[str, Any]) -> None:
 def build_qa_report(output_dir: Path, version_status: list[dict[str, Any]],
                     benchmark_path: Path | None = None, *,
                     bib_entries_before: dict[str, int] | None = None,
-                    scope: str | None = None, notes: list[str] | None = None) -> dict[str, Any]:
+                    scope: str | None = None, notes: list[str] | None = None,
+                    publication_diagnostics: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Validate the tables, combine everything and write ``<output_dir>/qa_report.json``.
 
     ``bib_entries_before`` maps ``arxiv_id`` to TV3's entry count before cross-version
@@ -317,6 +318,21 @@ def build_qa_report(output_dir: Path, version_status: list[dict[str, Any]],
     }
     readable = all(result["counts"]["tables"].get(t) is not None
                    for t in ("elements", "hierarchy", "bibtex"))
+    if publication_diagnostics is not None:
+        paper_records = list(publication_diagnostics)
+        ids = [record["arxiv_id"] for record in paper_records]
+        if len(ids) != len(set(ids)):
+            raise ValueError("duplicate arxiv_id in publication_diagnostics")
+        reviewed = sum(bool(record.get("bib_review")) for record in paper_records)
+        report["publication_bibliography"] = {
+            "counts": {"publications_processed": len(paper_records),
+                       "publications_with_bib_review": reviewed},
+            "rates": {"bib_review_among_processed": ratio(
+                reviewed, len(paper_records),
+                "publications processed with a detailed pipeline result; "
+                "publication exceptions with no result excluded")},
+            "diagnostics": sorted(paper_records, key=lambda record: record["arxiv_id"]),
+        }
     if readable:
         tables = _table_stats(output_dir)
         report["versions"] = _version_section(rows, tables)
