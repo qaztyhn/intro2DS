@@ -1786,8 +1786,68 @@ def _fallback_key(fields: dict) -> str:
     return f"{last}{year}{m.group(0) if m else ''}" or "ref"
 
 
+_UNIFY_JOURNAL_NAMES = {
+    "chinphysc": "chinesephysicsc",
+}
+_UNIFY_ISOTOPE = re.compile(r'\$\s*\^\{(\d{1,3})\}\s*\$')
+
+
+def _unify_equivalent(name: str, old: object, new: object,
+                      old_entry: BibEntry, new_entry: BibEntry) -> bool:
+    """Recognize only source-backed formatting differences within one work."""
+    if name == "url":
+        left, right = _identifier_url(old), _identifier_url(new)
+        return bool(left and left == right)
+    if name == "authors":
+        if not isinstance(old, list) or not isinstance(new, list):
+            return False
+        return ([_author_key(v) for v in old] == [_author_key(v) for v in new]
+                or _compatible_bbl_authors(old_entry, new_entry)
+                or _compatible_bbl_authors(new_entry, old_entry))
+    if name == "journal":
+        a, b = _alnum(_journal_core(str(old))), _alnum(_journal_core(str(new)))
+        if a == b:
+            return True
+        return (bool(_entry_identity(old_entry, new_entry))
+                and _UNIFY_JOURNAL_NAMES.get(a, a) == _UNIFY_JOURNAL_NAMES.get(b, b))
+    if name == "title":
+        # Keep semantic changes such as f(R) -> f(r) visible. This restricted
+        # equivalence covers a verified isotope-superscript presentation only.
+        a, b = str(old), str(new)
+        if not (_UNIFY_ISOTOPE.search(a) or _UNIFY_ISOTOPE.search(b)):
+            return False
+        strip_isotope = lambda s: _UNIFY_ISOTOPE.sub(lambda m: m.group(1), s)
+        return (bool(_entry_identity(old_entry, new_entry))
+                and _alnum(strip_isotope(a)) == _alnum(strip_isotope(b)))
+    return False
+
+
+def _unify_choose_equivalent(name: str, old: object, new: object,
+                             old_version: int, new_version: int) -> bool:
+    """True when the incoming value is more informative than the current one."""
+    if name in {"authors", "journal"}:
+        old_size = sum(len(_alnum(a)) for a in old) if name == "authors" else len(_alnum(old))
+        new_size = sum(len(_alnum(a)) for a in new) if name == "authors" else len(_alnum(new))
+        return new_size > old_size
+    if name == "url":
+        # For the same DOI resolver, prefer HTTPS over HTTP, otherwise first.
+        return (str(new).lower().startswith("https://")
+                and not str(old).lower().startswith("https://"))
+    if name == "title":
+        return new_version > old_version
+    return False
+
+
 def _merge_cluster(members: list, warnings: list[str], tag: str) -> tuple[str, dict]:
+    """Merge one verified work without silently losing richer source metadata.
+
+    True conflicting fields retain the earliest value *within the same
+    version*, or the newer version's value across versions (historic policy).
+    Unselected variants remain in an internal, non-Parquet provenance field.
+    """
     fields: dict[str, object] = {}
+    sources: dict[str, tuple[int, BibEntry]] = {}
+    variants: dict[str, list[dict]] = {}
     etype = "misc"
     has_own_doi = any(e.fields.get("doi") and e.fields.get("doi_source") != "note"
                       for _, e, _ in members)
@@ -1799,13 +1859,49 @@ def _merge_cluster(members: list, warnings: list[str], tag: str) -> tuple[str, d
                 continue
             if (has_own_doi and name in ("doi", "doi_source")
                     and entry.fields.get("doi_source") == "note"):
-                continue  # a DOI found in a note never overrides an own DOI
+                continue
             value = list(value) if isinstance(value, list) else value
-            if name in fields and fields[name] != value and name in _CANON_FIELDS:
+            if name not in fields or _is_empty(fields[name]):
+                fields[name] = value
+                sources[name] = (ver, entry)
+                continue
+            old = fields[name]
+            if old == value:
+                continue
+            # Keep the alternatives for audit even if both forms are equivalent.
+            if name in _CANON_FIELDS:
+                variants.setdefault(name, []).append({
+                    "version": ver, "citation_key": entry.original_key, "value": value,
+                })
+                prev_ver, prev_entry = sources[name]
+                prev_bib = BibEntry(prev_entry.original_key, prev_entry.entry_type,
+                                    {**prev_entry.fields, name: old})
+                next_bib = BibEntry(entry.original_key, entry.entry_type,
+                                    {**entry.fields, name: value})
+                if _unify_equivalent(name, old, value, prev_bib, next_bib):
+                    if _unify_choose_equivalent(name, old, value, prev_ver, ver):
+                        fields[name] = value
+                        sources[name] = (ver, entry)
+                    continue
+                # A shorter, otherwise unverified author list is never used to
+                # discard the more complete list. Keep a review warning.
+                shorter_authors = (name == "authors" and isinstance(old, list)
+                                   and isinstance(value, list) and len(value) < len(old))
+                take_new = ver > prev_ver and not shorter_authors
+                if take_new:
+                    fields[name] = value
+                    sources[name] = (ver, entry)
+                action = ("kept value of the latest version" if take_new
+                          else "kept first value within version" if ver == prev_ver
+                          else "kept more complete authors; review required" if shorter_authors
+                          else "kept previous value")
                 warnings.append(
-                    f"{tag} stage=bib_unify v{ver}: conflicting '{name}' for key "
-                    f"'{entry.original_key}'; kept value of the latest version")
+                    f"{tag} stage=bib_unify v{ver}: BIB_UNIFY_FIELD_CONFLICT: "
+                    f"conflicting '{name}' for key '{entry.original_key}'; {action}")
+                continue
+            # Internal/auxiliary fields retain the existing latest-entry policy.
             fields[name] = value
+            sources[name] = (ver, entry)
     if fields.get("year") is not None:
         fields.pop("year_raw", None)
     for name, default in (("title", None), ("authors", []), ("year", None),
@@ -1817,6 +1913,8 @@ def _merge_cluster(members: list, warnings: list[str], tag: str) -> tuple[str, d
         if entry.original_key and entry.original_key not in keys:
             keys.append(entry.original_key)
     fields["source_keys"] = source_keys
+    if variants:
+        fields["merge_variants"] = variants  # internal audit; bibtex.parquet schema unchanged
     return etype, fields
 
 
@@ -1839,7 +1937,7 @@ def _possible_duplicates(tag: str, entries: list[BibEntry]) -> list[str]:
             for j in range(i + 1, len(items)):
                 (k1, t1), (k2, t2) = items[i], items[j]
                 if len(t1 & t2) / min(len(t1), len(t2)) >= 0.8:
-                    out.append(f"{tag} stage=bib_unify: possible duplicate "
+                    out.append(f"{tag} stage=bib_unify: BIB_UNIFY_POSSIBLE_DUPLICATE: possible duplicate "
                                f"(not merged): '{k1}' ~ '{k2}'")
     return out
 
@@ -1894,7 +1992,7 @@ def unify_bibliography(
                 n += 1
         if candidates and key != candidates[0]:
             warnings.append(
-                f"{tag} stage=bib_unify: key '{candidates[0]}' already used by a "
+                f"{tag} stage=bib_unify: BIB_UNIFY_KEY_COLLISION: key '{candidates[0]}' already used by a "
                 f"different entry; canonical key '{key}' assigned")
         used.add(key.casefold())
         canon_keys.append(key)
@@ -1905,7 +2003,7 @@ def unify_bibliography(
             old = e.original_key
             if not old:
                 warnings.append(
-                    f"{tag} stage=bib_unify v{ver}: entry without citation key; "
+                    f"{tag} stage=bib_unify v{ver}: BIB_UNIFY_MISSING_KEY: entry without citation key; "
                     f"canonical key '{canon}' generated (not citable)")
                 continue
             prev = mapping[ver].get(old)
@@ -1913,7 +2011,7 @@ def unify_bibliography(
                 mapping[ver][old] = canon
             elif prev != canon:
                 warnings.append(
-                    f"{tag} stage=bib_unify v{ver}: key '{old}' defined twice with "
+                    f"{tag} stage=bib_unify v{ver}: BIB_UNIFY_KEY_MAPPING_CONFLICT: key '{old}' defined twice with "
                     f"different content; mapping keeps '{prev}'")
 
     entries = [
