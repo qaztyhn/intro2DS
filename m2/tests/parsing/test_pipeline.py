@@ -405,3 +405,26 @@ def test_unknown_kind_dedup_marks_only_affected_version_partial(multiversion, mo
     assert parsed.version_status[1]["reason"] == "DEDUP_UNKNOWN_KIND"
     assert parsed.bib_review is False  # Dedup diagnostics are not bibliography conflicts.
     assert "DEDUP_UNKNOWN_KIND" in parsed.publication_diagnostics["reasons"]
+
+
+def test_eprint_bridge_does_not_rewrite_citation_to_wrong_work(multiversion):
+    source = multiversion / "papers" / ID.replace(".", "-") / "versions/v1/source"
+    source.joinpath("refs.bib").write_text(
+        "@article{A,title={A Study of Linked References},author={Doe, Jane},"
+        "year={2020},eprint={1512.03385}}\n"
+        "@article{C,title={A Study of Linked References},author={Doe, Jane},"
+        "year={2020}}\n"
+        "@article{D,title={A Study of Linked References},author={Doe, Jane},"
+        "year={2020},eprint={9999.99999}}\n",
+        encoding="utf-8",
+    )
+    source.joinpath("body.tex").write_text(
+        r"See \cite{A} and \cite{D}.", encoding="utf-8"
+    )
+    result = pipeline.process_publication_detailed(multiversion, ID)
+    keys = {entry["citation_key"] for entry in result.bibtex}
+    assert {"A", "D"} <= keys, keys
+    contents = " ".join(row["content"] for row in result.elements)
+    assert r"\cite{A}" in contents
+    assert r"\cite{D}" in contents
+    assert r"\cite{A} and \cite{A}" not in contents
