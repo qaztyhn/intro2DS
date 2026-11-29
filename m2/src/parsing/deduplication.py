@@ -127,7 +127,7 @@ class _Publication:
             prefix = UNKNOWN_PREFIX
             if node.kind not in self._warned_kinds:
                 self._warned_kinds.add(node.kind)
-                self.warnings.append(f"v{version}: unknown kind {node.kind!r} "
+                self.warnings.append(f"v{version}: DEDUP_UNKNOWN_KIND: unknown kind {node.kind!r} "
                                      f"given prefix {UNKNOWN_PREFIX!r}")
         self.counters[prefix] = self.counters.get(prefix, 0) + 1
         return self._emit(f"{self.key}#{prefix}{self.counters[prefix]}",
@@ -163,7 +163,8 @@ class _Publication:
         if candidates:
             reason = ('distinct structural occurrence in this version' if structural
                       else 'appears inside itself or reuse would create a cycle')
-            self.warnings.append(f'v{version}: {node.kind} {reason}; created a separate element')
+            code = ('DEDUP_STRUCTURAL_OCCURRENCE' if structural else 'DEDUP_CYCLE_AVOIDED')
+            self.warnings.append(f'v{version}: {code}: {node.kind} {reason}; created a separate element')
         candidates.append(element_id)
         if structural:
             self.used_structural.add(element_id)
