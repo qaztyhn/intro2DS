@@ -422,7 +422,14 @@ def test_runs_on_different_id_lists_or_outputs_are_not_comparable(tmp_path):
 
 def test_runs_in_different_environments_are_not_comparable(tmp_path):
     first, second = run(tmp_path, "one"), run(tmp_path, "two")
-    second["environment"] = dict(second["environment"], platform="colab", cpu_count=2)
+    # Use values different from the actual runtime: Colab may itself report
+    # platform='colab' and cpu_count=2, which made this test fail spuriously.
+    environment = first["environment"]
+    second["environment"] = dict(
+        second["environment"],
+        platform=f"{environment['platform']}-different",
+        cpu_count=(environment["cpu_count"] or 0) + 1,
+    )
     reasons = benchmark.check_comparable(first, second)
     assert "different environment: platform" in reasons
     assert "different environment: cpu_count" in reasons
