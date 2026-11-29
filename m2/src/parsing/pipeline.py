@@ -203,9 +203,15 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
             if row["status"] == "ok":
                 row.update(status="partial", stage="deduplication", reason="DEDUP_UNKNOWN_KIND")
             break
+    bib_reasons, bib_info = diagnostic_codes(bibliography.warnings)
     reasons, info = diagnostic_codes(bibliography.warnings + stats["warnings"])
-    result.publication_diagnostics = {"reasons": reasons, "info": info}
-    result.bib_review = bool(reasons)
+    result.publication_diagnostics = {
+        "reasons": reasons, "info": info,
+        "bibliography_reasons": bib_reasons, "bibliography_info": bib_info,
+    }
+    # Only bibliography findings trigger bibliography review; dedup diagnostics
+    # are reported alongside them but do not imply a citation-related problem.
+    result.bib_review = bool(bib_reasons)
     result.bibtex = bibtex_rows(arxiv_id, bibliography.entries)
     return result
 
