@@ -428,3 +428,53 @@ def test_eprint_bridge_does_not_rewrite_citation_to_wrong_work(multiversion):
     assert r"\cite{A}" in contents
     assert r"\cite{D}" in contents
     assert r"\cite{A} and \cite{A}" not in contents
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("[2507.01659] stage=bib_unify v2: BIB_UNIFY_KEY_MAPPING_CONFLICT: key X", 2),
+    ("[2507.01659] stage=bib_unify v14: BIB_UNIFY_AMBIGUOUS_MATCH: key C", 14),
+    ("v3: DEDUP_UNKNOWN_KIND: unknown kind 'x'", 3),
+    ("v3: DEDUP_CYCLE_AVOIDED: cycle prevented", 3),
+    ("[2507.01659] stage=bib_unify: BIB_UNIFY_FIELD_CONFLICT: field", None),
+    ("[2507.01659] stage=bib_unify v3: BIB_UNIFY_FIELD_CONFLICT: field", 3),
+])
+def test_message_version_helper(message, expected):
+    assert pipeline._message_version(message) == expected
+
+
+def test_bibliography_warning_is_not_duplicated_in_publication_audit(multiversion, monkeypatch):
+    original = pipeline.unify_bibliography
+
+    def unify(*args):
+        result = original(*args)
+        result.warnings.append(
+            "[2507.01659] stage=bib_unify v2: BIB_UNIFY_MISSING_KEY: synthetic"
+        )
+        return result
+
+    monkeypatch.setattr(pipeline, "unify_bibliography", unify)
+    parsed = pipeline.process_publication_detailed(multiversion, ID)
+    matching = [w for w in parsed.warnings if "BIB_UNIFY_MISSING_KEY" in w]
+    assert len(matching) == 1
+    assert parsed.version_status[1]["status"] == "partial"
+    assert parsed.version_status[0]["status"] == "ok"
+
+
+def test_ambiguous_reference_marks_correct_version_and_keeps_ids_separate(multiversion):
+    base = multiversion / "papers" / ID.replace(".", "-") / "versions/v1/source"
+    base.joinpath("refs.bib").write_text(
+        "@article{C,title={Same Study of Particle Decays},author={Doe, Jane},year={2020}}\n"
+        "@article{A,title={Same Study of Particle Decays},author={Doe, Jane},"
+        "year={2020},eprint={1512.03385}}\n"
+        "@article{D,title={Same Study of Particle Decays},author={Doe, Jane},"
+        "year={2020},eprint={9999.99999}}\n",
+        encoding="utf-8"
+    )
+    parsed = pipeline.process_publication_detailed(multiversion, ID)
+    assert parsed.bib_review is True
+    assert "BIB_UNIFY_AMBIGUOUS_MATCH" in parsed.publication_diagnostics["reasons"]
+    assert "BIB_UNIFY_AMBIGUOUS_MATCH" in parsed.version_status[0]["partial_reasons"]
+    assert parsed.version_status[0]["status"] == "partial"
+    assert parsed.version_status[1]["status"] == "ok"
+    keys = {row["citation_key"] for row in parsed.bibtex}
+    assert "A" in keys and "D" in keys
