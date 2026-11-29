@@ -17,6 +17,7 @@ _IMPACT = {
     "BIB_UNIFY_KEY_COLLISION": "affects_output",
     "BIB_UNIFY_KEY_MAPPING_CONFLICT": "affects_output",
     "BIB_UNIFY_MISSING_KEY": "affects_output",
+    "BIB_UNIFY_AMBIGUOUS_MATCH": "affects_output",
     "BIB_UNIFY_POSSIBLE_DUPLICATE": "info",
     "DEDUP_STRUCTURAL_OCCURRENCE": "info",
     "DEDUP_CYCLE_AVOIDED": "info",
