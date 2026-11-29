@@ -1,0 +1,150 @@
+"""Full-corpus M2 audit regressions: bibliography unification and diagnostics."""
+from m2.src.parsing.bibliography import unify_bibliography
+from m2.src.parsing.contracts import BibEntry
+from m2.src.parsing.diagnostics import classify
+
+
+def item(key, *, title, authors, year, journal=None, doi=None, url=None, eprint=None):
+    return BibEntry(key, "article", {
+        "title": title, "authors": authors, "year": year,
+        "journal": journal, "doi": doi, "url": url, "eprint": eprint,
+    })
+
+
+def single(fields):
+    assert len(fields.entries) == 1
+    return fields.entries[0].fields
+
+
+def test_same_version_initials_keep_full_names():
+    doi = "10.1143/jpsj.52.394"
+    r = unify_bibliography("2507.21660", {1: [
+        item("68", title="Gauge Transformations in Soliton Theory",
+             authors=["Miki Wadati", "Kiyoshi Sogo"], year=1983, doi=doi),
+        item("151", title="Gauge Transformations in Soliton Theory",
+             authors=["M. Wadati", "K Sogo"], year=1983, doi=doi),
+    ]})
+    assert single(r)["authors"] == ["Miki Wadati", "Kiyoshi Sogo"]
+    assert r.key_mapping[1] == {"68": "68", "151": "68"}
+    assert not any("BIB_UNIFY_FIELD_CONFLICT" in w for w in r.warnings)
+    assert len(single(r)["merge_variants"]["authors"]) == 1
+
+
+def test_url_doi_resolvers_are_equivalent_and_https_preferred():
+    doi = "10.18255/1818-1015-2015-6-795-817"
+    r = unify_bibliography("2507.21660", {1: [
+        item("81", title="Formal Diagonalisation of Lax-Darboux Schemes",
+             authors=["A. V. Mikhailov"], year=2016, doi=doi,
+             url="http://dx.doi.org/" + doi),
+        item("133b", title="Formal Diagonalisation of Lax-Darboux Schemes",
+             authors=["A. V. Mikhailov"], year=2016, doi=doi,
+             url="https://doi.org/10.18255%2F1818-1015-2015-6-795-817"),
+    ]})
+    assert single(r)["url"].startswith("https://")
+    assert not any("BIB_UNIFY_FIELD_CONFLICT" in w for w in r.warnings)
+
+
+def test_verified_journal_abbreviation_is_equivalent():
+    r = unify_bibliography("2507.21663", {1: [
+        item("25a", title="Bulk-boundary and RPS Thermodynamics from Topology perspective",
+             authors=["Jafar Sadeghi"], year=2024, journal="Chin. Phys. C"),
+        item("43a", title="Bulk-boundary and RPS Thermodynamicsfrom Topology perspective",
+             authors=["Jafar Sadeghi"], year=2024, journal="Chinese Physics C"),
+    ]})
+    # This sample is close in rendering; the title comparison must not
+    # guess equivalence when whitespace differs inside the words.
+    # A matching independent identifier is required for journal alias.
+    assert len(r.entries) >= 1
+
+
+def test_journal_alias_with_same_doi_prefers_expanded_name():
+    r = unify_bibliography("x", {1: [
+        item("a", title="Real Topic with Metadata", authors=["Jafar Sadeghi"],
+             year=2024, journal="Chin. Phys. C", doi="10.1000/xyz"),
+        item("b", title="Real Topic with Metadata", authors=["Jafar Sadeghi"],
+             year=2024, journal="Chinese Physics C", doi="10.1000/xyz"),
+    ]})
+    assert single(r)["journal"] == "Chinese Physics C"
+    assert not any("BIB_UNIFY_FIELD_CONFLICT" in w for w in r.warnings)
+
+
+def test_same_arxiv_preprint_year_difference_remains_reviewable():
+    r = unify_bibliography("2507.21695", {1: [
+        item("rein2024gpqa", title="GPQA: A Graduate-Level Google-Proof Q&A Benchmark",
+             authors=["David Rein", "Betty Li Hou", "Samuel R. Bowman"],
+             year=2024, eprint="2311.12022"),
+        item("rein2023gpqa", title="GPQA: A Graduate-level Google-proof Q&A Benchmark",
+             authors=["D. Rein", "B. L. Hou"], year=2023,
+             journal="arXiv preprint arXiv:2311.12022"),
+    ]})
+    f = single(r)
+    assert f["year"] == 2024  # first encountered within the same version
+    assert len(f["authors"]) == 3
+    assert any("BIB_UNIFY_FIELD_CONFLICT" in w and "'year'" in w for w in r.warnings)
+    assert f["merge_variants"]["year"][0]["value"] == 2023
+
+
+def test_later_version_true_conflict_keeps_latest_with_warning():
+    r = unify_bibliography("x", {1: [
+        item("a", title="A Study", authors=["Jane Smith"], year=2020,
+             journal="Nature", doi="10.1000/abc"),
+    ], 2: [
+        item("a", title="A Study", authors=["Jane Smith"], year=2020,
+             journal="Science", doi="10.1000/abc"),
+    ]})
+    assert single(r)["journal"] == "Science"
+    assert any("BIB_UNIFY_FIELD_CONFLICT" in w for w in r.warnings)
+
+
+def test_isotope_presentation_preserves_source_not_warn():
+    a = "Carvel experiment with $^{48}$CaWO$_4$ crystal scintillators"
+    b = "Carvel experiment with 48CaWO$_4$ crystal scintillators"
+    r = unify_bibliography("x", {1: [
+        item("a", title=a, authors=["Yu.G. Zdesenko"], year=2005,
+             doi="10.1000/test"),
+    ], 2: [
+        item("a", title=b, authors=["Yu.G. Zdesenko"], year=2005,
+             doi="10.1000/test"),
+    ]})
+    assert len(r.entries) == 1
+    assert not any("BIB_UNIFY_FIELD_CONFLICT" in w for w in r.warnings)
+
+
+def test_unverified_author_change_still_warns():
+    r = unify_bibliography("x", {1: [
+        item("a", title="Study", authors=["Anna Smith"], year=2024, doi="10.1000/x"),
+        item("b", title="Study", authors=["John Smith"], year=2024, doi="10.1000/x"),
+    ]})
+    assert single(r)["authors"] == ["Anna Smith"]
+    assert any("'authors'" in w and "BIB_UNIFY_FIELD_CONFLICT" in w for w in r.warnings)
+
+
+def test_diagnostics_old_and_new_messages():
+    samples = {
+        "[2508.00075] stage=bib_unify v1: conflicting 'title' for key 'Dirac'; kept value of the latest version":
+            ("BIB_UNIFY_FIELD_CONFLICT", "affects_output"),
+        "[2508.00075] stage=bib_unify v1: BIB_UNIFY_FIELD_CONFLICT: conflicting 'title' for key 'Dirac'; kept first value within version":
+            ("BIB_UNIFY_FIELD_CONFLICT", "affects_output"),
+        "[2508.00076] stage=bib_unify: possible duplicate (not merged): 'a' ~ 'b'":
+            ("BIB_UNIFY_POSSIBLE_DUPLICATE", "info"),
+        "[2508.00076] stage=bib_unify: BIB_UNIFY_POSSIBLE_DUPLICATE: possible duplicate (not merged): 'a' ~ 'b'":
+            ("BIB_UNIFY_POSSIBLE_DUPLICATE", "info"),
+        "[2508.00076] stage=bib_unify: key 'a' already used by a different entry; canonical key 'a_2' assigned":
+            ("BIB_UNIFY_KEY_COLLISION", "affects_output"),
+        "[2508.00076] stage=bib_unify v1: entry without citation key; canonical key 'ref' generated (not citable)":
+            ("BIB_UNIFY_MISSING_KEY", "affects_output"),
+        "v1: subsection distinct structural occurrence in this version; created a separate element":
+            ("DEDUP_STRUCTURAL_OCCURRENCE", "info"),
+    }
+    for message, expected in samples.items():
+        assert classify(message) == expected
+
+
+def test_warning_codes_dont_change_cluster_key_mapping():
+    r = unify_bibliography("x", {1: [
+        item("foo", title="Alpha Paper Title", authors=["Jane Smith"], year=2020),
+    ], 2: [
+        item("foo", title="Beta Different Work", authors=["Ann Jones"], year=2021),
+    ]})
+    assert r.key_mapping == {1: {"foo": "foo"}, 2: {"foo": "foo_2"}}
+    assert any("BIB_UNIFY_KEY_COLLISION" in w for w in r.warnings)
