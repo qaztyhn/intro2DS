@@ -1817,8 +1817,18 @@ def _unify_equivalent(name: str, old: object, new: object,
         if not (_UNIFY_ISOTOPE.search(a) or _UNIFY_ISOTOPE.search(b)):
             return False
         strip_isotope = lambda s: _UNIFY_ISOTOPE.sub(lambda m: m.group(1), s)
-        return (bool(_entry_identity(old_entry, new_entry))
-                and _alnum(strip_isotope(a)) == _alnum(strip_isotope(b)))
+        if _alnum(strip_isotope(a)) != _alnum(strip_isotope(b)):
+            return False
+        # Matching formatting alone is insufficient without bibliographic
+        # identity. Permit matching author+year when no DOI was supplied.
+        same_year = (old_entry.fields.get("year") is not None
+                     and old_entry.fields.get("year") == new_entry.fields.get("year"))
+        left_authors = old_entry.fields.get("authors") or []
+        right_authors = new_entry.fields.get("authors") or []
+        same_authors = (bool(left_authors) and bool(right_authors)
+                        and [_author_key(x) for x in left_authors]
+                        == [_author_key(x) for x in right_authors])
+        return bool(_entry_identity(old_entry, new_entry) or (same_year and same_authors))
     return False
 
 
