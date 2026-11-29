@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,6 +34,8 @@ class PublicationResult:
     root_reviews: list[dict] = field(default_factory=list, init=False)
     bibliography_reconciliation: list[dict] = field(default_factory=list)
     bibitem_stats: Counter = field(default_factory=Counter)
+    publication_diagnostics: dict = field(default_factory=dict)
+    bib_review: bool = False
 
 
 def validate_root_choice(identity, version, choice):
@@ -141,6 +144,14 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
         missing = set()
         diagnostics = bib_diagnostics.get(doc.version, recovery_diagnostics.get(doc.version, []))
         tree.warnings.extend(w for w in diagnostics if w not in tree.warnings)
+        # Only key-mapping failures belong to the named version. Field conflicts
+        # describe the shared publication bibliography, not one parsed version.
+        for message in bibliography.warnings:
+            if ("BIB_UNIFY_KEY_MAPPING_CONFLICT" in message
+                    or "BIB_UNIFY_MISSING_KEY" in message):
+                owner = re.search(r"stage=bib_unify v(\\d+):", message)
+                if owner and int(owner.group(1)) == doc.version and message not in tree.warnings:
+                    tree.warnings.append(message)
         if tree.root is not None:
             resolve_key = build_key_resolver({**{key: key for key in known_keys},
                                              **bibliography.key_mapping.get(doc.version, {})})
@@ -172,6 +183,29 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
                     arxiv_id, doc.version, tree.status, tree.warnings)
     result.elements, result.hierarchy, stats = measured('deduplicate', deduplicate_with_stats, parsed)
     result.warnings.extend(stats['warnings'])
+    # Dedup is performed after the per-version tree has been parsed. Route
+    # version-scoped unknown-kind warnings into version status, not just logs.
+    # A cycle avoidance creates a fresh representative without data loss and is
+    # therefore informational at publication scope.
+    for message in stats['warnings']:
+        if "DEDUP_UNKNOWN_KIND" not in message:
+            continue
+        m = re.match(r"v(\\d+): DEDUP_UNKNOWN_KIND:", message)
+        if not m:
+            continue
+        version = int(m.group(1))
+        for row in result.version_status:
+            if row["version"] != version:
+                continue
+            reasons = set(row.get("partial_reasons", []))
+            reasons.add("DEDUP_UNKNOWN_KIND")
+            row["partial_reasons"] = sorted(reasons)
+            if row["status"] == "ok":
+                row.update(status="partial", stage="deduplication", reason="DEDUP_UNKNOWN_KIND")
+            break
+    reasons, info = diagnostic_codes(bibliography.warnings + stats["warnings"])
+    result.publication_diagnostics = {"reasons": reasons, "info": info}
+    result.bib_review = bool(reasons)
     result.bibtex = bibtex_rows(arxiv_id, bibliography.entries)
     return result
 
