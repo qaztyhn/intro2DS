@@ -1994,27 +1994,49 @@ def unify_bibliography(
 
     clusters: list[list[tuple[int, BibEntry, _Sig]]] = []
     index: dict[tuple[str, object], list[int]] = {}
+
+    # Build identifier-anchored clusters before assigning references that have
+    # neither a DOI nor an arXiv ID. Otherwise an unanchored record encountered
+    # first can silently bridge two genuinely distinct works.
+    prepared: list[tuple[int, BibEntry, _Sig]] = []
     for ver in versions:
         for raw_entry in entries_by_version[ver]:
             entry = normalize_entry(raw_entry)
-            sig = _signature(entry.fields)
-            candidates = sorted({ci for k in _index_keys(sig) for ci in index.get(k, [])})
-            target = None
-            for ci in candidates:
-                members = clusters[ci]
-                if not _compatible_with_cluster(sig, members):
-                    continue
-                if any(_match(sig, m[2]) for m in members):
-                    target = ci
-                    break
-            if target is None:
-                target = len(clusters)
-                clusters.append([])
-            clusters[target].append((ver, entry, sig))
-            for k in _index_keys(sig):
-                ids = index.setdefault(k, [])
-                if target not in ids:
-                    ids.append(target)
+            prepared.append((ver, entry, _signature(entry.fields)))
+    anchored = [row for row in prepared if row[2].doi or row[2].eprint]
+    unanchored = [row for row in prepared if not (row[2].doi or row[2].eprint)]
+
+    def cluster_order(ci: int) -> tuple[str, str, int]:
+        # A stable tie-break independent of where the unanchored input appeared.
+        # Use the canonical identity where possible, then original citation key.
+        keys = sorted((entry.original_key.casefold(), entry.original_key)
+                      for _, entry, _ in clusters[ci] if entry.original_key)
+        key = keys[0] if keys else ("", "")
+        return key[0], key[1], ci
+
+    for ver, entry, sig in anchored + unanchored:
+        candidates = sorted({ci for k in _index_keys(sig) for ci in index.get(k, [])})
+        matches = [
+            ci for ci in candidates
+            if _compatible_with_cluster(sig, clusters[ci])
+            and any(_match(sig, member_sig) for _, _, member_sig in clusters[ci])
+        ]
+        matches.sort(key=cluster_order)
+        target = matches[0] if matches else None
+        if len(matches) > 1:
+            warnings.append(
+                f"{tag} stage=bib_unify v{ver}: BIB_UNIFY_AMBIGUOUS_MATCH: "
+                f"key '{entry.original_key}' matches {len(matches)} clusters; "
+                "attached to first by stable citation-key order"
+            )
+        if target is None:
+            target = len(clusters)
+            clusters.append([])
+        clusters[target].append((ver, entry, sig))
+        for key in _index_keys(sig):
+            ids = index.setdefault(key, [])
+            if target not in ids:
+                ids.append(target)
 
     merged = [_merge_cluster(c, warnings, tag) for c in clusters]
 
