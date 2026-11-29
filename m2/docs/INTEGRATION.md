@@ -120,7 +120,7 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
 - A merged bibliography cluster now requires compatible **all-member DOI and arXiv eprint identities**.
   A title-only intermediary must not bridge two references whose identifier values disagree.
   A differing publication year alone does **not** block a valid preprint/published-version merge.
-  This may alter canonical citation keys, rewritten `\\cite` strings and BibTeX row counts;
+  This may alter canonical citation keys, rewritten `\cite` strings and BibTeX row counts;
   do not reuse a downstream M3 registry without comparing the changed outputs.
 - `merge_variants` retains every distinct canonical-field value with source version and
   citation key, marks exactly the current selected value and removes repeated values.
@@ -140,7 +140,9 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
   slash are **not** broadly normalized in this revision. They may still raise a
   conflict warning: this is a known, lower-priority limitation.
 - `bibitem_parse_stats.json` records `mode:<mode>` counts and, for the `raw_only`
-  mode, `mode:raw_only:raw_only_no_title`. The Colab batch runner may aggregate
+  mode, `mode:<mode>:no_title` counts for every mode, plus the backwards-compatible
+  `raw_only_no_title` total. The CLI now writes these values to
+  `<label>/tables/bibitem_parse_stats.json`; Colab batch runners may aggregate
   these into a quality-by-mode report. Add support for APAC or other macros only
   after reviewing their actual frequency and their missing-title impact.
 - A historical count of identifier-conflicting clusters under the *old* parser
@@ -150,3 +152,16 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
 - Passing unit tests does not establish accuracy over the entire corpus. Run the
   full test suite and a fresh, separately labeled corpus snapshot before accepting
   this revision for downstream M3.
+
+- Unanchored bibliography records (no DOI/eprint) are assigned **after** the
+  identifier-anchored records. When one reference matches multiple compatible
+  clusters, `BIB_UNIFY_AMBIGUOUS_MATCH` identifies its source version; a
+  stable citation-key tie-break selects one cluster and that version is marked
+  `partial`. An ambiguity does not license merging conflicting eprints.
+- `DEDUP_UNKNOWN_KIND` is detected at deduplication time, after hierarchy
+  parsing. The final `version_status` is therefore changed to `partial`
+  while the intermediate `ParsedDocument.status` object may remain `ok`.
+  QA and exported reports must treat `version_status` as authoritative.
+- Publication warning messages that also appear on a version are included only
+  once in `PublicationResult.warnings`; full diagnostics remain available
+  on the corresponding status row and publication report.
