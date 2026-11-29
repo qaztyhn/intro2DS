@@ -27,7 +27,9 @@ def test_same_version_initials_keep_full_names():
     assert single(r)["authors"] == ["Miki Wadati", "Kiyoshi Sogo"]
     assert r.key_mapping[1] == {"68": "68", "151": "68"}
     assert not any("BIB_UNIFY_FIELD_CONFLICT" in w for w in r.warnings)
-    assert len(single(r)["merge_variants"]["authors"]) == 1
+    variants = single(r)["merge_variants"]["authors"]
+    assert len(variants) == 2
+    assert sum(row["selected"] for row in variants) == 1
 
 
 def test_url_doi_resolvers_are_equivalent_and_https_preferred():
@@ -80,7 +82,8 @@ def test_same_arxiv_preprint_year_difference_remains_reviewable():
     assert f["year"] == 2024  # first encountered within the same version
     assert len(f["authors"]) == 3
     assert any("BIB_UNIFY_FIELD_CONFLICT" in w and "'year'" in w for w in r.warnings)
-    assert f["merge_variants"]["year"][0]["value"] == 2023
+    assert {row["value"] for row in f["merge_variants"]["year"]} == {2023, 2024}
+    assert next(row["value"] for row in f["merge_variants"]["year"] if row["selected"]) == 2024
 
 
 def test_later_version_true_conflict_keeps_latest_with_warning():
@@ -159,3 +162,67 @@ def test_warning_codes_dont_change_cluster_key_mapping():
     ]})
     assert r.key_mapping == {1: {"foo": "foo"}, 2: {"foo": "foo_2"}}
     assert any("BIB_UNIFY_KEY_COLLISION" in w for w in r.warnings)
+
+
+def test_eprint_bridge_never_merges_conflicting_identifiers():
+    """A<->C and C<->D must not transitively join A and D."""
+    a = item("A", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020, eprint="1512.03385")
+    c = item("C", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020)
+    d = item("D", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020, eprint="9999.99999")
+    result = unify_bibliography("x", {1: [a, c, d]})
+    assert len(result.entries) == 2
+    assert result.key_mapping[1]["A"] == result.key_mapping[1]["C"]
+    assert result.key_mapping[1]["A"] != result.key_mapping[1]["D"]
+    assert {entry.fields.get("eprint") for entry in result.entries} == {
+        "1512.03385", "9999.99999",
+    }
+
+
+def test_distinct_dois_never_join_even_via_identifierless_bridge():
+    a = item("A", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020, doi="10.1000/first")
+    c = item("C", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020)
+    d = item("D", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020, doi="10.1000/second")
+    result = unify_bibliography("x", {1: [a, c, d]})
+    assert len(result.entries) == 2
+    assert result.key_mapping[1]["A"] != result.key_mapping[1]["D"]
+
+
+def test_merged_cluster_identifier_invariant_in_both_orders():
+    values = [
+        item("A", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020, doi="10.1000/first", eprint="1512.03385"),
+        item("C", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020),
+        item("D", title="Same Study of Particle Decays", authors=["Jane Doe"],
+             year=2020, doi="10.1000/second", eprint="9999.99999"),
+    ]
+    for entries in (values, list(reversed(values))):
+        result = unify_bibliography("x", {1: entries})
+        assert len(result.entries) == 2
+        for merged in result.entries:
+            keys = merged.fields["source_keys"][1]
+            chosen = [item for item in entries if item.original_key in keys]
+            assert len({e.fields.get("doi") for e in chosen if e.fields.get("doi")}) <= 1
+            assert len({e.fields.get("eprint") for e in chosen if e.fields.get("eprint")}) <= 1
+
+
+def test_merge_variants_preserve_selected_and_unselected_provenance_without_duplicates():
+    same = item("a", title="A Study", authors=["Jane Smith"], year=2020,
+                journal="Nature", doi="10.1000/abc")
+    later = item("b", title="A Study", authors=["Jane Smith"], year=2020,
+                 journal="Science", doi="10.1000/abc")
+    repeat = item("c", title="A Study", authors=["Jane Smith"], year=2020,
+                  journal="Science", doi="10.1000/abc")
+    result = unify_bibliography("x", {1: [same], 2: [later, repeat]})
+    variants = single(result)["merge_variants"]["journal"]
+    assert len(variants) == 2
+    assert {v["value"] for v in variants} == {"Nature", "Science"}
+    assert sum(v["selected"] for v in variants) == 1
+    assert next(v["value"] for v in variants if v["selected"]) == "Science"
+    assert {(v["version"], v["citation_key"]) for v in variants} == {(1, "a"), (2, "b")}
