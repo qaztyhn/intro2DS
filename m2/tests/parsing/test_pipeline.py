@@ -403,5 +403,5 @@ def test_unknown_kind_dedup_marks_only_affected_version_partial(multiversion, mo
         "ok", "partial", "no_tex", "failed"
     ]
     assert parsed.version_status[1]["reason"] == "DEDUP_UNKNOWN_KIND"
-    assert parsed.bib_review is True  # Shared publication diagnostics include dedup issues.
+    assert parsed.bib_review is False  # Dedup diagnostics are not bibliography conflicts.
     assert "DEDUP_UNKNOWN_KIND" in parsed.publication_diagnostics["reasons"]
