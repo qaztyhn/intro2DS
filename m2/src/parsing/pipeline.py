@@ -51,6 +51,18 @@ def validate_root_choice(identity, version, choice):
     return dict(root_file=name, reason=choice['reason'])
 
 
+def _message_version(message: str) -> int | None:
+    """Extract the owning version from supported scoped diagnostics.
+
+    Publication-level bibliography field conflicts deliberately have no owner.
+    """
+    bib = re.search(r"stage=bib_unify v(\d+):", message)
+    if bib:
+        return int(bib.group(1))
+    dedup = re.match(r"v(\d+): DEDUP_", message)
+    return int(dedup.group(1)) if dedup else None
+
+
 def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=None) -> PublicationResult:
     """Keep recoverable partial versions, and report failed/no-TeX versions in QA.
 
@@ -120,9 +132,10 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
                 continue  # entry came from a .bib file, not from \bibitem
             result.bibitem_stats['total'] += 1
             result.bibitem_stats['mode:' + str(mode)] += 1
-            if mode == 'raw_only' and not entry.fields.get('title'):
-                result.bibitem_stats['raw_only_no_title'] += 1
-                result.bibitem_stats['mode:' + str(mode) + ':raw_only_no_title'] += 1
+            if not entry.fields.get('title'):
+                result.bibitem_stats[f'mode:{mode}:no_title'] += 1
+                if mode == 'raw_only':
+                    result.bibitem_stats['raw_only_no_title'] += 1
             if entry.fields.get('eprint') or entry.fields.get('doi'):
                 result.bibitem_stats['with_eprint_or_doi'] += 1
     bibliography = measured('bibliography_merge', unify_bibliography, arxiv_id, entries)
@@ -150,8 +163,8 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
         for message in bibliography.warnings:
             if ("BIB_UNIFY_KEY_MAPPING_CONFLICT" in message
                     or "BIB_UNIFY_MISSING_KEY" in message):
-                owner = re.search(r"stage=bib_unify v(\\d+):", message)
-                if owner and int(owner.group(1)) == doc.version and message not in tree.warnings:
+                owner = _message_version(message)
+                if owner == doc.version and message not in tree.warnings:
                     tree.warnings.append(message)
         if tree.root is not None:
             resolve_key = build_key_resolver({**{key: key for key in known_keys},
@@ -179,11 +192,11 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
         if row['status'] == 'partial' and (diagnostics or missing):
             row.update(stage='bibliography', reason='MISSING_CITATION_KEYS' if missing else 'BIBLIOGRAPHY_WARNINGS')
         result.version_status.append(row)
-        result.warnings.extend(tree.warnings)
+        result.warnings.extend(w for w in tree.warnings if w not in result.warnings)
         LOGGER.info('%s v%s stage=pipeline status=%s warnings=%s',
                     arxiv_id, doc.version, tree.status, tree.warnings)
     result.elements, result.hierarchy, stats = measured('deduplicate', deduplicate_with_stats, parsed)
-    result.warnings.extend(stats['warnings'])
+    result.warnings.extend(w for w in stats['warnings'] if w not in result.warnings)
     # Dedup is performed after the per-version tree has been parsed. Route
     # version-scoped unknown-kind warnings into version status, not just logs.
     # A cycle avoidance creates a fresh representative without data loss and is
@@ -191,10 +204,9 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
     for message in stats['warnings']:
         if "DEDUP_UNKNOWN_KIND" not in message:
             continue
-        m = re.match(r"v(\\d+): DEDUP_UNKNOWN_KIND:", message)
-        if not m:
+        version = _message_version(message)
+        if version is None:
             continue
-        version = int(m.group(1))
         for row in result.version_status:
             if row["version"] != version:
                 continue
