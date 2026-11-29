@@ -47,6 +47,7 @@ def run(run_dir: Path, ids_file: Path, output_dir: Path, label: str, *, root_cho
     bibitem_total = Counter()
     audit = []
     root_reviews = []
+    publication_diagnostics = []
 
     def process(directory, identity):
         try:
@@ -59,11 +60,16 @@ def run(run_dir: Path, ids_file: Path, output_dir: Path, label: str, *, root_cho
         statuses.extend(result.version_status)
         bib_before[identity] = result.bib_entries_before
         bibitem_total.update(result.bibitem_stats)
+        publication_diagnostics.append({"arxiv_id": identity,
+                                        "bib_review": result.bib_review,
+                                        **result.publication_diagnostics})
         for stage, seconds in result.stage_seconds.items():
             stages[stage] = stages.get(stage, 0) + seconds
         audit.append({'arxiv_id': identity, 'version_status': result.version_status,
                       'warnings': result.warnings,
-                      'bibliography_reconciliation': result.bibliography_reconciliation})
+                      'bibliography_reconciliation': result.bibliography_reconciliation,
+                      'publication_diagnostics': result.publication_diagnostics,
+                      'bib_review': result.bib_review})
         if result.version_status and all(
                 row['status'] in {'failed', 'skipped'} for row in result.version_status):
             raise RuntimeError(f'{identity}: all recorded versions failed or were skipped')
@@ -74,7 +80,8 @@ def run(run_dir: Path, ids_file: Path, output_dir: Path, label: str, *, root_cho
                                                       for identity, vs in choices.items()}} if choices else {})
     tables = output_dir / label / 'tables'
     qa = build_qa_report(tables, statuses, output_dir / f'benchmark_{label}.json',
-                         bib_entries_before=bib_before, scope=f'ID list: {Path(ids_file).name}')
+                         bib_entries_before=bib_before, scope=f'ID list: {Path(ids_file).name}',
+                         publication_diagnostics=publication_diagnostics)
     if root_reviews:
         root_reviews.sort(key=lambda row: (row['arxiv_id'], row['version']))
         write_json_atomic(tables / 'root_review.json', root_reviews)
