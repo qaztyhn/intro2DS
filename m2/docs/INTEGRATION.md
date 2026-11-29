@@ -113,3 +113,40 @@ limitations; passing unit tests does not establish completion of milestone 2.
 
 For reviewed root selection, conservative bibliography field recovery and richer
 per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
+
+
+## P0/P1 bibliography integrity and audit note (2026-11-30)
+
+- A merged bibliography cluster now requires compatible **all-member DOI and arXiv eprint identities**.
+  A title-only intermediary must not bridge two references whose identifier values disagree.
+  A differing publication year alone does **not** block a valid preprint/published-version merge.
+  This may alter canonical citation keys, rewritten `\\cite` strings and BibTeX row counts;
+  do not reuse a downstream M3 registry without comparing the changed outputs.
+- `merge_variants` retains every distinct canonical-field value with source version and
+  citation key, marks exactly the current selected value and removes repeated values.
+  The provenance is intentionally **not** in the nine-column BibTeX Parquet export.
+- Cross-version bibliography field conflicts describe the **shared publication bibliography**
+  and therefore set the paper-level `bib_review` flag, not the status of an individual
+  version. Explicit key-mapping errors still mark their affected version `partial`.
+  Unknown-kind dedup warnings also affect their version; safe cycle-avoidance is informational.
+- The QA report accepts optional `publication_diagnostics` and exposes
+  `publication_bibliography.rates.bib_review_among_processed`; the denominator is
+  publications for which the pipeline yielded a detailed result, excluding exceptions
+  with no result. `ok_among_versions_with_tex` remains an independent version-based rate.
+- The journal alias `Chin. Phys. C` / `Chinese Physics C` and isotope formatting
+  `$^{48}$` / `48` are **targeted audit-backed equivalence rules**, not a generic
+  claim about all journal names or isotope typography.
+- Generic non-DOI/non-arXiv URLs that differ only by scheme, `www`, or a trailing
+  slash are **not** broadly normalized in this revision. They may still raise a
+  conflict warning: this is a known, lower-priority limitation.
+- `bibitem_parse_stats.json` records `mode:<mode>` counts and, for the `raw_only`
+  mode, `mode:raw_only:raw_only_no_title`. The Colab batch runner may aggregate
+  these into a quality-by-mode report. Add support for APAC or other macros only
+  after reviewing their actual frequency and their missing-title impact.
+- A historical count of identifier-conflicting clusters under the *old* parser
+  cannot be reconstructed reliably from merged `bibtex.parquet` outputs alone:
+  they omit per-source DOI/eprint cluster membership. Such a count needs a
+  controlled replay of original bibliography extraction/unification at the old SHA.
+- Passing unit tests does not establish accuracy over the entire corpus. Run the
+  full test suite and a fresh, separately labeled corpus snapshot before accepting
+  this revision for downstream M3.
