@@ -9,14 +9,14 @@ Code nằm ở `m3/src/model.py`, `evaluate.py`, `experiments.py`, `run_tv3.py`.
 
 ## 1. Chạy trên Colab
 
-Chỉ cần CPU, không gọi mạng, không tải model (ràng buộc D9). Thư viện dùng: `pyarrow`, `numpy`, `pandas`,
-`scikit-learn`, `lightgbm` (Colab có sẵn). `m3/src/requirements.txt` hiện chưa liệt kê numpy, pandas, scikit-learn, lightgbm
-(xem `CONTRACT_PROPOSALS_TV3.md`, mục 3); nếu môi trường thiếu thì:
+Chạy trên CPU. Sau khi cài thư viện, bước ghép cặp, gán nhãn và huấn luyện dùng dữ liệu cục bộ.
+Từ thư mục gốc của repo, cài các thư viện M3 bằng:
 
 ```bash
-pip install -r m3/src/requirements.txt          # pyarrow, pyyaml, ... của nhóm
-pip install numpy pandas scikit-learn lightgbm  # phần model của TV3
+python -m pip install -r m3/src/requirements.txt
 ```
+
+Trên macOS, LightGBM cần thư viện hệ thống `libomp` (`brew install libomp` nếu chưa có).
 
 Đặt repo ở thư mục hiện tại (clone hoặc giải nén), rồi chạy:
 
@@ -25,11 +25,12 @@ python -m m3.src.run_tv3 \
   --input  /content/drive/MyDrive/m3/work \
   --output /content/drive/MyDrive/m3/runs/tv3_r1 \
   --seed 2026 \
-  --masked-pairs-dir /content/drive/MyDrive/m3/masked \   # tùy chọn
   --scope all_entries
 ```
 
-Từ Python (TV4 gọi hàm này ở stage train/predict):
+Thêm `--masked-pairs-dir /content/drive/MyDrive/m3/masked` nếu đã chuẩn bị các bảng đặc trưng có che tín hiệu.
+
+Từ Python:
 
 ```python
 from m3.src.run_tv3 import run
@@ -63,6 +64,21 @@ Ghi vào một thư mục tạm cạnh `output_dir` rồi đổi tên, nên lỗ
 
 `masked_pairs_dir` cần TV1 tính lại đặc trưng với `MaskConfig` (che url/DOI/arXiv ID ở cả train và đánh giá). TV3 không tự che
 (xem `CONTRACT_PROPOSALS_TV3.md`, mục 1). Không truyền thì mục `mask` trong `experiments.json` là `skipped` kèm lý do.
+
+### Nối kết quả giữa các bước
+
+1. Dùng `m3.src.inputs.prepare_catalog` với các M1 run đã hợp nhất, toàn bộ ID được giao và đầu vào BibTeX để lấy `papers`, `references`, `crawl_status`, `queries`.
+2. Chạy `python -m m3.src.pairing` cho các ID được chọn vào matching. Đưa `pairs.parquet` vào thư mục đầu vào của bước gán nhãn, cùng bảng catalog và các bảng đăng ký. Xem [hướng dẫn gán nhãn](LABELS.md) để chuẩn bị CSV đã rà và chạy `m3.src.labeling run`.
+3. Tập hợp `queries.parquet` từ catalog, `pairs.parquet` từ pairing và `labels.parquet`, `splits.parquet` từ lượt labeling hoàn tất vào thư mục `--input` của `m3.src.run_tv3`. Dùng scope mặc định `all_entries` để xuất bản nộp.
+4. Cấu hình `paths.m2_dir` chứa ba bảng M2, `paths.work_dir` chứa `assignments`, `papers`, `references`, và `paths.output_dir` trỏ đến nơi ghi kết quả của nhóm. Xuất từng thành viên từ cùng một lượt modeling:
+
+```bash
+python -m m3.src.pipeline --stage export \
+  --config m3/configs/members.yaml --run-id final-r1 --member 24120058 \
+  --labeling-dir /data/m3/labeling-r1 --model-dir /data/m3/model-r1
+```
+
+Bản cuối yêu cầu mỗi entry BibTeX của bài thuộc train, valid hoặc test có đúng một dòng dự đoán, với partition và ground truth khớp đầu vào. `--preview` cho phép tạo bản kiểm tra schema trước khi có dự đoán và ghi trạng thái preview trong manifest.
 
 ## 2. Quy tắc chung
 

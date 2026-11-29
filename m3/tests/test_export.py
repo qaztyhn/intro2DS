@@ -2,9 +2,11 @@
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+import yaml
 
 from m3.src.contracts import HF_TABLES, fixture, make_table
 from m3.src.export import EXTRA_SCHEMAS, HF_SCHEMAS, DatasetInputs, check_dataset, export_dataset
+from m3.src.pipeline import main
 
 P, P2, P3 = "2507.00001", "2507.00002", "2507.00003"
 OTHER_REF = "2301.00077"   # chỉ tồn tại trong references của bài P2
@@ -51,6 +53,16 @@ def test_check_dataset_detects_candidate_from_other_paper(tmp_path):
     assert not r["ok"] and any("không thuộc references" in e and "cand_1" in e for e in r["errors"])
 
 
+def test_check_dataset_rejects_gaps_and_repeated_candidates(tmp_path):
+    rows = fixture()["predictions"].to_pylist()
+    rows[0]["cand_1"] = None
+    rows[1]["cand_2"] = rows[1]["cand_1"]
+    bad = make_table("predictions", rows)
+    export_dataset(make_inputs(bad), output_dir=tmp_path / "ds", publication_ids=ALL)
+    report = check_dataset(tmp_path / "ds", publication_ids=ALL)
+    assert sum("cần 2 ứng viên khác nhau" in error for error in report["errors"]) == 2
+
+
 def test_export_slices_by_publication_ids(tmp_path):
     export_dataset(make_inputs(), output_dir=tmp_path / "ds", publication_ids=[P])
     for name in HF_TABLES:
@@ -72,15 +84,57 @@ def test_dataset_card_has_six_configs_and_loads_streaming(tmp_path):
         next(iter(ds), None)                                      # bảng rỗng trả None, không lỗi
 
 
-def test_export_with_empty_predictions(tmp_path):
-    res = export_dataset(make_inputs(predictions=None), output_dir=tmp_path / "ds", publication_ids=ALL)
+def test_only_preview_can_export_empty_predictions(tmp_path):
+    inputs = make_inputs(predictions=None)
+    with pytest.raises(ValueError, match="cần kết quả"):
+        export_dataset(inputs, output_dir=tmp_path / "ds", publication_ids=ALL)
+    assert not (tmp_path / "ds").exists()
+    res = export_dataset(inputs, output_dir=tmp_path / "ds", publication_ids=ALL, preview=True)
     assert res.row_counts["predictions"] == 0 and res.shard_counts["predictions"] == 1
-    assert check_dataset(tmp_path / "ds", publication_ids=ALL)["ok"]
+    assert not check_dataset(tmp_path / "ds", publication_ids=ALL)["ok"]
+    assert check_dataset(tmp_path / "ds", publication_ids=ALL, preview=True)["ok"]
+
+
+def test_final_export_rejects_missing_predictions_and_mismatched_split(tmp_path):
+    inputs = make_inputs()
+    inputs.predictions = inputs.predictions.slice(0, 2)
+    with pytest.raises(ValueError, match="thiếu 1"):
+        export_dataset(inputs, output_dir=tmp_path / "ds", publication_ids=ALL)
+    inputs.predictions = fixture()["predictions"]
+    inputs.splits = make_table("splits", [{"arxiv_id": P, "partition": "valid"}])
+    with pytest.raises(ValueError, match="partition hoặc ground truth"):
+        export_dataset(inputs, output_dir=tmp_path / "ds", publication_ids=ALL)
+    assert not (tmp_path / "ds").exists()
+
+
+def test_export_cli_connects_labeling_and_model_outputs(tmp_path):
+    inputs = make_inputs()
+    work, m2, labeling, model, output = (tmp_path / n for n in ("work", "m2", "labeling", "model", "output"))
+    for path in (work, m2, labeling, model):
+        path.mkdir()
+    pq.write_table(fixture()["assignments"], work / "assignments.parquet")
+    for name, path in (("papers", work), ("references", work), ("elements", m2), ("hierarchy", m2),
+                       ("bibtex", m2), ("splits", labeling), ("labels", labeling)):
+        pq.write_table(getattr(inputs, name), path / f"{name}.parquet")
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump({"seed": 2026, "members": ["24120058"],
+                                     "paths": {"work_dir": str(work), "m2_dir": str(m2),
+                                               "output_dir": str(output)}}), encoding="utf-8")
+    args = ["--stage", "export", "--config", str(config), "--run-id", "demo", "--member", "24120058",
+            "--labeling-dir", str(labeling), "--model-dir", str(model)]
+    target = output / "demo" / "export_24120058"
+    with pytest.raises(FileNotFoundError, match="predictions"):
+        main(args)
+    assert not target.exists()
+    pq.write_table(inputs.predictions, model / "predictions.parquet")
+    main(args)
+    assert check_dataset(target / "dataset", publication_ids=ALL)["row_counts"]["predictions"] == 3
 
 
 def test_predictions_scope_changes_row_count(tmp_path):
     a = export_dataset(make_inputs(), output_dir=tmp_path / "a", publication_ids=ALL, predictions_scope="all_entries")
-    b = export_dataset(make_inputs(), output_dir=tmp_path / "b", publication_ids=ALL, predictions_scope="labeled_only")
+    b = export_dataset(make_inputs(), output_dir=tmp_path / "b", publication_ids=ALL,
+                       predictions_scope="labeled_only", preview=True)
     assert (a.row_counts["predictions"], b.row_counts["predictions"]) == (3, 2)   # q3 chưa có nhãn
     with pytest.raises(ValueError):
         export_dataset(make_inputs(), output_dir=tmp_path / "c", publication_ids=ALL, predictions_scope="x")

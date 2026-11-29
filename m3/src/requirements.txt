@@ -4,3 +4,8 @@ pytest
 datasets
 huggingface_hub
 python-pptx
+numpy
+pandas
+scikit-learn
+lightgbm
+rapidfuzz

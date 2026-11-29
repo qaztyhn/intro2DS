@@ -41,8 +41,8 @@ class DatasetInputs:
     hierarchy: pa.Table
     bibtex: pa.Table
     splits: pa.Table                     # split chung toàn nhóm (bảng nội bộ, không xuất)
-    labels: pa.Table                     # chỉ dùng cho predictions_scope="labeled_only"
-    predictions: pa.Table | None = None  # None -> xuất predictions rỗng đúng schema
+    labels: pa.Table
+    predictions: pa.Table | None = None  # Chỉ được bỏ qua khi preview=True.
 
 
 @dataclass
@@ -66,11 +66,16 @@ def _finalize(name: str, t: pa.Table) -> pa.Table:
     return t
 
 
-def _predictions(inputs: DatasetInputs, ids, scope: str) -> pa.Table:
+def _predictions(inputs: DatasetInputs, ids, scope: str, *, preview: bool) -> pa.Table:
     if scope not in {"all_entries", "labeled_only"}:
         raise ValueError(f"[predictions] predictions_scope không hợp lệ: {scope}")
+    if inputs.predictions is None and not preview:
+        raise ValueError("[predictions] cần kết quả từ m3.src.run_tv3 để xuất bản cuối")
     t = inputs.predictions if inputs.predictions is not None else SCHEMAS["predictions"].empty_table()
     t = _filter_by_pub(t, ids)
+    if not preview:
+        return t
+
     # partition lấy từ splits chung; bài không có trong splits thì không có dòng predictions
     part = {r["arxiv_id"]: r["partition"] for r in inputs.splits.to_pylist()}
     arx = t["arxiv_id"].to_pylist()
@@ -84,6 +89,43 @@ def _predictions(inputs: DatasetInputs, ids, scope: str) -> pa.Table:
         keys = zip(t["arxiv_id"].to_pylist(), t["citation_key"].to_pylist())
         t = t.filter(pa.array([k in lab for k in keys], pa.bool_()))
     return t
+
+
+def _check_prediction_coverage(inputs: DatasetInputs, ids, bibtex: pa.Table,
+                               predictions: pa.Table) -> None:
+    splits = _filter_by_pub(inputs.splits, ids)
+    labels = _filter_by_pub(inputs.labels, ids)
+    validate_table("splits", splits)
+    validate_table("labels", labels)
+    if not splits.num_rows or not labels.num_rows:
+        raise ValueError("[predictions] lát cắt cần có cả splits và labels trước khi xuất bản cuối")
+
+    partitions = {row["arxiv_id"]: row["partition"] for row in splits.to_pylist()}
+    bib_keys = {
+        (row["arxiv_id"], row["citation_key"])
+        for row in bibtex.select(["arxiv_id", "citation_key"]).to_pylist()
+        if row["arxiv_id"] in partitions
+    }
+    truth = {
+        (row["arxiv_id"], row["citation_key"]): row["groundtruth_arxiv_id"]
+        for row in labels.select(["arxiv_id", "citation_key", "groundtruth_arxiv_id"]).to_pylist()
+    }
+    if orphan_labels := truth.keys() - bib_keys:
+        raise ValueError(f"[labels] {len(orphan_labels)} nhãn thiếu entry trong bibtex/splits: {min(orphan_labels)}")
+    if without_entries := partitions.keys() - {a for a, _ in bib_keys}:
+        raise ValueError(f"[splits] {len(without_entries)} bài thiếu BibTeX: {min(without_entries)}")
+
+    actual = set()
+    for row in predictions.select(["arxiv_id", "citation_key", "partition", "groundtruth_arxiv_id"]).to_pylist():
+        paper = row["arxiv_id"]
+        key = (paper, row["citation_key"])
+        actual.add(key)
+        if row["partition"] != partitions.get(paper) or row["groundtruth_arxiv_id"] != truth.get(key):
+            raise ValueError(f"[predictions] partition hoặc ground truth không khớp split/labels: {key}")
+    missing, extra = bib_keys - actual, actual - bib_keys
+    if missing or extra:
+        raise ValueError(f"[predictions] thiếu {len(missing)}, thừa {len(extra)} entry; "
+                         f"ví dụ: {min(missing or extra)}")
 
 
 def _write_shards(table: pa.Table, schema: pa.Schema, out: Path, rows_per_shard: int) -> int:
@@ -106,20 +148,27 @@ def _dataset_card() -> str:
 
 
 def export_dataset(inputs: DatasetInputs, *, output_dir, publication_ids,
-                   rows_per_shard: int = 100_000, predictions_scope: str = "all_entries") -> ExportResult:
+                   rows_per_shard: int = 100_000, predictions_scope: str = "all_entries",
+                   preview: bool = False) -> ExportResult:
     out = Path(output_dir)
     if out.exists():
         raise FileExistsError(f"Thư mục đích phải mới, đã tồn tại: {out}")
+    if rows_per_shard < 1:
+        raise ValueError("rows_per_shard phải lớn hơn 0")
+    if not preview and predictions_scope != "all_entries":
+        raise ValueError("[predictions] bản xuất cuối cần scope all_entries")
     ids = sorted(set(publication_ids))
     tables = {
         "papers": inputs.papers, "references": inputs.references, "elements": inputs.elements,
         "hierarchy": inputs.hierarchy, "bibtex": inputs.bibtex,
-        "predictions": _predictions(inputs, ids, predictions_scope),
+        "predictions": _predictions(inputs, ids, predictions_scope, preview=preview),
     }
     final = {}
     for name in HF_TABLES:
         t = tables[name] if name == "predictions" else _filter_by_pub(tables[name], ids)
         final[name] = _finalize(name, t)
+    if not preview:
+        _check_prediction_coverage(inputs, ids, final["bibtex"], final["predictions"])
     shards = {name: _write_shards(final[name], HF_SCHEMAS[name], out / "data" / name, rows_per_shard)
               for name in HF_TABLES}
     (out / "README.md").write_text(_dataset_card(), encoding="utf-8")
@@ -135,7 +184,7 @@ def _read_table(root: Path, name: str) -> tuple[pa.Table, int]:
     return pa.concat_tables([pq.read_table(f) for f in files]), meta_rows
 
 
-def check_dataset(output_dir, *, publication_ids) -> dict:
+def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict:
     """Kiểm tra dataset đã xuất. Trả về {'ok': bool, 'errors': [...], 'row_counts': {...}}."""
     root, ids = Path(output_dir), set(publication_ids)
     errors: list[str] = []
@@ -154,6 +203,8 @@ def check_dataset(output_dir, *, publication_ids) -> dict:
         if not set(t["arxiv_id"].to_pylist()) <= ids:
             extra = sorted(set(t["arxiv_id"].to_pylist()) - ids)[:5]
             errors.append(f"[{name}] có arxiv_id ngoài publication_ids: {extra}")
+    if not preview and not counts["predictions"]:
+        errors.append("[predictions] bản xuất cuối không có dòng dự đoán")
 
     # 2. không có bảng nội bộ, không có script nạp, README đúng 6 config
     present = {p.name for p in (root / "data").iterdir()} if (root / "data").exists() else set()
@@ -168,6 +219,8 @@ def check_dataset(output_dir, *, publication_ids) -> dict:
 
     # 3. papers bao phủ mọi bài xuất hiện ở bảng khác
     papers = set(T["papers"]["arxiv_id"].to_pylist())
+    if not preview and (missing_papers := ids - papers):
+        errors.append(f"[papers] thiếu {len(missing_papers)} bài được giao: {min(missing_papers)}")
     for name in HF_TABLES:
         missing = set(T[name]["arxiv_id"].to_pylist()) - papers
         if missing:
@@ -178,15 +231,28 @@ def check_dataset(output_dir, *, publication_ids) -> dict:
     refs: dict[str, set[str]] = {}
     for r in T["references"].select(["arxiv_id", "ref_arxiv_id"]).to_pylist():
         refs.setdefault(r["arxiv_id"], set()).add(r["ref_arxiv_id"])
-    cols = ["groundtruth_arxiv_id"] + [f"cand_{i}" for i in range(1, 6)]
+    candidate_cols = [f"cand_{i}" for i in range(1, 6)]
+    cols = ["groundtruth_arxiv_id", *candidate_cols]
+    seen_predictions = set()
     for r in T["predictions"].to_pylist():
         key = (r["arxiv_id"], r["citation_key"])
         if key not in bib_keys:
             errors.append(f"[predictions] {key} không có trong bibtex")
+        if key in seen_predictions:
+            errors.append(f"[predictions] {key} xuất hiện nhiều lần")
+        seen_predictions.add(key)
+
+        allowed = refs.get(r["arxiv_id"], set())
+        if not preview:
+            ranked = [r[c] for c in candidate_cols]
+            count = min(len(candidate_cols), len(allowed))
+            if (None in ranked[:count] or len(set(ranked[:count])) != count
+                    or any(value is not None for value in ranked[count:])):
+                errors.append(f"[predictions] {key}: cần {count} ứng viên khác nhau ở đầu danh sách")
         # 5. mọi ID ứng viên / groundtruth khác null phải thuộc references của CHÍNH bài
         for c in cols:
             v = r[c]
-            if v is not None and v not in refs.get(r["arxiv_id"], set()):
+            if v is not None and v not in allowed:
                 errors.append(f"[predictions] {key}: {c}='{v}' không thuộc references của bài {r['arxiv_id']}")
 
     # 6. hierarchy theo quy ước M2: element_id và parent_id đều là element của chính bài
