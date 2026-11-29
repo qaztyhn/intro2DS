@@ -67,6 +67,8 @@ def classify(message, *, missing_keys=False):
             code = "BIB_UNIFY_MISSING_KEY"
         else:
             code = fallback
+    elif re.match(r"^v\\d+: DEDUP_(?:STRUCTURAL_OCCURRENCE|CYCLE_AVOIDED|UNKNOWN_KIND): ", message):
+        code = re.search(r"DEDUP_[A-Z_]+", message).group(0)
     elif re.match(r"^v\d+: .* distinct structural occurrence in this version; created a separate element$", message):
         code = "DEDUP_STRUCTURAL_OCCURRENCE"
     elif re.match(r"^v\d+: .* reuse would create a cycle; created a separate element$", message):
