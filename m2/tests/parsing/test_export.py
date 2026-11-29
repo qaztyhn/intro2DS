@@ -435,3 +435,25 @@ def test_dedup_output_exports_with_the_hand_computed_sizes(tmp_path):
         export.export_tables(elements, hierarchy, [], out)
         assert read(out, "elements").num_rows == n_elements
         assert read(out, "hierarchy").num_rows == n_rows
+
+
+def test_bibliography_internal_provenance_never_leaks_into_parquet(tmp_path):
+    from m2.src.parsing.contracts import BibEntry
+    entry = BibEntry(
+        "alpha", "article",
+        {"title": "A Study", "authors": ["Jane Smith"], "year": 2020,
+         "doi": "10.1000/alpha", "journal": "Science", "url": None,
+         "source_keys": {1: ["alpha"], 2: ["a"]},
+         "merge_variants": {"journal": [
+             {"version": 1, "citation_key": "alpha", "value": "Nature", "selected": False},
+             {"version": 2, "citation_key": "a", "value": "Science", "selected": True},
+         ]}},
+    )
+    rows = export.bibtex_rows(fx.ID, [entry])
+    assert len(rows) == 1
+    assert set(rows[0]) == set(export.BIBTEX_SCHEMA.names)
+    assert "merge_variants" not in rows[0] and "source_keys" not in rows[0]
+    export.export_tables([], [], rows, tmp_path / "out")
+    table = read(tmp_path / "out", "bibtex")
+    assert table.column_names == export.BIBTEX_SCHEMA.names
+    assert table.num_columns == 9
