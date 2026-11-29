@@ -91,6 +91,8 @@ def run(run_dir: Path, ids_file: Path, output_dir: Path, label: str, *, root_cho
                       'Publication attempts raising before that result are excluded; benchmark wall time includes them.'}
     (output_dir / label / 'processing_report.json').write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    write_json_atomic(tables / 'bibitem_parse_stats.json',
+                      dict(sorted(bibitem_total.items())))
     return benchmark, qa
 
 
