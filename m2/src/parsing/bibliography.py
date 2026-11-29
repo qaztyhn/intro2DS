@@ -1811,14 +1811,12 @@ def _unify_equivalent(name: str, old: object, new: object,
         return (bool(_entry_identity(old_entry, new_entry))
                 and _UNIFY_JOURNAL_NAMES.get(a, a) == _UNIFY_JOURNAL_NAMES.get(b, b))
     if name == "title":
-        # Folded titles can differ only in punctuation, capitalization, or
-        # accidental whitespace ("Thermodynamicsfrom" versus "Thermodynamics from").
-        # Do not fold math expressions indiscriminately: f(R) and f(r) may
-        # denote different things, so mathematical markup needs its own rule.
+        # Folded plain-text titles may differ in case, punctuation or whitespace;
+        # math-bearing titles need stricter matching to avoid f(R) == f(r).
         a, b = str(old), str(new)
-        if not (("$" in a or "$" in b or "\\" in a or "\\" in b)
-                or (not _alnum(a) or _alnum(a) != _alnum(b))):
-            return True  # same already-merged work; textual presentation only
+        plain = lambda value: "$" not in value and "\\" not in value
+        if plain(a) and plain(b) and _alnum(a) and _alnum(a) == _alnum(b):
+            return True
         if not (_UNIFY_ISOTOPE.search(a) or _UNIFY_ISOTOPE.search(b)):
             return False
         strip_isotope = lambda s: _UNIFY_ISOTOPE.sub(lambda m: m.group(1), s)
@@ -1883,10 +1881,20 @@ def _merge_cluster(members: list, warnings: list[str], tag: str) -> tuple[str, d
                 continue
             # Keep the alternatives for audit even if both forms are equivalent.
             if name in _CANON_FIELDS:
-                variants.setdefault(name, []).append({
-                    "version": ver, "citation_key": entry.original_key, "value": value,
-                })
                 prev_ver, prev_entry = sources[name]
+                bucket = variants.setdefault(name, [])
+                # Record the original selected value BEFORE it can be replaced.
+                # Deduplicate by the value, not by its occurrence/provenance.
+                for source_ver, source_entry, candidate in (
+                    (prev_ver, prev_entry, old),
+                    (ver, entry, value),
+                ):
+                    if not any(existing["value"] == candidate for existing in bucket):
+                        bucket.append({
+                            "version": source_ver,
+                            "citation_key": source_entry.original_key,
+                            "value": candidate,
+                        })
                 prev_bib = BibEntry(prev_entry.original_key, prev_entry.entry_type,
                                     {**prev_entry.fields, name: old})
                 next_bib = BibEntry(entry.original_key, entry.entry_type,
@@ -1927,7 +1935,13 @@ def _merge_cluster(members: list, warnings: list[str], tag: str) -> tuple[str, d
             keys.append(entry.original_key)
     fields["source_keys"] = source_keys
     if variants:
-        fields["merge_variants"] = variants  # internal audit; bibtex.parquet schema unchanged
+        fields["merge_variants"] = {
+            name: [
+                {**candidate, "selected": candidate["value"] == fields[name]}
+                for candidate in candidates
+            ]
+            for name, candidates in variants.items() if len(candidates) >= 2
+        }  # internal provenance; bibtex.parquet schema unchanged
     return etype, fields
 
 
@@ -1955,6 +1969,21 @@ def _possible_duplicates(tag: str, entries: list[BibEntry]) -> list[str]:
     return out
 
 
+def _compatible_with_cluster(sig: _Sig,
+                             members: list[tuple[int, BibEntry, _Sig]]) -> bool:
+    """Do not bridge distinct works through an entry with missing identifiers.
+
+    Matching any one member is not sufficient: all known DOI/eprint identifiers
+    across the cluster must remain pairwise compatible.
+    """
+    for _, _, other in members:
+        if sig.doi and other.doi and sig.doi != other.doi:
+            return False
+        if sig.eprint and other.eprint and sig.eprint != other.eprint:
+            return False
+    return True
+
+
 def unify_bibliography(
     arxiv_id: str, entries_by_version: dict[int, list[BibEntry]],
 ) -> BibliographyResult:
@@ -1973,7 +2002,7 @@ def unify_bibliography(
             target = None
             for ci in candidates:
                 members = clusters[ci]
-                if any(sig.doi and m[2].doi and sig.doi != m[2].doi for m in members):
+                if not _compatible_with_cluster(sig, members):
                     continue
                 if any(_match(sig, m[2]) for m in members):
                     target = ci
