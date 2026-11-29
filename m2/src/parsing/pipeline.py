@@ -122,6 +122,7 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
             result.bibitem_stats['mode:' + str(mode)] += 1
             if mode == 'raw_only' and not entry.fields.get('title'):
                 result.bibitem_stats['raw_only_no_title'] += 1
+                result.bibitem_stats['mode:' + str(mode) + ':raw_only_no_title'] += 1
             if entry.fields.get('eprint') or entry.fields.get('doi'):
                 result.bibitem_stats['with_eprint_or_doi'] += 1
     bibliography = measured('bibliography_merge', unify_bibliography, arxiv_id, entries)
