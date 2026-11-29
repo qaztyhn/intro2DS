@@ -344,3 +344,64 @@ def test_direct_root_choice_requires_reason(multiversion):
     with pytest.raises(ValueError, match=rf"{ID}v1 stage=root_selection INVALID_ROOT_SELECTION"):
         pipeline.process_publication_detailed(multiversion, ID, root_choices={
             1: {"root_file": "article.tex", "reason": " "}})
+
+
+def test_unify_field_conflict_flags_publication_not_version(multiversion, monkeypatch):
+    original = pipeline.unify_bibliography
+
+    def unify(*args):
+        result = original(*args)
+        result.warnings.append(
+            "[2507.01659] stage=bib_unify v2: BIB_UNIFY_FIELD_CONFLICT: "
+            "conflicting 'journal' for key 'renamed'; kept latest value"
+        )
+        return result
+
+    monkeypatch.setattr(pipeline, "unify_bibliography", unify)
+    parsed = pipeline.process_publication_detailed(multiversion, ID)
+    assert [r["status"] for r in parsed.version_status] == [
+        "ok", "ok", "no_tex", "failed"
+    ]
+    assert parsed.bib_review is True
+    assert "BIB_UNIFY_FIELD_CONFLICT" in parsed.publication_diagnostics["reasons"]
+
+
+def test_unify_mapping_conflict_marks_only_affected_version_partial(multiversion, monkeypatch):
+    original = pipeline.unify_bibliography
+
+    def unify(*args):
+        result = original(*args)
+        result.warnings.append(
+            "[2507.01659] stage=bib_unify v2: BIB_UNIFY_KEY_MAPPING_CONFLICT: "
+            "key 'renamed' defined twice with different content; mapping keeps 'first'"
+        )
+        return result
+
+    monkeypatch.setattr(pipeline, "unify_bibliography", unify)
+    parsed = pipeline.process_publication_detailed(multiversion, ID)
+    assert [r["status"] for r in parsed.version_status] == [
+        "ok", "partial", "no_tex", "failed"
+    ]
+    assert parsed.bib_review is True
+    assert "BIB_UNIFY_KEY_MAPPING_CONFLICT" in parsed.version_status[1]["partial_reasons"]
+    assert not parsed.version_status[0]["partial_reasons"]
+
+
+def test_unknown_kind_dedup_marks_only_affected_version_partial(multiversion, monkeypatch):
+    original = pipeline.deduplicate_with_stats
+
+    def dedup(*args):
+        elements, hierarchy, stats = original(*args)
+        stats["warnings"].append(
+            "v2: DEDUP_UNKNOWN_KIND: unknown kind 'unrecognized' given prefix 'x'"
+        )
+        return elements, hierarchy, stats
+
+    monkeypatch.setattr(pipeline, "deduplicate_with_stats", dedup)
+    parsed = pipeline.process_publication_detailed(multiversion, ID)
+    assert [r["status"] for r in parsed.version_status] == [
+        "ok", "partial", "no_tex", "failed"
+    ]
+    assert parsed.version_status[1]["reason"] == "DEDUP_UNKNOWN_KIND"
+    assert parsed.bib_review is True  # Shared publication diagnostics include dedup issues.
+    assert "DEDUP_UNKNOWN_KIND" in parsed.publication_diagnostics["reasons"]
