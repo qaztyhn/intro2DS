@@ -2003,6 +2003,8 @@ def unify_bibliography(
         for raw_entry in entries_by_version[ver]:
             entry = normalize_entry(raw_entry)
             prepared.append((ver, entry, _signature(entry.fields)))
+    source_order = {id(entry): index for index, (_, entry, _) in enumerate(prepared)}
+    ambiguous_entries: set[int] = set()
     anchored = [row for row in prepared if row[2].doi or row[2].eprint]
     unanchored = [row for row in prepared if not (row[2].doi or row[2].eprint)]
 
@@ -2024,6 +2026,7 @@ def unify_bibliography(
         matches.sort(key=cluster_order)
         target = matches[0] if matches else None
         if len(matches) > 1:
+            ambiguous_entries.add(id(entry))
             warnings.append(
                 f"{tag} stage=bib_unify v{ver}: BIB_UNIFY_AMBIGUOUS_MATCH: "
                 f"key '{entry.original_key}' matches {len(matches)} clusters; "
@@ -2038,13 +2041,26 @@ def unify_bibliography(
             if target not in ids:
                 ids.append(target)
 
+    # The processing order must not change the established output order or
+    # same-version conflict precedence. Restore original input ordering for
+    # metadata merging, and order clusters by their earliest source occurrence.
+    for members in clusters:
+        members.sort(key=lambda member: source_order[id(member[1])])
+    clusters.sort(key=lambda members: source_order[id(members[0][1])])
     merged = [_merge_cluster(c, warnings, tag) for c in clusters]
 
     used: set[str] = set()
     canon_keys: list[str] = []
     for members, (_, fields) in zip(clusters, merged):
         candidates: list[str] = []
-        for _, e, _ in members:
+        # Do not let an ambiguously assigned, identifierless reference decide
+        # the canonical key. Prefer a source key from an unambiguous member;
+        # all other records keep original source-order key precedence.
+        ordered_members = (
+            [m for m in members if id(m[1]) not in ambiguous_entries]
+            + [m for m in members if id(m[1]) in ambiguous_entries]
+        )
+        for _, e, _ in ordered_members:
             if e.original_key and e.original_key not in candidates:
                 candidates.append(e.original_key)
         key = next((k for k in candidates if k.casefold() not in used), None)
