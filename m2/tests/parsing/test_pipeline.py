@@ -492,3 +492,31 @@ def test_cli_writes_bibitem_parse_stats_artifact(multiversion, tmp_path):
     assert "raw_only_no_title" not in stats or isinstance(
         stats["raw_only_no_title"], int
     )
+
+
+def test_bibitem_parse_mode_missing_title_counts_every_mode(multiversion, monkeypatch):
+    from m2.src.parsing.contracts import BibEntry
+    original = pipeline.extract_bibliography_detailed
+
+    def extract(doc, *, conflict_sink=None):
+        if doc.version == 1:
+            return [
+                BibEntry("raw", "misc", {"parse_mode": "raw_only",
+                                        "raw": "Author, journal, 2020"}),
+                BibEntry("heuristic", "misc", {"parse_mode": "heuristic",
+                                              "raw": "Author, 2020"}),
+                BibEntry("parsed", "misc", {"parse_mode": "structured",
+                                           "title": "A known title"}),
+            ], []
+        return original(doc, conflict_sink=conflict_sink)
+
+    monkeypatch.setattr(pipeline, "extract_bibliography_detailed", extract)
+    result = pipeline.process_publication_detailed(multiversion, ID)
+    stats = result.bibitem_stats
+    assert stats["total"] == 3
+    assert stats["mode:raw_only"] == 1
+    assert stats["mode:raw_only:no_title"] == 1
+    assert stats["raw_only_no_title"] == 1
+    assert stats["mode:heuristic:no_title"] == 1
+    assert stats["mode:structured"] == 1
+    assert stats["mode:structured:no_title"] == 0
