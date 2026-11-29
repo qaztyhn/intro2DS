@@ -162,7 +162,8 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
         # describe the shared publication bibliography, not one parsed version.
         for message in bibliography.warnings:
             if ("BIB_UNIFY_KEY_MAPPING_CONFLICT" in message
-                    or "BIB_UNIFY_MISSING_KEY" in message):
+                    or "BIB_UNIFY_MISSING_KEY" in message
+                    or "BIB_UNIFY_AMBIGUOUS_MATCH" in message):
                 owner = _message_version(message)
                 if owner == doc.version and message not in tree.warnings:
                     tree.warnings.append(message)
