@@ -478,3 +478,17 @@ def test_ambiguous_reference_marks_correct_version_and_keeps_ids_separate(multiv
     assert parsed.version_status[1]["status"] == "ok"
     keys = {row["citation_key"] for row in parsed.bibtex}
     assert "A" in keys and "D" in keys
+
+
+def test_cli_writes_bibitem_parse_stats_artifact(multiversion, tmp_path):
+    ids = tmp_path / "ids.txt"
+    ids.write_text(ID + "\n", encoding="utf-8")
+    output = tmp_path / "output"
+    run(multiversion, ids, output, "stats")
+    stats_path = output / "stats/tables/bibitem_parse_stats.json"
+    assert stats_path.is_file()
+    stats = json.loads(stats_path.read_text(encoding="utf-8"))
+    assert isinstance(stats, dict)
+    assert "raw_only_no_title" not in stats or isinstance(
+        stats["raw_only_no_title"], int
+    )
