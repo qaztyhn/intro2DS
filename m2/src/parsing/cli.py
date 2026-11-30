@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from m1.src.schema import no_symlinks, require_arxiv_id
+from m1.src.tools.plan_recovery import categories as recovery_categories
 from m1.src.utils.common import write_json_atomic
 from .benchmark import run_benchmark
 from .diagnostics import classify
@@ -89,7 +90,15 @@ def run(run_dir: Path, ids_file: Path, output_dir: Path, label: str, *, root_cho
         for stage, seconds in result.stage_seconds.items():
             stages[stage] = stages.get(stage, 0) + seconds
         warning_audit = _warning_audit(result.warnings)
+        # Recovery strata must be computed from the complete event stream,
+        # not a truncated corpus-report preview (which can hide later versions).
+        complete = {'arxiv_id': identity, 'warnings': result.warnings}
+        warning_categories_by_version = {
+            str(row['version']): sorted(recovery_categories(complete, row))
+            for row in result.version_status
+        }
         audit.append({'arxiv_id': identity, 'version_status': result.version_status,
+                      'warning_categories_by_version': warning_categories_by_version,
                       **warning_audit,
                       # Keep a short backwards-compatible warning preview.
                       'warnings': [w for group in warning_audit['warning_samples'].values()
