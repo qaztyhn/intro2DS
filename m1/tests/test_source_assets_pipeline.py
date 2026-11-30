@@ -1,10 +1,12 @@
+import io
 import json
+import tarfile
 
 import pytest
 
 from m1.tests.test_extract import seed_version,tar_bytes
 from m1.src.schema import paper_directory
-from m1.src.stages.extract import extract_paper,extract_version
+from m1.src.stages.extract import ExtractionLimits,extract_paper,extract_version
 from m1.src.stages.validation import validate_manifest
 from m1.src.tools.audit_sources import audit_run
 from m1.src.utils.common import EventLogger,read_json,write_json_atomic
@@ -122,6 +124,71 @@ def test_source_audit_partial_scan_survives_malformed_archive(tmp_path):
     audit=read_json(paper/'versions/v1/source_assets_audit.json')
     assert not audit['archive_scan_complete']
     assert not (paper/'versions/v1/source').exists()
+
+
+@pytest.mark.parametrize("assets,size_mib", [
+    (["results.txt"], 70),
+    (["custom.sty"], 70),
+    (["data.csv"], 70),
+    ([f"results{i}.dat" for i in range(10)], 60),
+])
+def test_default_preserve_limits_skip_large_text_assets(tmp_path, assets, size_mib):
+    class RepeatedText:
+        def read(self, size):
+            return b"x" * size
+
+    main = br'\documentclass{article}\begin{document}Hello.\end{document}'
+    payload = io.BytesIO()
+    asset_size = size_mib * 1024 * 1024
+    with tarfile.open(fileobj=payload, mode="w:gz", compresslevel=1) as tar:
+        for name in assets:
+            member = tarfile.TarInfo(name)
+            member.size = asset_size
+            tar.addfile(member, RepeatedText())
+        member = tarfile.TarInfo("main.tex")
+        member.size = len(main)
+        tar.addfile(member, io.BytesIO(main))
+    cfg, paper, archive = seed_version(tmp_path, content=payload.getvalue())
+
+    manifest = extract_version(cfg, IDENTITY, 1)
+    version = paper / "versions/v1"
+    assert manifest["extract_status"] == "ok"
+    assert manifest["source_files"] == ["main.tex"]
+    assert (version / "source/main.tex").read_bytes() == main
+    assert (version / "original_assets/main.tex").read_bytes() == main
+    assert sorted(p.name for p in (version / "original_assets").iterdir()) == ["main.tex"]
+    assert archive.is_file()
+    audit = read_json(version / "source_assets_audit.json")
+    assert audit["archive_scan_complete"]
+    assert audit["extraction_limits"]["max_optional_file_bytes"] == ExtractionLimits().max_optional_file_bytes
+    assert audit["extraction"]["unpacked_total_bytes"] == len(main) + len(assets) * asset_size
+    skipped = [r for r in audit["inventory"] if r["reason"] == "oversize_optional_asset"]
+    assert [(r["path"], r["bytes"], r["size_limit"]) for r in skipped] == [
+        (name, asset_size, "per_file") for name in assets
+    ]
+
+
+def test_preserve_configured_optional_limit_leaves_missing_input_visible_to_m2(tmp_path):
+    cfg, paper, _ = setup(tmp_path, {
+        "main.tex": br'\documentclass{article}\begin{document}\section{Intro}Hello.\input{results.txt}\end{document}',
+        "results.txt": b"long optional text",
+        "local.sty": b"12345678",
+    })
+    cfg["extraction_limits"] = {"max_optional_file_bytes": 8}
+    manifest = extract_version(cfg, IDENTITY, 1)
+    assert manifest["extract_status"] == "ok"
+    version = paper / "versions/v1"
+    audit = read_json(version / "source_assets_audit.json")
+    assert [(r["path"], r["reason"]) for r in audit["inventory"]] == [
+        ("main.tex", "selected_source_asset"),
+        ("results.txt", "oversize_optional_asset"),
+        ("local.sty", "selected_source_asset"),
+    ]
+    assert not (version / "original_assets/results.txt").exists()
+    result = process_publication_detailed(tmp_path / "offline", IDENTITY)
+    assert result.version_status[0]["status"] == "partial"
+    assert any("results.txt" in message for message in result.warnings)
+    assert any("Hello." in row["content"] for row in result.elements)
 
 
 def test_source_preservation_config_rejects_non_boolean(tmp_path):

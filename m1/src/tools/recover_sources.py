@@ -18,6 +18,7 @@ import time
 import urllib.request
 import urllib.error
 import http.client
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 from m1.src.downloader.http import make_manifest
@@ -31,8 +32,8 @@ from m2.src.parsing.biblatex_bbl import biblatex_bbl_to_bibtex, is_biblatex_bbl,
 from m2.src.parsing.amsrefs_bbl import amsrefs_bbl_to_bibtex, is_amsrefs_bbl
 from m2.src.parsing.gathering import events, strip_comments, root_count, _top_level_roots
 
-RECOVERY_SUFFIXES = {'.tex', '.bib', '.bbl', '.bst', '.ltx', '.latex', '.sty', '.cls',
-                     '.def', '.inc', '.tikz', '.pgf', '.pdf_tex', '.eps_tex', '.txt'}
+OPTIONAL_RECOVERY_SUFFIXES = {'.bst', '.ltx', '.latex', '.sty', '.cls', '.def', '.inc',
+                              '.tikz', '.pgf', '.pdf_tex', '.eps_tex', '.txt'}
 DOCUMENT_SUFFIXES = {'.tex', '.ltx', '.latex'}
 PACKAGE_SUFFIXES = {'.sty', '.cls', '.def', '.bst', '.cfg', '.clo', '.fd',
                     '.bbx', '.cbx', '.lbx', '.dbx', '.dtx', '.ins'}
@@ -41,7 +42,7 @@ EXCLUDED_SUFFIXES = {'.png', '.jpg', '.jpeg', '.gif', '.pdf', '.eps', '.ps', '.s
                      '.tif', '.tiff', '.webp', '.bmp', '.h5', '.zip', '.gz', '.tar',
                      '.aux', '.log', '.toc', '.lof', '.lot', '.blg', '.bcf', '.out',
                      '.fls', '.fdb_latexmk', '.synctex', '.pyc', '.exe', '.dll'}
-BIB_SIGNATURE = re.compile(r'(?m)^\s*@[A-Za-z]+\s*[{(]')
+BIB_SIGNATURE = re.compile(r'(?m)^[^\S\n]*@[A-Za-z]+\s*[{(]')
 DOWNLOAD_THROTTLE = Throttle(3.1)
 
 
@@ -121,11 +122,9 @@ def _asset_paths(original, names=None):
     """Identify document roots and literal text dependencies without executing TeX."""
     names = set(names) if names is not None else {
         p.relative_to(original).as_posix() for p in original.rglob('*') if p.is_file()}
-    cache = {}
+    @lru_cache(maxsize=4)
     def clean(name):
-        if name not in cache:
-            cache[name] = strip_comments(_candidate_text((original/name).read_bytes()))[0]
-        return cache[name]
+        return strip_comments(_candidate_text((original/name).read_bytes()))[0]
     def resolve(origin, raw, root, suffix):
         raw = raw.strip()
         if not raw or any(c in raw for c in '\\#$\x00{}') or ':' in raw or raw.startswith('/'):
@@ -452,8 +451,8 @@ def recover_version(item, output, *, download=False):
         archive = directory / 'source.archive'
         download_info = download_original_archive(url, archive)
     original = directory / 'original_assets'
-    result = extract_source(archive, original, source_suffixes=RECOVERY_SUFFIXES,
-                            source_names={'00README.json'}, select_extra=select_extra_assets,
+    result = extract_source(archive, original, source_names={'00README.json'},
+                            optional_suffixes=OPTIONAL_RECOVERY_SUFFIXES, select_extra=select_extra_assets,
                             extra_candidate=extra_asset_candidate)
     if result['extract_status'] == 'failed':
         return dict(arxiv_id=identity, version=version, member_id=item.get('member_id'),

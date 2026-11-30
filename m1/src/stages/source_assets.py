@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 from collections import Counter
+from dataclasses import asdict
 from pathlib import Path
 
 from ..compilation import MAX_COMPILATION_BYTES, compilation_record
@@ -33,17 +34,18 @@ def _publish_identical(stage, destination):
 def extract_preserved_source(archive, directory, arxiv_id, version, *, limits):
     # Lazy import avoids a module initialization cycle: the standalone recovery
     # tool also uses the low-level extractor. Both entry points share conversion.
-    from ..tools.recover_sources import (RECOVERY_SUFFIXES, convert_assets, select_extra_assets,
+    from ..tools.recover_sources import (OPTIONAL_RECOVERY_SUFFIXES, convert_assets, select_extra_assets,
                                          extra_asset_candidate)
     directory=Path(directory)
     with tempfile.TemporaryDirectory(prefix='.preserve-',dir=directory) as temp:
         temp=Path(temp);original=temp/'original_assets';source=temp/'source'
         result=extract_source(archive,original,limits=limits,
-            source_suffixes=RECOVERY_SUFFIXES,source_names={'00README.json'},
+            source_names={'00README.json'},optional_suffixes=OPTIONAL_RECOVERY_SUFFIXES,
             select_extra=select_extra_assets,extra_candidate=extra_asset_candidate)
         audit=dict(arxiv_id=arxiv_id,version=version,policy=POLICY,
             archive_scan_complete=result['archive_scan_complete'],
-            inventory=result['asset_inventory'],extraction=dict(result),warnings=[])
+            inventory=result['asset_inventory'],extraction=dict(result),
+            extraction_limits=asdict(limits),warnings=[])
         result.update(source_asset_policy=POLICY,source_asset_audit='source_assets_audit.json')
         if result['extract_status']==FAILED:
             write_json_atomic(directory/'source_assets_audit.json',audit)

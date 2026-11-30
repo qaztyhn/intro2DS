@@ -1,8 +1,7 @@
 """Offline, bounded source extraction and the driver's per-paper hook.
 
-Only regular .tex/.bib/.bbl files enter source/. Bytes and relative paths are kept.
-No tarfile.extract/all calls: unsafe selected assets fail closed; unsafe filtered
-members are audited and never extracted.
+By default only regular .tex/.bib/.bbl files enter source/. Preservation can
+also stage optional assets. Files are copied by hand into a private directory.
 """
 
 import contextlib
@@ -27,6 +26,7 @@ class ExtractionLimits:
     max_file_bytes: int = 64 * 1024 * 1024
     max_members: int = 10000
     max_staged_bytes: int = 512 * 1024 * 1024
+    max_optional_file_bytes: int = 8 * 1024 * 1024
 
     def __post_init__(self):
         if any(type(v) is not int or v < 1 for v in vars(self).values()):
@@ -35,6 +35,7 @@ class ExtractionLimits:
 
 _TEX = re.compile(rb"\\(?:documentclass|documentstyle|begin|input|include|"
                   rb"def|newcommand|section|chapter|bye|end)\b")
+_BIB = re.compile(rb"(?m)^[^\S\n]*@[A-Za-z]+\s*[{(]")
 
 
 def _copy(source, destination, limit):
@@ -132,123 +133,161 @@ def _members(archive, reader):
             return
         reader.in_data = True  # from here until the next start_header, only data is read
         yield member
-        
-def _extract_tar(payload, stage, limits, source_suffixes=None, source_names=(), inventory=None, select_extra=None, extra_candidate=None):
-    total, kept, files, seen = 0, 0, [], set()
-    staged_bytes = 0
-    candidates = set()
-    selected_suffixes = source_suffixes if source_suffixes is not None else {".tex", ".bib", ".bbl"}
 
-    def required(name):
-        # Inspect the lexical name only; never resolve or open an unsafe path.
-        portable = name.replace("\\", "/")
-        return (portable in source_names
-                or pathlib.PurePosixPath(portable).name in source_names
-                or pathlib.PurePosixPath(portable).suffix.lower() in selected_suffixes)
+def _stage_target(stage, name, directories):
+    """Create parents for a validated path, detecting aliases on the host filesystem."""
+    target = stage / name
+    if target.exists():
+        return None
+    missing = []
+    for parent in target.parents:
+        if str(parent) in directories:
+            break
+        if parent.exists():
+            return None  # a file or a directory with a different spelling
+        missing.append(parent)
+    for parent in reversed(missing):
+        parent.mkdir()
+        directories.add(str(parent))
+    return target
 
-    def skip(member, name):
-        if inventory is not None:
-            inventory.append(dict(path=name, bytes=member.size,
-                suffix=pathlib.PurePosixPath(name.replace("\\", "/")).suffix.lower() or '<none>',
-                disposition='filtered', reason='unsafe_entry_skipped', source_like=False))
+
+def _extract_tar(payload, stage, limits, *, inventory, source_suffixes, source_names,
+                 optional_suffixes, select_extra, extra_candidate):
+    total = core_bytes = staged_bytes = 0
+    files, seen, optional = set(), {}, {}
+    directories = {str(stage)}
+    optional_stage = stage.with_name("optional")
+    optional_limit = min(limits.max_file_bytes, limits.max_optional_file_bytes)
+    core_suffixes = source_suffixes if source_suffixes is not None else {".tex", ".bib", ".bbl"}
+
+    def record(member, name, reason, *, source_like=False):
+        row = dict(path=name, bytes=member.size,
+                   suffix=pathlib.PurePosixPath(name.replace("\\", "/")).suffix.lower() or '<none>',
+                   disposition='filtered', reason=reason, source_like=source_like)
+        inventory.append(row)
+        return row
 
     with tarfile.open(fileobj=(reader := _TarReader(payload)), mode="r:") as archive:
         for count, member in enumerate(_members(archive, reader), 1):
             if count > limits.max_members:
                 raise CrawlError("too many archive members", CORRUPT_SOURCE)
-            # All declared member bytes count toward the archive-wide budget.
-            # The per-file budget applies only to assets that enter staging.
+            # Sparse members contribute their declared logical size.
             if member.size < 0:
                 raise CrawlError(f"negative member size: {member.name}", CORRUPT_SOURCE)
             total += member.size
             if total > limits.max_unpacked_bytes:
                 raise CrawlError("archive exceeds unpacked size limit", CORRUPT_SOURCE)
-            # Directories are never published as files, regardless of suffix.
-            # An unsafe directory name is audited, not created or followed.
             if member.isdir():
                 if member.name not in {".", "./"}:
                     try:
                         relative_path(member.name)
                     except ValueError:
-                        skip(member, member.name)
+                        record(member, member.name, 'unsafe_directory_skipped')
                 continue
             try:
                 name = relative_path(member.name)
             except ValueError:
-                if required(member.name):
-                    raise
-                skip(member, member.name)
+                # Classify the name for audit and fail closed on traversal,
+                # absolute paths and special entries claiming to be core files.
+                spelling = re.sub(r'[\x00-\x1f]', '', member.name.replace("\\", "/"))
+                path = pathlib.PurePosixPath(spelling)
+                core = path.name in source_names or path.suffix.lower() in core_suffixes
+                if core:
+                    if not member.isfile() or member.sparse is not None:
+                        raise
+                    relative_path(spelling)
+                record(member, member.name, 'unsafe_entry_skipped', source_like=core)
                 continue
-            keep = (name in source_names or pathlib.PurePosixPath(name).suffix.lower() in selected_suffixes)
+            suffix = pathlib.PurePosixPath(name).suffix.lower()
+            core = name in source_names or suffix in core_suffixes
             if name in seen:
-                if keep or name in files:
+                if core:
                     raise CrawlError(f"duplicate archive path: {name}", CORRUPT_SOURCE)
-                # An ambiguous optional asset must never reach the selector.
-                if name in candidates:
-                    target = safe_path(stage, name)
-                    staged_bytes -= target.stat().st_size
-                    target.unlink()
-                    candidates.remove(name)
-                if inventory is not None:
-                    for row in inventory:
-                        if row['path'] == name:
-                            row.update(disposition='filtered', reason='unsafe_entry_skipped', source_like=False)
-                skip(member, name)
+                if name in optional:
+                    scratch, row = optional.pop(name)
+                    scratch.unlink()
+                    staged_bytes -= row['bytes']
+                seen[name].update(reason='unsafe_entry_skipped', source_like=False)
+                seen[name].pop('size_limit', None)
+                record(member, name, 'unsafe_entry_skipped')
                 continue
-            seen.add(name)
-            if not (member.isfile() or member.isdir()) or member.sparse is not None:
-                if keep:
+            if not member.isfile() or member.sparse is not None:
+                if core:
                     raise CrawlError(f"unsafe archive entry: {name}", CORRUPT_SOURCE)
-                skip(member, name)
+                seen[name] = record(member, name, 'unsafe_entry_skipped')
                 continue
-            if keep and member.size > limits.max_file_bytes:
-                raise CrawlError(f"file exceeds size limit: {name}", CORRUPT_SOURCE)
-            # Classify optional assets using a bounded prefix. Filtered data
-            # is read and discarded in chunks, never copied to staging.
+            target = None
+            if core:
+                if member.size > limits.max_file_bytes:
+                    raise CrawlError(f"core file exceeds size limit: {name}", CORRUPT_SOURCE)
+                if core_bytes + member.size > limits.max_staged_bytes:
+                    raise CrawlError("core source staging exceeds size limit", CORRUPT_SOURCE)
+                # Reclaim optional staging in reverse admission order so the
+                # outcome for core files is independent of archive order.
+                while staged_bytes + member.size > limits.max_staged_bytes:
+                    _, (scratch, row) = optional.popitem()
+                    scratch.unlink()
+                    staged_bytes -= row['bytes']
+                    row.update(reason='oversize_optional_asset', size_limit='staging')
+                target = _stage_target(stage, name, directories)
+                if target is None:
+                    raise CrawlError(f"conflicting core archive path: {name}", CORRUPT_SOURCE)
+            row = seen[name] = record(member, name, 'suffix_not_selected')
             with archive.extractfile(member) as source:
                 head = source.read(min(65536, member.size))
-                extra = (not keep and select_extra is not None and
-                         (extra_candidate is None or extra_candidate(name, head)))
-                if keep or extra:
-                    if member.size > limits.max_file_bytes:
-                        raise CrawlError(f"file exceeds size limit: {name}", CORRUPT_SOURCE)
-                    if staged_bytes + member.size > limits.max_staged_bytes:
-                        raise CrawlError("source staging exceeds size limit", CORRUPT_SOURCE)
-                    staged_bytes += member.size
-                    target = safe_path(stage, name)
-                    target.parent.mkdir(parents=True, exist_ok=True)
+                if not core:
+                    row['source_like'] = bool(_is_tex(head) or (
+                        b'\0' not in head and _BIB.search(head)))
+                    eligible = suffix in optional_suffixes or (
+                        select_extra is not None and
+                        (extra_candidate is None or extra_candidate(name, head)))
+                    if eligible:
+                        if member.size > optional_limit:
+                            row.update(reason='oversize_optional_asset', size_limit='per_file')
+                        elif staged_bytes + member.size > limits.max_staged_bytes:
+                            row.update(reason='oversize_optional_asset', size_limit='staging')
+                        else:
+                            # Stage by member number until core paths are known.
+                            optional_stage.mkdir(exist_ok=True)
+                            target = optional_stage / str(count)
+                            optional[name] = (target, row)
+                remaining = member.size - len(head)
+                if target is None:
+                    actual = len(head) + _copy(source, None, remaining)
+                else:
                     with target.open("xb") as dest:
                         dest.write(head)
-                        actual = len(head) + _copy(source, dest, limits.max_file_bytes - len(head))
-                    if keep:
-                        files.append(name)
-                        kept += actual
-                    else:
-                        candidates.add(name)
-                else:
-                    actual = len(head) + _copy(source, None, member.size - len(head))
+                        actual = len(head) + _copy(source, dest, remaining)
+                    staged_bytes += actual
             if actual != member.size:
                 raise CrawlError(f"truncated archive entry: {name}", CORRUPT_SOURCE)
-            if inventory is not None:
-                inventory.append(dict(path=name, bytes=actual,
-                    suffix=pathlib.PurePosixPath(name).suffix.lower() or '<none>',
-                    disposition='retained' if keep else 'filtered',
-                    reason='selected_source_asset' if keep else 'suffix_not_selected',
-                    source_like=False if keep else bool(_is_tex(head) or (
-                        b'\0' not in head and re.search(rb'(?mi)^\s*@[A-Za-z]+\s*[{(]', head)))))
-    if select_extra is not None and candidates:
+            if core:
+                core_bytes += actual
+                files.add(name)
+                row.update(disposition='retained', reason='selected_source_asset')
+    candidates = set()
+    for name, (scratch, row) in optional.items():
+        target = _stage_target(stage, name, directories)
+        if target is None:
+            row.update(reason='unsafe_entry_skipped', source_like=False)
+            continue
+        scratch.rename(target)
+        if row['suffix'] in optional_suffixes:
+            files.add(name)
+            row.update(disposition='retained', reason='selected_source_asset')
+        else:
+            candidates.add(name)
+    if candidates:
         selected = set(select_extra(stage, candidates))
         if not selected <= candidates:
             raise ValueError("source selector returned undeclared archive members")
         for name in candidates - selected:
             safe_path(stage, name).unlink()
-        files.extend(selected)
-        for row in inventory or ():
-            if row['path'] in selected:
-                row.update(disposition='retained', reason='content_or_dependency_selected')
-                kept += row['bytes']
-        if inventory is None:
-            kept += sum(safe_path(stage, name).stat().st_size for name in selected)
+        files.update(selected)
+        for name in selected:
+            seen[name].update(disposition='retained', reason='content_or_dependency_selected')
+    kept = sum(seen[name]['bytes'] for name in files)
     return sorted(files), total, kept
 
 
@@ -297,12 +336,15 @@ def _same_output(existing, staged, files):
 
 
 def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=False,
-                   source_suffixes=None, source_names=(), select_extra=None, extra_candidate=None):
+                   source_suffixes=None, source_names=(), optional_suffixes=(),
+                   select_extra=None, extra_candidate=None):
     """Return extraction fields plus output_path/message, without writing a manifest.
 
     Existing nonempty output is never replaced. reuse_existing permits recovery
     only when re-extraction proves every existing file byte-identical. Unknown sizes remain None on
     failure; no partial files are published. Single-file TeX is named main.tex.
+    Configured source suffixes and exact source names are core assets. Optional
+    suffixes and selector candidates share the smaller per-file budget.
     """
     limits = limits or ExtractionLimits()
     result = dict(extract_status=FAILED, source_format=None, source_files=[],
@@ -351,8 +393,11 @@ def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=Fals
                     payload.seek(0)
                     if _is_tar(payload):
                         result["source_format"] = "tar.gz" if compressed else "tar"
-                        files, total, kept = _extract_tar(payload, stage, limits, source_suffixes, source_names,
-                                                        result['asset_inventory'], select_extra, extra_candidate)
+                        files, total, kept = _extract_tar(
+                            payload, stage, limits, inventory=result['asset_inventory'],
+                            source_suffixes=source_suffixes, source_names=source_names,
+                            optional_suffixes=optional_suffixes, select_extra=select_extra,
+                            extra_candidate=extra_candidate)
                     elif head[257:262] == b"ustar":
                         raise CrawlError("corrupt tar header", CORRUPT_SOURCE)
                     elif _is_tex(head):

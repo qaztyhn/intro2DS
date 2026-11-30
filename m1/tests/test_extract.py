@@ -109,12 +109,23 @@ def test_bad_input_never_publishes_partial_source(tmp_path, content, code):
 
 
 @pytest.mark.parametrize("name", ["../escape.tex", "/escape.tex", "a/../../x.tex",
-                                 "C:/x.tex", "a\\x.tex"])
-def test_rejects_unsafe_names_even_on_filtered_files(tmp_path, name):
+                                 "C:/x.tex", "a\\..\\x.tex", "\\x.tex", "../x.tex\t"])
+def test_rejects_unsafe_core_paths(tmp_path, name):
     result, output = extract(tmp_path, tar_bytes({"main.tex": TEX, name: b"bad"}))
     assert result["extract_status"] == "failed"
     assert result["error_code"] == "CORRUPT_SOURCE"
     assert not output.exists()
+
+
+@pytest.mark.parametrize("name", ["a\\b.tex", "x\r.tex", "notes.txt\t"])
+def test_nonportable_regular_name_is_audited_without_rewriting(tmp_path, name):
+    result, output = extract(tmp_path, tar_bytes({"main.tex": TEX, name: b"bad"}))
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["main.tex"]
+    assert [path.name for path in output.iterdir()] == ["main.tex"]
+    row = next(r for r in result["asset_inventory"] if r["path"] == name)
+    assert row["reason"] == "unsafe_entry_skipped"
+    assert row["source_like"] == name.endswith(".tex")
 
 
 @pytest.mark.parametrize("entry_type", [tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE,
@@ -341,8 +352,6 @@ def test_bbl_only_is_still_no_tex(tmp_path):
     assert (output / "refs.bbl").is_file()
 
 
-# Archive safety regressions: use small, scaled byte budgets so CI never needs
-# to allocate hundreds of megabytes for the 70-MB / 600-MB image scenarios.
 def _tar_entries(entries):
     """Build a tar with repeated paths, directories and special entries."""
     stream = io.BytesIO()
@@ -371,6 +380,20 @@ def test_directory_with_source_suffix_is_not_a_source_file(tmp_path, directory):
     assert result["source_files"] == ["main.tex"]
     assert (output / "main.tex").read_bytes() == TEX
     assert not (output / directory).exists()
+
+
+def test_unsafe_directory_and_its_file_have_separate_reasons(tmp_path):
+    result, _ = extract(tmp_path, _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("../figs/", None, tarfile.DIRTYPE),
+        ("../figs/figure.png", b"figure", tarfile.REGTYPE),
+    ]))
+    assert result["extract_status"] == "ok", result
+    assert {r["path"]: r["reason"] for r in result["asset_inventory"]} == {
+        "main.tex": "selected_source_asset",
+        "../figs": "unsafe_directory_skipped",
+        "../figs/figure.png": "unsafe_entry_skipped",
+    }
 
 
 @pytest.mark.parametrize("kind", [
@@ -543,12 +566,14 @@ def test_archive_wide_member_budget_still_rejects_filtered_figures(tmp_path):
     assert not output.exists()
 
 
-def test_large_source_file_still_fails_per_file_limit(tmp_path):
+@pytest.mark.parametrize("name", ["appendix.tex", "refs.bib", "refs.bbl", "00README.json"])
+def test_large_core_file_still_fails_per_file_limit(tmp_path, name):
     data = _tar_entries([
         ("main.tex", TEX, tarfile.REGTYPE),
-        ("appendix.tex", b"x" * 150, tarfile.REGTYPE),
+        (name, b"x" * 150, tarfile.REGTYPE),
     ])
-    result, output = extract(tmp_path, data, limits=_scaled_limits())
+    result, output = extract(tmp_path, data, limits=_scaled_limits(),
+                             source_names={"00README.json"})
     assert result["extract_status"] == "failed"
     assert result["error_code"] == "CORRUPT_SOURCE"
     assert not output.exists()
@@ -565,7 +590,7 @@ def test_staging_budget_rejects_selected_sources(tmp_path):
     assert not output.exists()
 
 
-def test_preserve_candidate_large_file_still_respects_file_limit(tmp_path):
+def test_large_preserve_candidate_is_skipped_with_inventory(tmp_path):
     data = _tar_entries([
         ("main.tex", TEX, tarfile.REGTYPE),
         ("unknown.dat", b"candidate" * 20, tarfile.REGTYPE),
@@ -575,6 +600,54 @@ def test_preserve_candidate_large_file_still_respects_file_limit(tmp_path):
         select_extra=lambda stage, candidates: candidates,
         extra_candidate=lambda name, head: name == "unknown.dat",
     )
-    assert result["extract_status"] == "failed"
-    assert result["error_code"] == "CORRUPT_SOURCE"
-    assert not output.exists()
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["main.tex"]
+    assert result["unpacked_total_bytes"] == len(TEX) + 180
+    assert result["kept_source_bytes"] == len(TEX)
+    assert (output / "main.tex").read_bytes() == TEX
+    candidate = result["asset_inventory"][1]
+    assert candidate["reason"] == "oversize_optional_asset"
+    assert candidate["size_limit"] == "per_file"
+
+
+@pytest.mark.parametrize("core_first", [True, False])
+@pytest.mark.parametrize("overflow_name", ["results.txt", "unknown.dat"])
+def test_optional_staging_overflow_never_blocks_core(tmp_path, core_first, overflow_name):
+    core = ("main.tex", TEX, tarfile.REGTYPE)
+    optional = [("local.sty", b"x" * 40, tarfile.REGTYPE),
+                (overflow_name, b"x" * 40, tarfile.REGTYPE)]
+    data = _tar_entries([core, *optional] if core_first else [*optional, core])
+    result, output = extract(
+        tmp_path, data, limits=_scaled_limits(max_staged_bytes=len(TEX) + 40),
+        optional_suffixes={".txt", ".sty"}, select_extra=lambda stage, candidates: candidates,
+    )
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["local.sty", "main.tex"]
+    assert result["kept_source_bytes"] == len(TEX) + 40
+    assert result["unpacked_total_bytes"] == len(TEX) + 80
+    assert (output / "main.tex").read_bytes() == TEX
+    assert not (output / overflow_name).exists()
+    row = next(r for r in result["asset_inventory"] if r["path"] == overflow_name)
+    assert row["reason"] == "oversize_optional_asset"
+    assert row["size_limit"] == "staging"
+
+
+def test_optional_name_conflict_cannot_block_a_core_path(tmp_path):
+    result, output = extract(tmp_path, tar_bytes({"local.sty": b"style", "local.sty/main.tex": TEX}),
+                             optional_suffixes={".sty"})
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["local.sty/main.tex"]
+    assert (output / "local.sty/main.tex").read_bytes() == TEX
+    assert result["asset_inventory"][0]["reason"] == "unsafe_entry_skipped"
+
+
+def test_case_distinct_core_files_follow_filesystem_case_sensitivity(tmp_path):
+    (tmp_path / "CaseProbe").touch()
+    ignores_case = (tmp_path / "caseprobe").exists()
+    result, output = extract(tmp_path, tar_bytes({"Main.tex": TEX, "main.tex": TEX}))
+    if ignores_case:
+        assert result["error_code"] == "CORRUPT_SOURCE"
+        assert not output.exists()
+    else:
+        assert result["extract_status"] == "ok", result
+        assert result["source_files"] == ["Main.tex", "main.tex"]

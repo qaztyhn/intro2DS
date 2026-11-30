@@ -315,20 +315,18 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
 
 ### M1 extraction policy update for M2 input readiness
 
-- M1 now skips unsafe *filtered* tar members (non-source link/special entry,
-  traversal, duplicate non-source path), records `unsafe_entry_skipped` in
-  `source_assets_audit.json`, and retains any valid TeX/BibTeX from that archive.
-  An unsafe selected source still fails closed. A directory ending in `.tex`
-  or `.bib` is a directory, never a selected file.
-- The defaults distinguish downloaded archive (1 GiB), declared unpacked
-  member bytes (2 GiB across **all** members), individual staged file (64 MiB),
-  staging aggregate (512 MiB), and member count (10,000). Filtered figures do
-  not consume the per-source-file or staging budgets; limits on compressed
-  archive bytes and total decompression remain enforced.
-- Book results should report measured `unsafe_entry_skipped` counts and
-  affected/successful versions, with the count of complete per-version audits.
-  See `m1/docs/SOURCE_RECOVERY.md` for an aggregation snippet. This is not
-  a retrospectively known count for historical cached runs.
+- M1 records skipped unsafe files and directories under `unsafe_entry_skipped`
+  and `unsafe_directory_skipped` in `source_assets_audit.json`. Core traversal,
+  special entries and path collisions still fail the affected version.
+- The per-file defaults are 64 MiB for core assets and 8 MiB for optional
+  assets, including candidate text. Core files take priority within the
+  512 MiB staging budget. Optional files dropped for size use
+  `oversize_optional_asset`. Missing literal inputs can still produce M2
+  diagnostics while the rest of the TeX is parsed.
+- Use `python -m m1.src.tools.size_report <run_dir>` for Book. It reports
+  skip inventory rows, distinct paths per version, affected versions, complete
+  and excluded audits, and original versus derived sizes. See
+  [the M1 reporting instructions](../../m1/docs/SOURCE_RECOVERY.md#jupyter-book-reporting).
 - Keyword metadata environments embedded inside a sentence can cause a
   paragraph boundary in M2 hierarchy. This minor segmentation limitation
   is documented rather than silently altering sentence parsing.

@@ -240,57 +240,95 @@ inspect/download source, not proof that the original archive contains that
 resource. Increase batch size only after the newly observed syntax and control
 regressions have been reviewed. No model or GPU is needed for this workflow.
 
-Unknown or extensionless archive members are staged within existing archive limits and selected by content or literal dependencies before publishing original assets. Unreferenced source-like fragments are retained for audit, not promoted into document roots. The parser uses recorded original-to-derived aliases for renamed inputs and verified README root names. Dynamic paths and unsupported TeX execution remain out of scope. Use a new run or recover from the original archive for existing completed caches.
+Unknown or extensionless archive members are staged within the optional-asset
+limits and selected by content or literal dependencies. Unreferenced source-like
+fragments stay in `original_assets/` for audit. The parser uses recorded
+original-to-derived aliases for renamed inputs and verified README root names.
+Use a new run or recover from the original archive to apply the limits to
+previously completed versions.
 
 ## Archive filtering and extraction resource limits (M1 follow-up)
 
-Selected source assets are retained; unrelated figures and binary assets are filtered.
-Directories are not source files, even when named `sub.tex/` or `figs.bib/`.
-Unsafe non-source links, special entries, traversal paths, and duplicate paths are
-skipped with inventory `reason=unsafe_entry_skipped`, without publishing their bytes.
-Unsafe *selected* source assets still fail closed, including configured source suffixes
-and source names. Duplicate optional preserve candidates cannot reach the selector.
+The core in preserve mode consists of `.tex`, `.bib`, `.bbl` and the root
+`00README.json`. Other text assets, including named support suffixes and
+content/dependency candidates, use the optional limits. M1 reads an oversized
+optional payload in chunks and records `oversize_optional_asset` with
+`size_limit=per_file` or `size_limit=staging`. When core files arrive late, M1
+reclaims staging from the most recently staged optional files first. M2 can
+still report a missing literal input when its target was skipped.
+
+Unsafe optional links, special entries, traversal paths and duplicate paths use
+`unsafe_entry_skipped`. Unsafe directory names use `unsafe_directory_skipped`.
+Regular files with a nonportable backslash or control character in an otherwise
+relative name are skipped without rewriting the name. Skipped core names are
+flagged for review. Core traversal, absolute paths, special entries and path
+collisions fail the version. Case-distinct core paths coexist on case-sensitive
+filesystems. On case-insensitive filesystems a collision fails before publication.
 
 | Resource | Default | Enforcement |
 | --- | ---: | --- |
 | Downloaded archive | 1 GiB | Non-PDF source archive |
-| Sum of member bytes | 2 GiB | All members, including filtered figures |
-| Each retained/staged file | 64 MiB | Only selected/staged assets |
-| Aggregate staging | 512 MiB | Selected and provisional staged assets |
+| Declared member bytes | 2 GiB | All members, including filtered figures and sparse logical bytes |
+| Core file | 64 MiB | Fail if too large |
+| Optional file | 8 MiB | Skip if too large. Capped by the core file limit |
+| Aggregate staging | 512 MiB | Core and provisional optional bytes. Fail if the core alone exceeds it |
 | Archive members | 10,000 | All members |
 
-The decompressed stream is bounded including tar headers and padding, and gzip
-is read without materializing an expanded archive. These are safety limits,
-not guarantees that arbitrary archives are accepted.
+The decompression budget also covers tar headers and padding. Gzip is read
+without materializing the expanded archive. To adjust limits for a run, set the
+corresponding fields in `extraction_limits` in its YAML config. Limits are
+positive integers in bytes except for the member count. Fresh version audits
+record the limits used.
+
+```yaml
+extraction_limits:
+  max_file_bytes: 67108864
+  max_optional_file_bytes: 8388608
+  max_staged_bytes: 536870912
+  max_unpacked_bytes: 2147483648
+```
 
 ### Jupyter Book reporting
 
-Report the **observed**, not estimated, number of `unsafe_entry_skipped`
-inventory rows across fully scanned `source_assets_audit.json` files, alongside
-the number of audited versions, versions affected, and successful affected
-versions. Existing cached audits from before the policy need a deliberate
-re-extraction before comparing counts. Example aggregation:
+Run the report against the specific M1 run used by Book.
 
-```python
-import json
-from pathlib import Path
-
-audits = list(Path('experiments').rglob('source_assets_audit.json'))
-complete = skipped = affected = successful_affected = 0
-for path in audits:
-    audit = json.loads(path.read_text(encoding='utf-8'))
-    if not audit.get('archive_scan_complete'):
-        continue
-    complete += 1
-    n = sum(row.get('reason') == 'unsafe_entry_skipped'
-            for row in audit.get('inventory', []))
-    skipped += n
-    affected += int(n > 0)
-    successful_affected += int(n > 0 and
-        audit.get('extraction', {}).get('extract_status') in {'ok', 'empty'})
-print(dict(complete_audits=complete, unsafe_entry_skipped=skipped,
-           affected_versions=affected, successful_affected_versions=successful_affected))
+```sh
+python -m m1.src.tools.size_report <run_dir>
 ```
 
-Replace `experiments` with the run's configured output root, and do not
-treat a missing/partial audit as a zero-incident version.
+`archive_scan_versions` gives the number of complete scans and versions excluded
+because of an incomplete scan or a missing/unreadable audit. Counts refer to the
+version directories in the run. `archive_skips` reports inventory rows and unique
+paths for each reason, counting a path once per version. It also gives affected
+versions and affected versions whose final manifest extraction status is
+`ok` or `empty`. Older cached audits can include unsafe directory rows under
+`unsafe_entry_skipped`. Use freshly extracted audits for figures under the new policy.
+
+The M1 assignment specifies `.tex` and `.bib`, with the Q&A allowance to convert
+`.bbl` or retain it when conversion fails. The group also preserves a bounded
+set of support assets in `original_assets/` to retain BBL, compilation hints
+and literal inputs that help M2 recover document and citation context.
+Report this choice with the mean bytes per measured paper from
+`mean_bytes_per_paper`.
+
+| Field | Measurement |
+| --- | --- |
+| `before` | Original unpacked bytes, including figures |
+| `rule` | Retained original `.tex` and `.bib` bytes under the strict suffix rule |
+| `preserve` | All retained original bytes in `original_assets/` |
+| `m2_input` | Derived input bytes in `source/` |
+
+For storage used by the two directories together, add `preserve` and
+`m2_input`. Report `papers_measured` and `papers_unmeasured` alongside those
+means. The report pairs original sizes from the audit with derived sizes from the
+manifest for every version of a measured paper. The original before/after figure
+uses `before` with `rule` or `preserve`, according to the policy shown in the
+plot. The preserve manifest's `unpacked_total_bytes` is null, so use the audit
+report for that figure.
+
+An offline re-extraction of the Pilot20 archives in `experiments/B_test01`
+measured all 20 papers and 34 versions. Mean bytes per paper were 2,821,703.45
+unpacked, 136,353.70 under the strict suffix rule, 211,929.40 in
+`original_assets/` and 149,445.10 in derived `source/`. All 34 archive scans
+were complete, with zero paths in each of the three skip reasons above.
+These figures describe the Pilot20 sample.
