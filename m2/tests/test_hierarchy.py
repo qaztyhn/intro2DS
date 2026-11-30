@@ -774,3 +774,13 @@ def test_table_figure_content_cleanup_and_leaf_rule():
     assert all(not fig.children for fig in figures)
     assert all(r"\centering" not in fig.content and "[htpb]" not in fig.content
                and r"\midrule" not in fig.content for fig in figures)
+
+
+def test_body_title_metadata_does_not_create_spurious_sentence_or_paragraph():
+    raw = (r"\begin{document}\title{A Metadata Title}"
+           r"\section{Introduction}Actual research text.\end{document}")
+    parsed = parse_hierarchy(gathered(raw), {})
+    assert parsed.root.content == "A Metadata Title"
+    sentences = [n.content for n in nodes(parsed.root, "sentence")]
+    assert "Actual research text." in sentences
+    assert not any("A Metadata Title" in sentence for sentence in sentences)
