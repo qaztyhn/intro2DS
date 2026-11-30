@@ -162,6 +162,18 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
   parsing. The final `version_status` is therefore changed to `partial`
   while the intermediate `ParsedDocument.status` object may remain `ok`.
   QA and exported reports must treat `version_status` as authoritative.
-- Publication warning messages that also appear on a version are included only
-  once in `PublicationResult.warnings`; full diagnostics remain available
-  on the corresponding status row and publication report.
+- Bibliography warnings routed through both publication and version are included
+  only once in `PublicationResult.warnings`. In contrast, identical deduplication
+  warning strings represent distinct events and must **not** be deduplicated.
+  `publication_diagnostics.dedup_warning_counts` and QA
+  `publication_deduplication.warning_occurrences` retain their frequencies.
+- A version made `partial` by `BIB_UNIFY_KEY_MAPPING_CONFLICT`,
+  `BIB_UNIFY_MISSING_KEY` or `BIB_UNIFY_AMBIGUOUS_MATCH` records
+  `stage=bibliography_merge` and the specific warning code in `reason`,
+  unless a more specific failure is already recorded.
+- `BIB_UNIFY_AMBIGUOUS_MATCH` uses a deterministic citation-key tie-break,
+  not semantic evidence that the chosen work is correct. It is deliberately
+  retained for the snapshot comparison. QA reports both the number of
+  ambiguous-match events and the number/rate of processed publications with
+  at least one such event. Reconsider "leave unmerged" only after reviewing
+  full-corpus counts and downstream key changes.
