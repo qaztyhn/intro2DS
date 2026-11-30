@@ -326,3 +326,57 @@ def test_dedup_invalid_root_warnings_are_not_mislabeled_as_bibliography():
         "v2: DEDUP_INVALID_ROOT: wrong root",
     ):
         assert classify(message) == ("DEDUP_INVALID_ROOT", "affects_output")
+
+
+def test_lineage_reuses_same_unanchored_key_with_raw_or_year_changes():
+    a = item("A", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020, eprint="1512.03385")
+    d = item("D", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020, eprint="9999.99999")
+    base = item("C", title="Same Study of Particle Decays",
+                authors=["Jane Doe"], year=None)
+    changed = item("C", title="Same Study of Particle Decays",
+                   authors=["Jane Doe"], year=2020)
+    dropped = item("C", title="Same Study of Particle Decays",
+                   authors=["Jane Doe"], year=None)
+    base.fields["raw"] = "Jane Doe: Same Study (preprint)"
+    changed.fields["raw"] = "Jane Doe, Same Study (journal text revised)"
+    dropped.fields["raw"] = "Jane Doe. Same Study."
+    result = unify_bibliography("x", {
+        1: [a, d, base], 2: [changed], 3: [dropped],
+    })
+    assert len(result.entries) == 3
+    assert [result.key_mapping[v]["C"] for v in (1, 2, 3)] == ["C"] * 3
+    assert sum("BIB_UNIFY_AMBIGUOUS_MATCH" in w for w in result.warnings) == 1
+    assert not any("BIB_UNIFY_KEY_COLLISION" in w for w in result.warnings)
+
+
+def test_lineage_never_merges_different_titles_solely_because_key_is_same():
+    a = item("A", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020, eprint="1512.03385")
+    d = item("D", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020, eprint="9999.99999")
+    c1 = item("C", title="Same Study of Particle Decays",
+              authors=["Jane Doe"], year=2020)
+    c2 = item("C", title="Unrelated Study of Space Weather",
+              authors=["Jane Doe"], year=2020)
+    result = unify_bibliography("x", {1: [a, d, c1], 2: [c2]})
+    assert len(result.entries) == 4
+    assert result.key_mapping[1]["C"] != result.key_mapping[2]["C"]
+
+
+def test_renamed_unanchored_key_with_changed_raw_remains_reviewable():
+    a = item("A", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020, eprint="1512.03385")
+    d = item("D", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020, eprint="9999.99999")
+    c = item("C", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020)
+    c.fields["raw"] = "original item form"
+    renamed = item("C2", title="Same Study of Particle Decays",
+                   authors=["Jane Doe"], year=2020)
+    renamed.fields["raw"] = "edited item form"
+    r = unify_bibliography("x", {1: [a, d, c], 2: [renamed]})
+    assert len(r.entries) == 4
+    assert r.key_mapping[1]["C"] != r.key_mapping[2]["C2"]
+    assert sum("BIB_UNIFY_AMBIGUOUS_MATCH" in w for w in r.warnings) == 2
