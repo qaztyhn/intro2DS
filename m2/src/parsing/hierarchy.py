@@ -11,8 +11,7 @@ import re
 from dataclasses import dataclass
 
 from .contracts import GatheredDocument, ParsedDocument, ParsedNode
-from .bibliography import build_key_resolver
-from .normalization import normalize_content, strip_latex_comments
+from .normalization import build_key_resolver, normalize_content, strip_latex_comments
 
 # Python's parser sees only known structural commands; other macros are kept.
 _COMMAND = re.compile(r"\\([A-Za-z@]+\*?|.)", re.DOTALL)
@@ -50,6 +49,7 @@ _FIGURE_ENVS = {
 _LIST_ENVS = {"itemize", "enumerate", "description"}
 
 _BIB_ENVS = {"thebibliography", "thebibliography*", "bibdiv", "biblist"}
+_KEYWORD_ENVS = {"keywords", "IEEEkeywords"}
 
 _ACK_ENVS = {
     "acknowledgements", "acknowledgments",
@@ -509,7 +509,7 @@ class _Builder:
                     name = env.name
 
                     # Skip bibliography.
-                    if name in _BIB_ENVS:
+                    if name in _BIB_ENVS or name in _KEYWORD_ENVS:
                         flush()
 
                     # Mathematical blocks become equation leaves.
@@ -820,7 +820,7 @@ class _Builder:
 
                 # Metadata keywords are not prose and must not create
                 # paragraph/sentence elements in the hierarchy.
-                if name in {"keywords", "keyword"}:
+                if name in {"keywords", "keyword", "IEEEkeywords"}:
                     cursor = _skip_space(text, command.end())
                     if cursor < len(text) and text[cursor] == "[":
                         opt = _arg(text, cursor, "[")
