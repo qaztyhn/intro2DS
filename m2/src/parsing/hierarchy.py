@@ -401,7 +401,7 @@ class _Builder:
                 if child.content
             ),
             self.mapping,
-        citation_resolver=self.citation_resolver,
+            citation_resolver=self.citation_resolver,
         )
 
     def region(
@@ -631,7 +631,7 @@ class _Builder:
                         normalized = normalize_content(
                             title,
                             self.mapping,
-                        citation_resolver=self.citation_resolver,
+                            citation_resolver=self.citation_resolver,
                         )
 
                         lvl, kind = _HEADINGS[name]
@@ -899,7 +899,7 @@ class _Builder:
                                 + direct_text
                             ).strip(),
                             self.mapping,
-                        citation_resolver=self.citation_resolver,
+                            citation_resolver=self.citation_resolver,
                         )
 
 
