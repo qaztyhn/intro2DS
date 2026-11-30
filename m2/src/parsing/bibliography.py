@@ -2015,6 +2015,16 @@ def unify_bibliography(
             and any(_match(sig, member_sig) for _, _, member_sig in clusters[ci])
         ]
         if len(matches) > 1:
+            # An exact normalized signature is stronger evidence than shared
+            # title/author/year. In particular, reuse an earlier unanchored
+            # cluster across versions instead of creating C, C_2, C_3.
+            twins = [
+                ci for ci in matches
+                if any(member_sig == sig for _, _, member_sig in clusters[ci])
+            ]
+            if len(twins) == 1:
+                matches = twins
+        if len(matches) > 1:
             # Conservatively retain the original key and metadata. Choosing
             # one of multiple plausible works rewrites the citation without
             # supporting evidence and may corrupt downstream M3 labels.
