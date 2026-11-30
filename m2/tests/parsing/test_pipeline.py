@@ -520,3 +520,73 @@ def test_bibitem_parse_mode_missing_title_counts_every_mode(multiversion, monkey
     assert stats["mode:heuristic:no_title"] == 1
     assert stats["mode:structured"] == 1
     assert stats["mode:structured:no_title"] == 0
+
+
+def test_repeated_dedup_events_are_preserved_in_warning_audit(multiversion, monkeypatch):
+    original = pipeline.deduplicate_with_stats
+    occurrence = ("v1: DEDUP_STRUCTURAL_OCCURRENCE: sentence "
+                  "distinct structural occurrence in this version; created a separate element")
+    cycle = ("v2: DEDUP_CYCLE_AVOIDED: paragraph "
+             "appears inside itself or reuse would create a cycle; created a separate element")
+
+    def dedup(*args):
+        elements, hierarchy, stats = original(*args)
+        stats["warnings"].extend([occurrence] * 5 + [cycle] * 3)
+        return elements, hierarchy, stats
+
+    monkeypatch.setattr(pipeline, "deduplicate_with_stats", dedup)
+    result = pipeline.process_publication_detailed(multiversion, ID)
+    assert result.warnings.count(occurrence) == 5
+    assert result.warnings.count(cycle) == 3
+    counts = result.publication_diagnostics["dedup_warning_counts"]
+    assert counts["DEDUP_STRUCTURAL_OCCURRENCE"] >= 5
+    assert counts["DEDUP_CYCLE_AVOIDED"] >= 3
+
+
+@pytest.mark.parametrize("code", [
+    "BIB_UNIFY_KEY_MAPPING_CONFLICT",
+    "BIB_UNIFY_MISSING_KEY",
+    "BIB_UNIFY_AMBIGUOUS_MATCH",
+])
+def test_merge_warning_sets_specific_stage_and_reason(multiversion, monkeypatch, code):
+    original = pipeline.unify_bibliography
+
+    def unify(*args):
+        result = original(*args)
+        result.warnings.append(
+            f"[2507.01659] stage=bib_unify v2: {code}: synthetic"
+        )
+        return result
+
+    monkeypatch.setattr(pipeline, "unify_bibliography", unify)
+    result = pipeline.process_publication_detailed(multiversion, ID)
+    status = result.version_status
+    assert status[0]["status"] == "ok"
+    assert status[1]["status"] == "partial"
+    assert status[1]["stage"] == "bibliography_merge"
+    assert status[1]["reason"] == code
+    assert code in status[1]["partial_reasons"]
+
+
+def test_qa_counts_repeated_dedup_events_and_ambiguous_bibliography(tmp_path):
+    from m2.src.parsing import qa_report
+    from m2.src.parsing import export
+    tables = tmp_path / "tables"
+    export.export_tables([], [], [], tables)
+    records = [
+        {"arxiv_id": "x", "bib_review": True,
+         "bibliography_warning_counts": {"BIB_UNIFY_AMBIGUOUS_MATCH": 2},
+         "dedup_warning_counts": {"DEDUP_STRUCTURAL_OCCURRENCE": 5,
+                                  "DEDUP_CYCLE_AVOIDED": 3}},
+        {"arxiv_id": "y", "bib_review": False,
+         "bibliography_warning_counts": {},
+         "dedup_warning_counts": {"DEDUP_STRUCTURAL_OCCURRENCE": 4}},
+    ]
+    report = qa_report.build_qa_report(tables, [], publication_diagnostics=records)
+    bib = report["publication_bibliography"]
+    assert bib["counts"]["ambiguous_match_occurrences"] == 2
+    assert bib["counts"]["publications_with_ambiguous_match"] == 1
+    assert bib["rates"]["ambiguous_match_among_processed"]["denominator"] == 2
+    dedup = report["publication_deduplication"]["warning_occurrences"]
+    assert dedup["DEDUP_STRUCTURAL_OCCURRENCE"] == 9
+    assert dedup["DEDUP_CYCLE_AVOIDED"] == 3
