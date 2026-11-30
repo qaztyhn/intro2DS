@@ -798,6 +798,21 @@ class _Builder:
 
                     # Keep command and argument for diagnosis.
 
+                # Title metadata belongs in the document root, not in a
+                # duplicate paragraph/sentence when it occurs inside a body
+                # or when the source lacks a document environment.
+                if name == "title":
+                    cursor = _skip_space(text, command.end())
+                    if cursor < len(text) and text[cursor] == "[":
+                        opt = _arg(text, cursor, "[")
+                        if opt:
+                            cursor = _skip_space(text, opt[1])
+                    title_arg = _arg(text, cursor)
+                    if title_arg is not None:
+                        flush()
+                        i = title_arg[1]
+                        continue
+
                 # Ignore non-content commands.
                 if name in {
                     "maketitle",
