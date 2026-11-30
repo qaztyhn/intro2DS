@@ -228,3 +228,48 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
   measurement. No claim is made yet about peak RSS for a 20,000-paper run.
 - Before merging, run `pytest -q m2/tests m1/tests/test_plan_recovery.py`
   and compare canonical keys of the M3 handoff papers across old/new snapshots.
+
+## Lineage, HTTP provenance and normalization follow-up (2026-11-30)
+
+- A unique exact-signature twin has priority over generic bibliography
+  ambiguity. Otherwise a citation without DOI/eprint can reuse an
+  identifierless predecessor **from another version** when the original
+  citation key matches case-insensitively and the existing identifier- and
+  content-compatibility checks still pass. This allows edited `raw` text or
+  the addition/removal of a year while preventing C/C_2/C_3 duplicates.
+  A renamed key *combined with changed raw metadata* remains ambiguous;
+  without sufficient lineage evidence it stays a separate entry and is
+  flagged for manual review. Never infer identity from the key alone.
+- Dedup is a separate processing stage. If its authoritative
+  `stats.version_status[v]` reports `failed`, the final QA row is marked
+  `failed` with `reason=DEDUP_INVALID_ROOT`, even if the intermediate
+  hierarchy parser returned `ok`. Invalid root-kind warnings also affect
+  the owning version's partial diagnostics.
+- A confirmed arXiv source download 404 (`NOT_FOUND`) retains a version
+  record as `no_tex`, `reason=SOURCE_404`, and produces no invented
+  hierarchy/content. This is distinct from `NO_TEX_SOURCE` (a successfully
+  downloaded empty/PDF-only source). The original M1 manifest continues to
+  record its actual failed HTTP download; no on-disk M1 history is rewritten.
+- Semantic Scholar reference pacing is 1 second with `S2_API_KEY`, otherwise
+  3 seconds. The shared HTTP throttle is marked at the end of requests and
+  download attempts. Valid HTTP 429 Retry-After is honored up to a documented
+  300-second ceiling; other exponential backoff remains capped at 30 seconds.
+  This is a bounded policy, **not** a guarantee against further rate limits.
+- Display math deliberately preserves numbered `equation` versus unnumbered
+  `equation*` and the multi-row semantics of `align`/`gather`, even though
+  the milestone's example suggests one uniform block format. Consequently
+  semantically identical mathematical expressions with distinct numbering
+  wrappers may still have different normalized strings and not deduplicate.
+  Do not erase numbering, labels, tags, or alignment for cosmetic uniformity;
+  report this trade-off in the Jupyter Book.
+- The hierarchy parser skips in-body `\\title{...}` metadata when forming
+  paragraphs/sentences, while retaining the title in the document root.
+- Do not freeze M3 citation keys or training labels until the lineage patch
+  has been regression-tested and its M2 output compared against the existing
+  2,020-paper handoff snapshot. Record key changes and their effects on label
+  provenance before adopting a new M3 dataset.
+- The uploaded M1 figures/size definitions and any public Pages output should
+  be audited before publication. In particular, do not treat null unpacked
+  byte measurements as zero or expose raw student identifiers in public
+  report pages. Existing historical run identifiers should not be rewritten
+  without an explicit migration plan.
