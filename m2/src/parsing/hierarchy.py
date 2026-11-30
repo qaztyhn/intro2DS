@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 
 from .contracts import GatheredDocument, ParsedDocument, ParsedNode
+from .bibliography import build_key_resolver
 from .normalization import normalize_content, strip_latex_comments
 
 # Python's parser sees only known structural commands; other macros are kept.
@@ -303,9 +304,11 @@ class _Builder:
     def __init__(
         self,
         mapping: dict[str, str],
-        warnings: list[str]
+        warnings: list[str],
+        citation_resolver=None,
     ):
         self.mapping = mapping
+        self.citation_resolver = citation_resolver
         self.warnings = warnings
         self.counter = 0
         self.partial = False
@@ -325,7 +328,7 @@ class _Builder:
         node = ParsedNode(
             f"n{self.counter:06d}",
             kind,
-            normalize_content(content, self.mapping)
+            normalize_content(content, self.mapping, citation_resolver=self.citation_resolver)
         )
 
         self.counter += 1
@@ -341,7 +344,7 @@ class _Builder:
         parent: ParsedNode
     ) -> None:
         for piece in _PARAGRAPHS.split(raw):
-            cleaned = normalize_content(piece, self.mapping)
+            cleaned = normalize_content(piece, self.mapping, citation_resolver=self.citation_resolver)
 
             if not cleaned:
                 continue
@@ -397,7 +400,8 @@ class _Builder:
                 for child in lst.children
                 if child.content
             ),
-            self.mapping
+            self.mapping,
+        citation_resolver=self.citation_resolver,
         )
 
     def region(
@@ -626,7 +630,8 @@ class _Builder:
                         title, end = arg
                         normalized = normalize_content(
                             title,
-                            self.mapping
+                            self.mapping,
+                        citation_resolver=self.citation_resolver,
                         )
 
                         lvl, kind = _HEADINGS[name]
@@ -813,6 +818,20 @@ class _Builder:
                         i = title_arg[1]
                         continue
 
+                # Metadata keywords are not prose and must not create
+                # paragraph/sentence elements in the hierarchy.
+                if name in {"keywords", "keyword"}:
+                    cursor = _skip_space(text, command.end())
+                    if cursor < len(text) and text[cursor] == "[":
+                        opt = _arg(text, cursor, "[")
+                        if opt:
+                            cursor = _skip_space(text, opt[1])
+                    keywords_arg = _arg(text, cursor)
+                    if keywords_arg is not None:
+                        flush()
+                        i = keywords_arg[1]
+                        continue
+
                 # Ignore non-content commands.
                 if name in {
                     "maketitle",
@@ -879,7 +898,8 @@ class _Builder:
                                 + " "
                                 + direct_text
                             ).strip(),
-                            self.mapping
+                            self.mapping,
+                        citation_resolver=self.citation_resolver,
                         )
 
 
@@ -913,9 +933,28 @@ def _document_body(
     ]
 
 
+def _clean_document_title(raw: str) -> str:
+    """Drop title footnote markup and convert explicit LaTeX line breaks."""
+    result = []
+    cursor = 0
+    marker = re.compile(r"\\\\thanks(?![A-Za-z])")
+    for match in marker.finditer(raw):
+        if match.start() < cursor:
+            continue
+        start = _skip_space(raw, match.end())
+        arg = _arg(raw, start)
+        if arg is None:
+            continue
+        result.append(raw[cursor:match.start()])
+        cursor = arg[1]
+    result.append(raw[cursor:])
+    return re.sub(r"\\\\\\\\(?:\\[[^\\]]*\\])?", " ", "".join(result))
+
+
 def _document_title(
     latex: str,
-    mapping: dict[str, str]
+    mapping: dict[str, str],
+    citation_resolver=None,
 ) -> str:
     match = _TITLE.search(latex)
 
@@ -926,9 +965,11 @@ def _document_title(
         )
 
         if arg is not None:
+            cleaned_title = _clean_document_title(arg[0])
             title = normalize_content(
-                arg[0],
-                mapping
+                cleaned_title,
+                mapping,
+                citation_resolver=citation_resolver,
             )
 
             if title:
@@ -974,15 +1015,17 @@ def parse_hierarchy(
     # Extract content inside \begin{document}...\end{document}.
     body = _document_body(source, warnings)
 
+    citation_resolver = build_key_resolver(dict(citation_mapping))
     builder = _Builder(
         citation_mapping,
-        warnings
+        warnings,
+        citation_resolver,
     )
 
     # Create document root.
     root = builder.node(
         "document",
-        _document_title(source, citation_mapping)
+        _document_title(source, citation_mapping, citation_resolver)
     )
 
     # Parse all child nodes.
