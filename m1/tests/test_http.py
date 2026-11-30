@@ -40,6 +40,12 @@ class HttpTests(unittest.TestCase):
                     expected,
                 )
 
+    def test_http_429_honors_longer_retry_after_with_a_bounded_cap(self):
+        for header, expected in (("120", 120), ("999", http.MAX_429_RETRY_AFTER)):
+            with self.subTest(header=header):
+                throttled = response(status=429, headers={"Retry-After": header})
+                self.assertEqual(http.get_retry_delay(throttled, 0), expected)
+
     def test_retry_after_http_date(self):
         now = datetime(2026, 1, 1, tzinfo=timezone.utc)
         with patch.object(http, "datetime") as clock:
@@ -249,6 +255,15 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual([event["http_status"] for event in events], [status, 200])
                 bad.close.assert_called()
                 good.close.assert_called_once_with()
+
+    def test_download_marks_throttle_after_completed_attempt(self):
+        throttle = Mock()
+        response_obj = response(chunks=(b"hello",))
+        self.get.return_value = response_obj
+        http.download_file(URL, self.destination, throttle=throttle)
+        throttle.wait.assert_called_once_with()
+        throttle.mark.assert_called_once_with()
+        response_obj.close.assert_called_once_with()
 
     def test_download_restarts_after_partial_stream_failure(self):
         exceptions = [requests.exceptions.Timeout, requests.exceptions.ConnectionError,
