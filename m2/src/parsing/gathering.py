@@ -838,6 +838,15 @@ def _gather_source(source: SourceVersion, selected_root=None, root_reviews=None)
             result.status = 'skipped'
             result.warnings.append(f'{source.arxiv_id}v{source.version} stage=gather M1_STATUS_SKIPPED')
             return result
+        # A confirmed arXiv /src/ 404 is a recorded source-unavailable
+        # version, not a parser failure. Keep its provenance distinct from a
+        # successfully downloaded PDF-only/no-TeX source.
+        if source.download_status == 'failed' and source.error_code in {'NOT_FOUND', 'SOURCE_404'}:
+            result.status = 'no_tex'
+            result.warnings.append(
+                f'{source.arxiv_id}v{source.version} stage=gather SOURCE_404: no /src/ asset'
+            )
+            return result
         if source.download_status != 'ok': raise GatheringError('SOURCE_NOT_DOWNLOADED', source.error_code or source.download_status)
         if source.extract_status == 'empty' and source.error_code == 'NO_TEX_SOURCE':
             if any(str(n).lower().endswith('.tex') for n in source.source_files):
