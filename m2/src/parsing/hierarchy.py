@@ -933,6 +933,7 @@ def parse_hierarchy(
     """
 
     warnings = list(document.warnings)
+    inherited_warning_count = len(warnings)
 
     if document.status not in {"ok", "partial"}:
         return ParsedDocument(
@@ -988,10 +989,21 @@ def parse_hierarchy(
         else "ok"
     )
 
+    # Attach provenance to hierarchy-originated warnings, not warnings
+    # inherited from gathering or bibliography recovery. Distinct versions must
+    # never collapse into one warning in the publication audit.
+    hierarchy_prefix = (
+        f"{document.arxiv_id}v{document.version} stage=hierarchy "
+    )
+    scoped_warnings = (
+        warnings[:inherited_warning_count]
+        + [hierarchy_prefix + warning
+           for warning in warnings[inherited_warning_count:]]
+    )
     return ParsedDocument(
         document.arxiv_id,
         document.version,
         root,
         status,
-        warnings
+        scoped_warnings
     )
