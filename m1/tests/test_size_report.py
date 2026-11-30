@@ -1,15 +1,17 @@
 import json
 
+from m1.src.schema import SOURCE_ASSET_POLICY
 from m1.src.tools.size_report import summarize
 
 
 def _version(run, key, v, before, kept, inventory, m2_input, complete=True, status="ok"):
     d = run / "papers" / key / "versions" / f"v{v}"
     d.mkdir(parents=True)
-    audit = {"archive_scan_complete": complete, "inventory": inventory,
+    identity = {"arxiv_id": key.replace("-", "."), "version": v}
+    audit = {**identity, "policy": SOURCE_ASSET_POLICY, "archive_scan_complete": complete, "inventory": inventory,
              "extraction": {"unpacked_total_bytes": before, "kept_source_bytes": kept}}
     (d / "source_assets_audit.json").write_text(json.dumps(audit))
-    (d / "manifest.json").write_text(json.dumps({"kept_source_bytes": m2_input,
+    (d / "manifest.json").write_text(json.dumps({**identity, "kept_source_bytes": m2_input,
                                                "extract_status": status}))
     return d
 

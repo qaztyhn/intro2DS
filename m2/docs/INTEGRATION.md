@@ -264,6 +264,15 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
   `align`/`gather` blocks normalize to `equation` or `equation*` according to
   their original numbering policy. Structured displays keep their alignment,
   row boundaries, number policy, labels and tags for Book and downstream export.
+  The M2 statement gives `equation` as an example of a unified display format.
+  The group applies a canonical wrapper where it preserves the display's
+  meaning. For example, `$$x$$`, `\[x\]` and a `displaymath` block share the
+  same unnumbered representation. A multiline `align` can number or suppress
+  numbers on individual rows and align columns at `&`. Flattening its wrapper
+  would change those semantics and could make exact deduplication merge
+  distinct displays. The structured content is exported as an `equation`
+  element with its environment and normalized whitespace. The supplied M2
+  Q&A does not specify how these structured cases are graded.
 - The hierarchy parser skips in-body `\\title{...}` metadata when forming
   paragraphs/sentences, while retaining the title in the document root.
 - Do not freeze M3 citation keys or training labels until the lineage patch
@@ -318,11 +327,13 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
 ### M1 extraction policy update for M2 input readiness
 
 - M1 records skipped unsafe files and directories under `unsafe_entry_skipped`
-  and `unsafe_directory_skipped` in `source_assets_audit.json`. Core traversal,
-  special entries and path collisions still fail the affected version.
+  and `unsafe_directory_skipped` in `source_assets_audit.json`. Unsafe regular
+  paths are skipped. A core link, sparse or special entry, or a core path
+  collision, fails the version.
 - The per-file defaults are 64 MiB for core assets and 8 MiB for optional
   assets, including candidate text. Core files take priority within the
-  512 MiB staging budget. Optional files dropped for size use
+  512 MiB staging budget, with package/style files ranked first among optional
+  assets. Optional files dropped for size use
   `oversize_optional_asset`. Missing literal inputs can still produce M2
   diagnostics while the rest of the TeX is parsed.
 - Use `python -m m1.src.tools.size_report <run_dir>` for Book. It reports
@@ -332,3 +343,9 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
 - Keyword metadata environments embedded inside a sentence can cause a
   paragraph boundary in M2 hierarchy. This minor segmentation limitation
   is documented rather than silently altering sentence parsing.
+
+The M2 CLI requires an overlay for selective recovery inputs by default.
+`--allow-recovered-subset` enables a pilot and records the subset and known
+missing versions in `qa_report.json`. M2 uses the recorded `resource_alias`
+to resolve a converted `.bib.txt` when a nested TeX file refers to it from the
+compilation root. An existing native `.bib` path keeps precedence.

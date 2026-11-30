@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 from m1.src.downloader.http import make_manifest
-from m1.src.schema import SOURCE_ASSET_POLICY, require_arxiv_id, require_version
+from m1.src.schema import RECOVERED_VERSION_SCOPE, SOURCE_ASSET_POLICY, require_arxiv_id, require_version
 from m1.src.stages.asset_conversion import (
     convert_assets,
     referenced_text_assets,
@@ -27,8 +27,8 @@ from m1.src.stages.asset_conversion import (
 from m1.src.stages.source_assets import (
     archive_sha256, derive_source_assets, extract_original_assets,
 )
-from m1.src.stages.validation import validate_manifest
-from m1.src.utils.common import paper_key
+from m1.src.stages.validation import validate_manifest, validate_metadata
+from m1.src.utils.common import SKIPPED, paper_key, write_json_atomic
 from m1.src.utils.http import Throttle, get_retry_delay
 
 __all__ = [
@@ -86,58 +86,121 @@ def write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
+def _revision_dates_for(versions, original):
+    revisions = [version for version in versions if version > 1]
+    if not revisions:
+        return []
+    discovered = original.get('versions')
+    dates = original.get('revised_dates')
+    if (not isinstance(discovered, list) or not all(type(v) is int for v in discovered)
+            or not isinstance(dates, list)):
+        return None
+    ordered = sorted(discovered)
+    if (len(dates) != len(ordered) - 1
+            or any(number != index for index, number in enumerate(ordered, 1))):
+        return None
+    by_version = dict(zip(ordered[1:], dates))
+    if any(not isinstance(by_version.get(version), str) for version in revisions):
+        return None
+    return [by_version[version] for version in revisions]
+
+
+def _read_metadata(path, identity):
+    record = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(record, dict) or record.get('arxiv_id') != identity:
+        raise ValueError(f'metadata identity mismatch: {path}')
+    return record
+
+
+def _subset_metadata(identity, version, metadata_path, original):
+    previous = _read_metadata(metadata_path, identity) if metadata_path.is_file() else {}
+    recovered = {require_version(v) for v in previous.get('versions', [])}
+    recovered.add(version)
+    versions = sorted(recovered)
+    # Retain any descriptive fields from older recovery runs as a fallback.
+    fields = original if original is not None else previous
+    return dict(
+        fields,
+        arxiv_id=identity, title=fields.get('title'), authors=fields.get('authors'),
+        submission_date=fields.get('submission_date'), venue=fields.get('venue'),
+        versions=versions, latest_version=versions[-1],
+        revised_dates=_revision_dates_for(versions, original or {}),
+        status=SKIPPED, error_code=None, version_scope=RECOVERED_VERSION_SCOPE,
+    )
+
+
 def recover_version(item, output, *, download=False):
     identity = require_arxiv_id(item['arxiv_id'])
     version = require_version(item['version'])
     paper = output / 'papers' / paper_key(identity)
     directory = paper / 'versions' / f'v{version}'
-    directory.mkdir(parents=True, exist_ok=False)
+    if directory.exists():
+        raise FileExistsError(directory)
     original_archive = item.get('archive')
-    archive = Path(original_archive) if original_archive else directory / 'source.archive'
+    archive = Path(original_archive) if original_archive else None
+    needs_download = archive is None or not archive.is_file()
+    if needs_download and not download:
+        return {**item, 'status': 'archive_missing'}
+
+    old_paper = Path(item['paper_dir']) if item.get('paper_dir') else None
+    metadata_path = paper / 'metadata.json'
+    snapshot_path = paper / 'recovery_source_metadata.json'
+    original_path = snapshot_path
+    if not snapshot_path.is_file() and old_paper is not None:
+        original_path = old_paper / 'metadata.json'
+    original = (_read_metadata(original_path, identity)
+                if original_path.is_file() else None)
+    metadata = _subset_metadata(identity, version, metadata_path, original)
+    metadata_issues = validate_metadata(metadata, arxiv_id=identity)
+    if any(issue['severity'] == 'error' for issue in metadata_issues):
+        raise ValueError(f'invalid recovery metadata: {metadata_issues}')
+
+    attempt = paper / 'recovery_attempts' / directory.name
+    attempt.mkdir(parents=True, exist_ok=False)
     download_info = None
-    if not archive.is_file():
-        if not download:
-            return dict(**item, status='archive_missing')
+    if needs_download:
         url = f'https://export.arxiv.org/src/{identity}v{version}'
         # The loop enforces pacing; stream and limit bytes instead of loading
         # an arbitrarily large response into memory.
-        archive = directory / 'source.archive'
+        archive = attempt / 'source.archive'
         download_info = download_original_archive(url, archive)
-    result = extract_original_assets(archive, directory / 'original_assets')
+    result = extract_original_assets(archive, attempt / 'original_assets')
     if result['extract_status'] == 'failed':
         return dict(arxiv_id=identity, version=version, member_id=item.get('member_id'),
                     status='extract_failed', extraction=result)
-    assets = derive_source_assets(directory, identity, version)
+    assets = derive_source_assets(attempt, identity, version)
     if assets.compilation is not None:
-        write_json(directory / 'recovery_compilation.json', assets.compilation)
+        write_json(attempt / 'recovery_compilation.json', assets.compilation)
     manifest = make_manifest(identity, version)
     manifest.update(download_status='ok', source_format=result['source_format'],
                     archive_bytes=archive.stat().st_size, **assets.manifest_fields)
+    if needs_download:
+        manifest['archive_path'] = (directory / 'source.archive').relative_to(output).as_posix()
     # The original archive remains in place; absolute location is provenance,
     # not an unsafe absolute archive_path in the canonical manifest schema.
-    write_json(directory / 'manifest.json', manifest)
-    issues = validate_manifest(manifest, arxiv_id=identity, version=version,
-                               source_dir=directory / 'source')
+    write_json(attempt / 'manifest.json', manifest)
+    issues = metadata_issues + validate_manifest(
+        manifest, arxiv_id=identity, version=version, source_dir=attempt / 'source',
+    )
+    published_archive = directory / 'source.archive' if needs_download else archive
+    result['output_path'] = str(directory / 'original_assets')
     provenance = dict(arxiv_id=identity, version=version, member_id=item.get('member_id'),
-                      archive=str(archive.resolve()), archive_sha256=archive_sha256(archive),
+                      archive=str(published_archive.resolve()), archive_sha256=archive_sha256(archive),
                       policy=SOURCE_ASSET_POLICY, download=download_info, extraction=result,
                       records=assets.records, warnings=assets.warnings, validation=issues)
-    write_json(directory / 'recovery_provenance.json', provenance)
-    old_paper = Path(item['paper_dir']) if item.get('paper_dir') else None
-    metadata = paper/'metadata.json'
-    if not metadata.exists():
-        if old_paper and (old_paper/'metadata.json').is_file():
-            old_meta = json.loads((old_paper/'metadata.json').read_text(encoding='utf-8'))
-            old_meta['versions'] = [version]
-            write_json(metadata, old_meta)
-        else:
-            write_json(metadata, {'arxiv_id': identity, 'versions': [version]})
-        if old_paper and (old_paper/'references.json').is_file():
-            shutil.copyfile(old_paper/'references.json', paper/'references.json')
-    else:
-        meta = json.loads(metadata.read_text(encoding='utf-8'))
-        meta['versions'] = sorted(set(meta['versions']) | {version})
-        write_json(metadata, meta)
+    write_json(attempt / 'recovery_provenance.json', provenance)
+    if original is not None and not snapshot_path.exists():
+        write_json_atomic(snapshot_path, original)
+    references = paper / 'references.json'
+    if old_paper is not None and not references.exists() and (old_paper / references.name).is_file():
+        shutil.copyfile(old_paper / references.name, references)
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    attempt.rename(directory)
+    try:
+        write_json_atomic(metadata_path, metadata)
+    except OSError:
+        directory.rename(attempt)
+        raise
     status = 'recovered_with_diagnostics' if assets.warnings or issues else 'recovered'
     if manifest['extract_status'] == 'empty':
         status = 'no_tex'

@@ -16,8 +16,9 @@ The crawler supports:
 
 - Discovering papers and their versions
 - Downloading LaTeX sources
-- Publishing the M1 corpus in `m1_source/`, keeping recovery assets in `original_assets/`,
-  and deriving `.tex`/`.bib` inputs for M2 in `source/`
+- Keeping the M1 `.tex`/`.bib` corpus in `m1_source/` with the Q&A allowance for
+  BBL recovery, retaining original text assets in `original_assets/`, and deriving
+  M2 parser inputs in `source/`. [Source layout and rationale](m1/docs/SOURCE_RECOVERY.md#source-layout-and-retention-decision)
 - Collecting references from Semantic Scholar
 - Recording errors and performance metrics
 

@@ -7,7 +7,7 @@ from datetime import datetime
 
 from ..utils.common import paper_key
 
-from ..schema import (MANIFEST_FIELDS, NO_TEX_SOURCE, REFERENCE_FIELDS,
+from ..schema import (MANIFEST_FIELDS, NO_TEX_SOURCE, RECOVERED_VERSION_SCOPE, REFERENCE_FIELDS,
                      SOURCE_FORMATS, STATUSES, paper_directory, relative_path,
                      safe_path, valid_arxiv_id)
 
@@ -185,6 +185,10 @@ def validate_metadata(record, *, arxiv_id=None):
             _issue(issues, "MISSING_VERSION", path + ".versions", "discovery list has gaps")
         if status == "ok" and isinstance(revised, list) and len(revised) != max(len(versions) - 1, 0):
             _issue(issues, "DATE_COUNT_MISMATCH", path + ".revised_dates", "revision dates do not match versions")
+        if (status == "skipped" and record.get("version_scope") == RECOVERED_VERSION_SCOPE
+                and isinstance(revised, list) and len(revised) != sum(v > 1 for v in versions)):
+            _issue(issues, "DATE_COUNT_MISMATCH", path + ".revised_dates",
+                   "revision dates do not match recovered versions above v1")
     if status == "ok":
         if not isinstance(versions, list) or not versions:
             _issue(issues, "MISSING_VERSION", path + ".versions", "successful discovery needs versions")

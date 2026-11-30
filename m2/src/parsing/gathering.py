@@ -852,10 +852,19 @@ def _load_document_assets(context):
                 if 'derived' in row and 'asset_role' not in row
                 and PurePosixPath(row['original']).suffix.lower() not in package_suffixes
                 and row['derived'] not in documents}
-            context.asset_aliases = {
-                relative_path(row['original']): relative_path(row['derived'])
-                for row in audit['records'] if 'derived' in row
-                and row['original'] != row['derived'] and row['derived'] in context.names}
+            for row in audit['records']:
+                target = row.get('derived')
+                if target not in context.names:
+                    continue
+                original = relative_path(row['original'])
+                names = [original]
+                if 'resource_alias' in row:
+                    names.append(relative_path(row['resource_alias']))
+                for name in names:
+                    if name in context.names:
+                        continue
+                    if context.asset_aliases.setdefault(name, target) != target:
+                        raise ValueError(f'conflicting resource alias: {name}')
         return documents
     except FileNotFoundError:
         return None

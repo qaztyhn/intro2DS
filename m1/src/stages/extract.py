@@ -19,7 +19,10 @@ from ..schema import (
     NO_TEX_SOURCE, SOURCE_ASSET_POLICY, no_symlinks, paper_directory,
     relative_path, require_version, safe_path,
 )
-from ..utils.errors import (CORRUPT_SOURCE, INVALID_RESPONSE, NOT_FOUND, UNSUPPORTED_FORMAT, CrawlError)
+from ..utils.errors import (
+    CORE_FILE_TOO_LARGE, CORRUPT_SOURCE, INVALID_RESPONSE, NOT_FOUND,
+    UNSUPPORTED_FORMAT, CrawlError,
+)
 from ..metrics import measure_stage
 
 @dataclass(frozen=True)
@@ -41,12 +44,12 @@ _TEX = re.compile(rb"\\(?:documentclass|documentstyle|begin|input|include|"
 _BIB = re.compile(rb"(?m)^[^\S\n]*@[A-Za-z]+\s*[{(]")
 
 
-def _copy(source, destination, limit):
+def _copy(source, destination, limit, error_code=CORRUPT_SOURCE):
     size = 0
     while chunk := source.read(min(1024 * 1024, limit - size + 1)):
         size += len(chunk)
         if size > limit:
-            raise CrawlError("source exceeds extraction byte limit", CORRUPT_SOURCE)
+            raise CrawlError("source exceeds extraction byte limit", error_code)
         if destination is not None:
             destination.write(chunk)
     return size
@@ -156,11 +159,14 @@ def _stage_target(stage, name, directories):
 
 
 def _extract_tar(payload, stage, limits, *, inventory, source_suffixes, source_names,
-                 optional_suffixes, select_extra, extra_candidate, optional_asset_valid):
+                 optional_suffixes, preferred_optional_suffixes, select_extra,
+                 extra_candidate, optional_asset_valid):
     total = core_bytes = staged_bytes = 0
     files, seen, optional = set(), {}, {}
     directories = {str(stage)}
     optional_stage = stage.with_name("optional")
+    eligible_optional = {}
+    budget_contended = False
     optional_limit = min(limits.max_file_bytes, limits.max_optional_file_bytes)
     core_suffixes = source_suffixes if source_suffixes is not None else {".tex", ".bib", ".bbl"}
 
@@ -191,16 +197,18 @@ def _extract_tar(payload, stage, limits, *, inventory, source_suffixes, source_n
             try:
                 name = relative_path(member.name)
             except ValueError:
-                # Classify the name for audit and fail closed on traversal,
-                # absolute paths and special entries claiming to be core files.
+                # An unsafe spelling is never used as a filesystem path.
                 spelling = re.sub(r'[\x00-\x1f]', '', member.name.replace("\\", "/"))
                 path = pathlib.PurePosixPath(spelling)
                 core = path.name in source_names or path.suffix.lower() in core_suffixes
-                if core:
-                    if not member.isfile() or member.sparse is not None:
-                        raise
-                    relative_path(spelling)
+                regular = member.isfile() and member.sparse is None
+                if core and not regular:
+                    raise CrawlError(f"unsafe archive entry: {member.name}", CORRUPT_SOURCE)
                 record(member, member.name, 'unsafe_entry_skipped', source_like=core)
+                if regular:
+                    with archive.extractfile(member) as source:
+                        if _copy(source, None, member.size) != member.size:
+                            raise tarfile.ReadError(f"truncated archive entry: {member.name}")
                 continue
             suffix = pathlib.PurePosixPath(name).suffix.lower()
             core = name in source_names or suffix in core_suffixes
@@ -211,6 +219,7 @@ def _extract_tar(payload, stage, limits, *, inventory, source_suffixes, source_n
                     scratch, row = optional.pop(name)
                     scratch.unlink()
                     staged_bytes -= row['bytes']
+                eligible_optional.pop(name, None)
                 seen[name].update(reason='unsafe_entry_skipped', source_like=False)
                 seen[name].pop('size_limit', None)
                 record(member, name, 'unsafe_entry_skipped')
@@ -223,12 +232,14 @@ def _extract_tar(payload, stage, limits, *, inventory, source_suffixes, source_n
             target = None
             if core:
                 if member.size > limits.max_file_bytes:
-                    raise CrawlError(f"core file exceeds size limit: {name}", CORRUPT_SOURCE)
+                    row = record(member, name, 'core_file_too_large', source_like=True)
+                    row.update(disposition='aborted', size_limit='per_file')
+                    raise CrawlError(f"core file exceeds size limit: {name}", CORE_FILE_TOO_LARGE)
                 if core_bytes + member.size > limits.max_staged_bytes:
                     raise CrawlError("core source staging exceeds size limit", CORRUPT_SOURCE)
-                # Reclaim optional staging in reverse admission order so the
-                # outcome for core files is independent of archive order.
+                # Reserve room for core files during the streaming scan.
                 while staged_bytes + member.size > limits.max_staged_bytes:
+                    budget_contended = True
                     _, (scratch, row) = optional.popitem()
                     scratch.unlink()
                     staged_bytes -= row['bytes']
@@ -237,6 +248,8 @@ def _extract_tar(payload, stage, limits, *, inventory, source_suffixes, source_n
                 if target is None:
                     raise CrawlError(f"conflicting core archive path: {name}", CORRUPT_SOURCE)
             row = seen[name] = record(member, name, 'suffix_not_selected')
+            if core:
+                row.update(disposition='aborted', reason='extraction_aborted', source_like=True)
             with archive.extractfile(member) as source:
                 head = source.read(min(65536, member.size))
                 if not core:
@@ -250,13 +263,15 @@ def _extract_tar(payload, stage, limits, *, inventory, source_suffixes, source_n
                     if eligible:
                         if member.size > optional_limit:
                             row.update(reason='oversize_optional_asset', size_limit='per_file')
-                        elif staged_bytes + member.size > limits.max_staged_bytes:
-                            row.update(reason='oversize_optional_asset', size_limit='staging')
                         else:
-                            # Stage by member number until core paths are known.
-                            optional_stage.mkdir(exist_ok=True)
-                            target = optional_stage / str(count)
-                            optional[name] = (target, row)
+                            eligible_optional[name] = (count, row)
+                            if staged_bytes + member.size > limits.max_staged_bytes:
+                                budget_contended = True
+                                row.update(reason='oversize_optional_asset', size_limit='staging')
+                            else:
+                                optional_stage.mkdir(exist_ok=True)
+                                target = optional_stage / str(count)
+                                optional[name] = (target, row)
                 remaining = member.size - len(head)
                 if target is None:
                     actual = len(head) + _copy(source, None, remaining)
@@ -271,8 +286,21 @@ def _extract_tar(payload, stage, limits, *, inventory, source_suffixes, source_n
                 core_bytes += actual
                 files.add(name)
                 row.update(disposition='retained', reason='selected_source_asset')
+
+    def optional_order(name):
+        suffix = eligible_optional[name][1]['suffix']
+        tier = (0 if suffix in preferred_optional_suffixes else
+                1 if suffix in optional_suffixes and suffix != '.txt' else 2)
+        return tier, name
+
+    if budget_contended:
+        optional = _restage_optional(
+            payload, optional_stage, optional, eligible_optional,
+            sorted(eligible_optional, key=optional_order), limits.max_staged_bytes - core_bytes,
+        )
     candidates = set()
-    for name, (scratch, row) in optional.items():
+    for name in sorted(optional, key=optional_order):
+        scratch, row = optional[name]
         supported_suffix = row['suffix'] in optional_suffixes
         if supported_suffix and optional_asset_valid and not optional_asset_valid(scratch):
             row.update(reason='non_text_optional_asset', source_like=False)
@@ -298,6 +326,53 @@ def _extract_tar(payload, stage, limits, *, inventory, source_suffixes, source_n
             seen[name].update(disposition='retained', reason='content_or_dependency_selected')
     kept = sum(seen[name]['bytes'] for name in files)
     return sorted(files), total, kept
+
+
+def _restage_optional(payload, directory, staged, eligible, ranked, budget):
+    """Apply a stable priority order after the final core size is known."""
+    selected = {}
+    missing = {}
+    for name in ranked:
+        index, row = eligible[name]
+        if row['bytes'] > budget:
+            row.update(reason='oversize_optional_asset', size_limit='staging')
+            continue
+        budget -= row['bytes']
+        row.update(reason='suffix_not_selected')
+        row.pop('size_limit', None)
+        target = directory / str(index)
+        selected[name] = (target, row)
+        if name not in staged:
+            missing[index] = (target, row)
+    for name in staged.keys() - selected.keys():
+        staged[name][0].unlink()
+    if missing:
+        directory.mkdir(exist_ok=True)
+        payload.seek(0)
+        with tarfile.open(fileobj=(reader := _TarReader(payload)), mode="r:") as archive:
+            for index, member in enumerate(_members(archive, reader), 1):
+                entry = missing.pop(index, None)
+                if entry is None:
+                    continue
+                target, row = entry
+                if relative_path(member.name) != row['path'] or member.size != row['bytes']:
+                    raise tarfile.ReadError("optional archive entry changed during extraction")
+                with archive.extractfile(member) as source, target.open("xb") as destination:
+                    if _copy(source, destination, member.size) != member.size:
+                        raise tarfile.ReadError(f"truncated archive entry: {member.name}")
+                if not missing:
+                    break
+        if missing:
+            raise tarfile.ReadError("optional archive entries missing during extraction")
+    return selected
+
+
+def mark_inventory_aborted(inventory):
+    if not isinstance(inventory, list):
+        return
+    for row in inventory:
+        if isinstance(row, dict) and row.get('disposition') == 'retained':
+            row.update(disposition='aborted', reason='extraction_aborted')
 
 
 def _is_pdf_archive(path):
@@ -393,7 +468,8 @@ def _same_output(existing, staged, files):
 
 def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=False,
                    source_suffixes=None, source_names=(), optional_suffixes=(),
-                   select_extra=None, extra_candidate=None, optional_asset_valid=None):
+                   preferred_optional_suffixes=(), select_extra=None, extra_candidate=None,
+                   optional_asset_valid=None):
     """Return extraction fields plus output_path/message, without writing a manifest.
 
     Existing nonempty output is never replaced. reuse_existing permits recovery
@@ -466,15 +542,26 @@ def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=Fals
                         files, total, kept = _extract_tar(
                             payload, stage, limits, inventory=result['asset_inventory'],
                             source_suffixes=source_suffixes, source_names=source_names,
-                            optional_suffixes=optional_suffixes, select_extra=select_extra,
+                            optional_suffixes=optional_suffixes,
+                            preferred_optional_suffixes=preferred_optional_suffixes, select_extra=select_extra,
                             extra_candidate=extra_candidate, optional_asset_valid=optional_asset_valid)
                     elif head[257:262] == b"ustar":
                         raise tarfile.ReadError("corrupt tar header")
                     elif _is_tex(head):
                         result["source_format"] = "gz" if compressed else "tex"
-                        with (stage / "main.tex").open("wb") as dest:
-                            total = _copy(payload, dest, min(limits.max_file_bytes, limits.max_unpacked_bytes,
-                                                            limits.max_staged_bytes))
+                        cap = min(limits.max_file_bytes, limits.max_unpacked_bytes, limits.max_staged_bytes)
+                        code = CORE_FILE_TOO_LARGE if cap == limits.max_file_bytes else CORRUPT_SOURCE
+                        try:
+                            with (stage / "main.tex").open("wb") as dest:
+                                total = _copy(payload, dest, cap, code)
+                        except CrawlError as exc:
+                            if exc.error_code == CORE_FILE_TOO_LARGE:
+                                result['asset_inventory'].append(dict(
+                                    path='main.tex', bytes=None if compressed else size, suffix='.tex',
+                                    disposition='aborted', reason='core_file_too_large',
+                                    size_limit='per_file', source_like=True,
+                                ))
+                            raise
                         files, kept = ["main.tex"], total
                         result['asset_inventory'].append(dict(path='main.tex', bytes=total, suffix='.tex',
                             disposition='retained', reason='single_tex_source', source_like=True))
@@ -499,6 +586,7 @@ def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=Fals
                           unpacked_total_bytes=total, kept_source_bytes=kept,
                           error_code=None if has_tex else NO_TEX_SOURCE)
     except (OSError, EOFError, tarfile.TarError, ValueError, RecursionError, CrawlError) as exc:
+        mark_inventory_aborted(result['asset_inventory'])
         result["error_code"] = (exc.error_code if isinstance(exc, CrawlError)
                                 else NOT_FOUND if isinstance(exc, FileNotFoundError)
                                 else CORRUPT_SOURCE)
@@ -600,8 +688,16 @@ def extract_version(cfg, arxiv_id, version):
                 archive_bytes=None,unpacked_total_bytes=None,kept_source_bytes=None,
                 error_code=exc.error_code if isinstance(exc,CrawlError) else CORRUPT_SOURCE,
                 source_asset_policy=SOURCE_ASSET_POLICY, source_asset_audit='source_assets_audit.json')
-            audit=read_json(directory/'source_assets_audit.json') or {}
+            audit = read_json(directory / 'source_assets_audit.json')
+            if not isinstance(audit, dict):
+                audit = {}
             audit.update(arxiv_id=arxiv_id,version=version,publication_error=str(exc)[:300])
+            mark_inventory_aborted(audit.get('inventory', []))
+            if isinstance(audit.get('extraction'), dict):
+                audit['extraction'].update(
+                    extract_status=FAILED, error_code=result['error_code'],
+                    source_files=[], kept_source_bytes=None,
+                )
             write_json_atomic(directory/'source_assets_audit.json',audit)
     else:
         result = extract_source(archive, source, limits=limits, reuse_existing=True)

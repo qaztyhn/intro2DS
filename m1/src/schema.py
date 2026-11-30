@@ -18,6 +18,7 @@ REFERENCE_FIELDS = {
 }
 NO_TEX_SOURCE = "NO_TEX_SOURCE"
 SOURCE_ASSET_POLICY = "preserve-convert-v1"
+RECOVERED_VERSION_SCOPE = "recovered_subset"
 # Syntax check only; existence must be established by discovery.
 _ID = re.compile(r"(?:\d{2}(?:0[1-9]|1[0-2])\.\d{4,5}|"
                  r"[A-Za-z][A-Za-z0-9.-]*/\d{2}(?:0[1-9]|1[0-2])\d{3})\Z", re.ASCII)

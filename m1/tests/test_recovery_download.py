@@ -1,7 +1,12 @@
 import io
+import json
 import urllib.error
+from pathlib import Path
+
 import pytest
+
 from m1.src.tools import recover_sources as module
+from m1.src.tools.audit_sources import audit_run
 
 
 class Response(io.BytesIO):
@@ -64,3 +69,29 @@ def test_oversized_response_is_not_published(tmp_path,monkeypatch):
     with pytest.raises(ValueError,match='256 MiB'):
         module.download_original_archive('https://example.org',tmp_path/'source.archive')
     assert not (tmp_path/'source.archive').exists()
+
+
+def test_recovery_provenance_uses_published_download_path(tmp_path, monkeypatch):
+    payload = br'\documentclass{article}\begin{document}Example.\end{document}'
+    setup_network(monkeypatch, [Response(payload)])
+    output = tmp_path / 'recovered'
+    result = module.recover_version({'arxiv_id': '2507.00001', 'version': 2}, output, download=True)
+    paper = output / 'papers/2507-00001'
+    version = paper / 'versions/v2'
+    assert result['status'] == 'recovered' and not result['validation']
+    provenance = json.loads((version / 'recovery_provenance.json').read_text())
+    assert Path(provenance['archive']) == (version / 'source.archive').resolve()
+    assert (version / 'source.archive').read_bytes() == payload
+    assert Path(provenance['extraction']['output_path']) == version / 'original_assets'
+    metadata = json.loads((paper / 'metadata.json').read_text())
+    assert (metadata['versions'], metadata['latest_version'], metadata['revised_dates']) == ([2], 2, None)
+    manifest_path = version / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    assert output / manifest['archive_path'] == version / 'source.archive'
+    # Older recovered versions only record the archive in their provenance.
+    manifest['archive_path'] = None
+    manifest_path.write_text(json.dumps(manifest))
+    report = audit_run(output)
+    assert report['versions'][0]['archive_available']
+    assert report['versions'][0]['policy'] == module.SOURCE_ASSET_POLICY
+    assert report['retry_plan'] == []

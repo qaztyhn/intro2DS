@@ -111,11 +111,14 @@ def test_bad_input_never_publishes_partial_source(tmp_path, content, code):
 
 @pytest.mark.parametrize("name", ["../escape.tex", "/escape.tex", "a/../../x.tex",
                                  "C:/x.tex", "a\\..\\x.tex", "\\x.tex", "../x.tex\t"])
-def test_rejects_unsafe_core_paths(tmp_path, name):
+def test_skips_unsafe_regular_core_paths(tmp_path, name):
     result, output = extract(tmp_path, tar_bytes({"main.tex": TEX, name: b"bad"}))
-    assert result["extract_status"] == "failed"
-    assert result["error_code"] == "CORRUPT_SOURCE"
-    assert not output.exists()
+    assert result["extract_status"] == "ok"
+    assert result["source_files"] == ["main.tex"]
+    assert [path.name for path in output.iterdir()] == ["main.tex"]
+    row = next(r for r in result["asset_inventory"] if r["path"] == name)
+    assert row["disposition"] == "filtered"
+    assert row["reason"] == "unsafe_entry_skipped" and row["source_like"]
 
 
 @pytest.mark.parametrize("name", ["a\\b.tex", "x\r.tex", "notes.txt\t"])
@@ -148,7 +151,8 @@ def test_rejects_links_and_special_entries(tmp_path, entry_type):
                                    ExtractionLimits(max_members=1)])
 def test_resource_limits(tmp_path, limits):
     result, output = extract(tmp_path, tar_bytes({"main.tex": TEX, "x.bib": b"x"}), limits=limits)
-    assert result["error_code"] == "CORRUPT_SOURCE"
+    expected = "CORE_FILE_TOO_LARGE" if limits.max_file_bytes == 5 else "CORRUPT_SOURCE"
+    assert result["error_code"] == expected
     assert not output.exists()
 
 
@@ -521,10 +525,10 @@ def test_unsafe_selected_source_remains_fail_closed(tmp_path, entry_type):
 
 
 @pytest.mark.parametrize("bad_path", ["../refs.bib", "a/../../oops.tex"])
-def test_traversal_selected_source_remains_fail_closed(tmp_path, bad_path):
+def test_traversal_selected_special_source_remains_fail_closed(tmp_path, bad_path):
     result, output = extract(tmp_path, _tar_entries([
         ("main.tex", TEX, tarfile.REGTYPE),
-        (bad_path, b"bad", tarfile.REGTYPE),
+        (bad_path, None, tarfile.SYMTYPE),
     ]))
     assert result["extract_status"] == "failed"
     assert result["error_code"] == "CORRUPT_SOURCE"
@@ -607,7 +611,12 @@ def test_large_core_file_still_fails_per_file_limit(tmp_path, name):
     result, output = extract(tmp_path, data, limits=_scaled_limits(),
                              source_names={"00README.json"})
     assert result["extract_status"] == "failed"
-    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert result["error_code"] == "CORE_FILE_TOO_LARGE"
+    assert [(row["path"], row["disposition"], row["reason"])
+            for row in result["asset_inventory"]] == [
+        ("main.tex", "aborted", "extraction_aborted"),
+        (name, "aborted", "core_file_too_large"),
+    ]
     assert not output.exists()
 
 
@@ -644,14 +653,22 @@ def test_large_preserve_candidate_is_skipped_with_inventory(tmp_path):
 
 @pytest.mark.parametrize("core_first", [True, False])
 @pytest.mark.parametrize("overflow_name", ["results.txt", "unknown.dat"])
-def test_optional_staging_overflow_never_blocks_core(tmp_path, core_first, overflow_name):
+@pytest.mark.parametrize("style_first", [True, False])
+@pytest.mark.parametrize("compressed", [True, False])
+def test_optional_staging_overflow_never_blocks_core(tmp_path, core_first, overflow_name,
+                                                    style_first, compressed):
     core = ("main.tex", TEX, tarfile.REGTYPE)
     optional = [("local.sty", b"x" * 40, tarfile.REGTYPE),
                 (overflow_name, b"x" * 40, tarfile.REGTYPE)]
+    if not style_first:
+        optional.reverse()
     data = _tar_entries([core, *optional] if core_first else [*optional, core])
+    if compressed:
+        data = gzip.compress(data)
     result, output = extract(
         tmp_path, data, limits=_scaled_limits(max_staged_bytes=len(TEX) + 40),
-        optional_suffixes={".txt", ".sty"}, select_extra=lambda stage, candidates: candidates,
+        optional_suffixes={".txt", ".sty"}, preferred_optional_suffixes={".sty"},
+        select_extra=lambda stage, candidates: candidates,
     )
     assert result["extract_status"] == "ok", result
     assert result["source_files"] == ["local.sty", "main.tex"]

@@ -7,10 +7,10 @@ import logging
 from collections import Counter
 from pathlib import Path
 
-from m1.src.schema import no_symlinks, require_arxiv_id
-from m1.src.utils.common import paper_key
+from m1.src.schema import RECOVERED_VERSION_SCOPE, no_symlinks, paper_directory, require_arxiv_id, safe_path
+from m1.src.stages.storage import load_metadata
 from m1.src.tools.plan_recovery import categories as recovery_categories
-from m1.src.utils.common import write_json_atomic
+from m1.src.utils.common import paper_key, read_json, write_json_atomic
 from .benchmark import run_benchmark
 from .diagnostics import classify
 from .pipeline import process_publication_detailed, validate_root_choice
@@ -59,7 +59,39 @@ def _warning_audit(messages: list[str], *, samples_per_code: int = 20) -> dict:
     }
 
 
-def run(run_dir: Path, ids_file: Path, output_dir: Path, label: str, *, root_choices_path=None):
+def _recovery_attempts(run_dir):
+    attempts = {}
+    rows = read_json(safe_path(run_dir, 'recovery_report.json'))
+    if isinstance(rows, list):
+        for row in rows:
+            if (isinstance(row, dict) and isinstance(row.get('arxiv_id'), str)
+                    and type(row.get('version')) is int and row['version'] > 0
+                    and isinstance(row.get('status'), str)):
+                attempts.setdefault(row['arxiv_id'], {})[row['version']] = row['status']
+    return attempts
+
+
+def _recovered_scope(run_dir, identity, attempts):
+    cfg = {'output_root': run_dir.parent, 'run_id': run_dir.name}
+    metadata = load_metadata(cfg, identity) or {}
+    if not attempts and metadata.get('version_scope') != RECOVERED_VERSION_SCOPE:
+        return None
+    paper = paper_directory(cfg, identity)
+    original = read_json(safe_path(paper, 'recovery_source_metadata.json'))
+    versions = original.get('versions') if isinstance(original, dict) and original.get('arxiv_id') == identity else None
+    known = isinstance(versions, list) and all(type(v) is int and v > 0 for v in versions)
+    recovered = metadata.get('versions') or []
+    return {
+        'arxiv_id': identity,
+        'recovered_versions': recovered,
+        'source_versions': sorted(versions) if known else None,
+        'missing_source_versions': sorted(set(versions) - set(recovered)) if known else None,
+        'attempt_status_by_version': {str(v): attempts[v] for v in sorted(attempts)},
+    }
+
+
+def run(run_dir: Path, ids_file: Path, output_dir: Path, label: str, *,
+        root_choices_path=None, allow_recovered_subset=False):
     choices = load_root_choices(root_choices_path)
     run_dir = no_symlinks(Path(run_dir).absolute())
     output_dir = Path(output_dir).resolve()
@@ -73,9 +105,17 @@ def run(run_dir: Path, ids_file: Path, output_dir: Path, label: str, *, root_cho
     audit = []
     root_reviews = []
     publication_diagnostics = []
+    recovered_subsets = []
+    recovery_attempts = _recovery_attempts(run_dir)
 
     def process(directory, identity):
         try:
+            subset = _recovered_scope(directory, identity, recovery_attempts.get(identity, {}))
+            if subset is not None:
+                recovered_subsets.append(subset)
+                if not allow_recovered_subset:
+                    raise ValueError('Recovery subset requires an overlay for a full M2 run. '
+                                     'Use --allow-recovered-subset for a pilot.')
             result = process_publication_detailed(directory, identity, root_choices=choices.get(identity))
         except Exception as error:
             logging.getLogger(__name__).exception('%s version=unknown stage=publication', identity)
@@ -125,9 +165,13 @@ def run(run_dir: Path, ids_file: Path, output_dir: Path, label: str, *, root_cho
                               config={'root_choices': {identity: {str(v): c for v, c in vs.items()}
                                                       for identity, vs in choices.items()}} if choices else {})
     tables = output_dir / label / 'tables'
+    scope = f'ID list: {Path(ids_file).name}'
+    if recovered_subsets:
+        scope += ' (recovery subset pilot)' if allow_recovered_subset else ' (recovery subsets rejected)'
     qa = build_qa_report(tables, statuses, output_dir / f'benchmark_{label}.json',
-                         bib_entries_before=bib_before, scope=f'ID list: {Path(ids_file).name}',
-                         publication_diagnostics=publication_diagnostics)
+                         bib_entries_before=bib_before, scope=scope,
+                         publication_diagnostics=publication_diagnostics,
+                         recovered_subsets=recovered_subsets)
     if root_reviews:
         root_reviews.sort(key=lambda row: (row['arxiv_id'], row['version']))
         write_json_atomic(tables / 'root_review.json', root_reviews)
@@ -150,10 +194,13 @@ def main(argv=None):
     parser.add_argument('--label', required=True)
     parser.add_argument('--root-choices', type=Path,
                         help='Reviewed per-publication/version root JSON with reasons')
+    parser.add_argument('--allow-recovered-subset', action='store_true',
+                        help='Allow selective recovery inputs for a pilot')
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     benchmark, qa = run(args.run_dir, args.ids_file, args.output_dir, args.label,
-                        root_choices_path=args.root_choices)
+                        root_choices_path=args.root_choices,
+                        allow_recovered_subset=args.allow_recovered_subset)
     versions = qa['versions']['counts']['by_status']
     print(json.dumps({'counts': benchmark['counts'], 'versions': versions,
                       'validation': qa['validation']['passed']}))

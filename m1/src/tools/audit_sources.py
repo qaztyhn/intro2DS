@@ -6,6 +6,21 @@ from pathlib import Path
 
 from m1.src.schema import no_symlinks,require_arxiv_id,require_version,safe_path
 from m1.src.schema import SOURCE_ASSET_POLICY as POLICY
+from m1.src.stages.source_assets import archive_sha256
+from m1.src.tools.source_audit import load_source_audit
+
+
+def _retry_archive(run, version_dir, manifest, audit):
+    if manifest.get('archive_path'):
+        candidate = safe_path(run, manifest['archive_path'])
+        if candidate.is_file():
+            return str(candidate)
+    if isinstance(audit.get('archive'), str) and isinstance(audit.get('archive_sha256'), str):
+        local = safe_path(version_dir, 'source.archive')
+        candidate = local if local.is_file() else no_symlinks(audit['archive'])
+        if candidate.is_file() and archive_sha256(candidate) == audit['archive_sha256']:
+            return str(candidate)
+    return None
 
 
 def audit_run(run_dir, *, member_id=None):
@@ -25,27 +40,27 @@ def audit_run(run_dir, *, member_id=None):
             continue
         for version in versions:
             reasons=[];audit={};manifest={}
+            directory = None
             try:
                 directory=safe_path(paper,f'versions/v{version}')
                 record=json.loads(safe_path(directory,'manifest.json').read_text(encoding='utf-8'))
                 if not isinstance(record,dict):raise ValueError('manifest must be an object')
-                manifest=record
-                if manifest['arxiv_id']!=identity or manifest['version']!=version:
+                if (record.get('arxiv_id') != identity or type(record.get('version')) is not int
+                        or record['version'] != version):
                     raise ValueError('manifest identity mismatch')
+                manifest=record
                 if manifest.get('download_status')!='ok':reasons.append('download_not_ok')
                 if manifest.get('extract_status') not in {'ok','empty'}:reasons.append('extract_not_complete')
-                if manifest.get('source_asset_policy')!=POLICY:
+                try:
+                    audit = load_source_audit(directory, identity, version)
+                except FileNotFoundError:
+                    if manifest.get('source_asset_policy') == POLICY:
+                        raise
                     reasons.append('source_policy_not_applied')
-                else:
-                    record=json.loads(safe_path(directory,'source_assets_audit.json').read_text(encoding='utf-8'))
-                    if not isinstance(record,dict):raise ValueError('source audit must be an object')
-                    audit=record
-                    if audit.get('arxiv_id')!=identity or audit.get('version')!=version or audit.get('policy')!=POLICY:
-                        raise ValueError('source audit identity/policy mismatch')
+                if audit:
                     measurement_limited = (audit.get('extraction') or {}).get('size_measurement_limited')
                     if not audit.get('archive_scan_complete') and not measurement_limited:
                         reasons.append('archive_scan_incomplete')
-                    if audit.get('filtered_source_candidates'):reasons.append('filtered_source_candidates')
                     for record in audit.get('records',[]):
                         if record.get('error') and (record['error']!='plain txt not identified as TeX source'
                                                   or record['original'].lower().endswith('.bib.txt')):
@@ -55,21 +70,22 @@ def audit_run(run_dir, *, member_id=None):
                 audit_error=str(exc)
             else:
                 audit_error=None
-            counts=audit.get('filtered_suffix_counts',{})
-            if not counts:
-                counts=dict(Counter(r['suffix'] for r in audit.get('inventory',[]) if r['disposition']=='filtered'))
+            filtered = [row for row in audit.get('inventory', []) if row['disposition'] == 'filtered']
+            candidates = [row['path'] for row in filtered if row.get('source_like')]
+            if candidates:
+                reasons.append('filtered_source_candidates')
+            counts = dict(Counter(row['suffix'] for row in filtered))
             suffixes.update(counts)
             archive=None
             try:
-                if manifest.get('archive_path'):
-                    candidate=safe_path(run,manifest['archive_path'])
-                    if candidate.is_file():archive=str(candidate.resolve())
-            except ValueError:
+                if directory is not None:
+                    archive = _retry_archive(run, directory, manifest, audit)
+            except (ValueError, OSError):
                 reasons.append('unsafe_archive_path')
             reasons=sorted(set(reasons))
             row=dict(arxiv_id=identity,version=version,extract_status=manifest.get('extract_status'),
-                policy=manifest.get('source_asset_policy'),archive_available=archive is not None,
-                filtered_suffix_counts=counts,filtered_source_candidates=audit.get('filtered_source_candidates',[]),
+                policy=audit.get('policy', manifest.get('source_asset_policy')),archive_available=archive is not None,
+                filtered_suffix_counts=counts,filtered_source_candidates=candidates,
                 unconverted_assets=[r for r in audit.get('records',[]) if r.get('error')],
                 warnings=audit.get('warnings',[]),review_reasons=reasons)
             if audit_error:row['audit_error']=audit_error

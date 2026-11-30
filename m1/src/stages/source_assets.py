@@ -19,6 +19,7 @@ from ..utils.common import EMPTY, FAILED, OK, SKIPPED, read_json, write_json_ato
 from ..utils.errors import CrawlError, INVALID_RESPONSE
 from .asset_conversion import (
     OPTIONAL_RECOVERY_SUFFIXES,
+    PACKAGE_SUFFIXES,
     convert_assets,
     extra_asset_candidate,
     optional_text_asset,
@@ -40,6 +41,7 @@ def extract_original_assets(archive: Path, original: Path, *, limits: Extraction
         archive, original, limits=limits,
         source_names={'00README.json'},
         optional_suffixes=OPTIONAL_RECOVERY_SUFFIXES,
+        preferred_optional_suffixes=PACKAGE_SUFFIXES & OPTIONAL_RECOVERY_SUFFIXES,
         select_extra=select_extra_assets,
         extra_candidate=extra_asset_candidate,
         optional_asset_valid=optional_text_asset,
@@ -62,7 +64,7 @@ def _publish_identical(stage, destination):
 
 
 def build_m1_corpus(original, derived, records, destination):
-    """Build the submission-style M1 view and leave recovery assets separate."""
+    """Build the M1 TeX/BibTeX corpus with the BBL allowance from Q&A."""
     destination.mkdir()
     files = {}
     for record in records:
@@ -137,9 +139,14 @@ def extract_preserved_source(archive, directory, arxiv_id, version, *, limits):
             write_json_atomic(audit_path, audit)
             return result
 
-        assets = derive_source_assets(stage, arxiv_id, version)
+        try:
+            assets = derive_source_assets(stage, arxiv_id, version)
+            archive_sha = archive_sha256(archive)
+        except (CrawlError, OSError, ValueError):
+            # Let the driver mark this attempt aborted using its own inventory.
+            write_json_atomic(audit_path, audit)
+            raise
         result.update(assets.manifest_fields)
-        archive_sha = archive_sha256(archive)
         filtered = [row for row in audit['inventory'] if row['disposition'] == 'filtered']
         audit.update(
             archive_sha256=archive_sha, records=assets.records, warnings=assets.warnings,

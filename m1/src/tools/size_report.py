@@ -11,8 +11,9 @@ import pathlib
 import sys
 from collections import Counter, defaultdict
 
-from ..schema import valid_arxiv_id
+from ..schema import safe_path, valid_arxiv_id
 from ..utils.common import paper_key
+from .source_audit import load_source_audit
 
 RULE_SUFFIXES = {".tex", ".bib"}  # what the M1 statement allows to keep
 FIELDS = ("before", "rule", "preserve", "m2_input")
@@ -36,7 +37,7 @@ def version_sizes(audit):
     extraction = audit.get("extraction") or {}
     before = extraction.get("unpacked_total_bytes")
     preserve = extraction.get("kept_source_bytes")
-    if type(before) is not int or type(preserve) is not int:
+    if type(before) is not int or type(preserve) is not int or not 0 <= preserve <= before:
         return None
     rule = sum(r["bytes"] for r in audit.get("inventory", [])
                if r.get("disposition") == "retained" and r.get("suffix") in RULE_SUFFIXES)
@@ -77,8 +78,17 @@ def summarize(run_dir):
             scans["missing_version_directory"] += 1
             unmeasured.add(key)
             continue
-        audit = _read(vdir / "source_assets_audit.json")
-        manifest = _read(vdir / "manifest.json") or {}
+        try:
+            manifest = _read(safe_path(vdir, "manifest.json")) or {}
+            identity = manifest.get("arxiv_id")
+            version = int(vdir.name[1:])
+            if (not valid_arxiv_id(identity) or paper_key(identity) != key
+                    or type(manifest.get("version")) is not int or manifest["version"] != version):
+                raise ValueError("manifest identity does not match its version directory")
+            audit = load_source_audit(vdir, identity, version)
+        except (OSError, ValueError):
+            audit = None
+            manifest = {}
         if audit is None:
             scans["missing_or_invalid_audit"] += 1
         elif audit.get("archive_scan_complete") is not True:
@@ -97,7 +107,8 @@ def summarize(run_dir):
                 counts["successful_affected_versions"] += manifest.get("extract_status") in {"ok", "empty"}
         sizes = version_sizes(audit) if audit else None
         m2_input = manifest.get("kept_source_bytes")
-        if sizes is None or type(m2_input) is not int:
+        if (sizes is None or type(m2_input) is not int or m2_input < 0
+                or manifest.get("extract_status") not in ("ok", "empty")):
             unmeasured.add(key)
             continue
         paper = totals.setdefault(key, dict.fromkeys(FIELDS, 0))
@@ -105,7 +116,10 @@ def summarize(run_dir):
             paper[name] += value
         strict_bytes = manifest.get("m1_source_bytes")
         previous = m1_totals.get(key, 0)
-        m1_totals[key] = previous + strict_bytes if type(strict_bytes) is int and previous is not None else None
+        m1_totals[key] = (
+            previous + strict_bytes
+            if type(strict_bytes) is int and strict_bytes >= 0 and previous is not None else None
+        )
     measured = {k: v for k, v in totals.items() if k not in unmeasured}
     n = len(measured)
     mean = {f: (sum(p[f] for p in measured.values()) / n if n else None) for f in FIELDS}

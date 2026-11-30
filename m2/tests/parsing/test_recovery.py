@@ -3,13 +3,44 @@ import json
 
 import pytest
 
+from m1.src.tools.recover_sources import recover_version
 from m2.src.parsing.bibliography import parse_bib, extract_bibliography_detailed
-from m2.src.parsing.cli import load_root_choices
+from m2.src.parsing.cli import load_root_choices, main
 from m2.src.parsing.contracts import GatheredDocument
 from m2.src.parsing.gathering import gather_source, gather_source_with_root
 from m2.src.parsing.pipeline import process_publication_detailed
 from .test_gathering import source
 from .test_pipeline import multiversion, ID  # noqa: F401
+
+
+def test_m2_requires_explicit_pilot_mode_for_recovery_subset(tmp_path, capsys):
+    original = tmp_path / "original"
+    original.mkdir()
+    (original / "metadata.json").write_text(json.dumps({
+        "arxiv_id": ID, "versions": [1, 2], "revised_dates": ["2025-08-01"],
+    }))
+    tex = tmp_path / "v1.archive"
+    tex.write_text(r"\documentclass{article}\begin{document}A sentence.\end{document}")
+    bad = tmp_path / "v2.archive"
+    bad.write_text("<html>Unavailable.</html>")
+    run_dir = tmp_path / "recovery"
+    rows = [recover_version({"arxiv_id": ID, "version": version, "archive": str(archive),
+                             "paper_dir": str(original)}, run_dir)
+            for version, archive in [(1, tex), (2, bad)]]
+    (run_dir / "recovery_report.json").write_text(json.dumps(rows))
+    ids = tmp_path / "ids.txt"
+    ids.write_text(ID + "\n")
+    output = tmp_path / "parsed"
+    args = ["--run-dir", str(run_dir), "--ids-file", str(ids), "--output-dir", str(output)]
+    assert main([*args, "--label", "full"]) == 1
+    assert main([*args, "--label", "pilot", "--allow-recovered-subset"]) == 0
+    capsys.readouterr()
+    qa = json.loads((output / "pilot/tables/qa_report.json").read_text())
+    assert "recovery subset pilot" in qa["scope"]
+    assert qa["recovered_subsets"] == [{
+        "arxiv_id": ID, "recovered_versions": [1], "source_versions": [1, 2],
+        "missing_source_versions": [2], "attempt_status_by_version": {"1": "recovered", "2": "extract_failed"},
+    }]
 
 
 def test_reviewed_root_choice_excludes_independent_auxiliary_document(tmp_path):

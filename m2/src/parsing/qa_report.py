@@ -296,7 +296,8 @@ def build_qa_report(output_dir: Path, version_status: list[dict[str, Any]],
                     benchmark_path: Path | None = None, *,
                     bib_entries_before: dict[str, int] | None = None,
                     scope: str | None = None, notes: list[str] | None = None,
-                    publication_diagnostics: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                    publication_diagnostics: list[dict[str, Any]] | None = None,
+                    recovered_subsets: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Validate the tables, combine everything and write ``<output_dir>/qa_report.json``.
 
     ``bib_entries_before`` maps ``arxiv_id`` to TV3's entry count before cross-version
@@ -321,6 +322,8 @@ def build_qa_report(output_dir: Path, version_status: list[dict[str, Any]],
     }
     readable = all(result["counts"]["tables"].get(t) is not None
                    for t in ("elements", "hierarchy", "bibtex"))
+    if recovered_subsets:
+        report["recovered_subsets"] = sorted(recovered_subsets, key=lambda row: row["arxiv_id"])
     if publication_diagnostics is not None:
         paper_records = list(publication_diagnostics)
         ids = [record["arxiv_id"] for record in paper_records]

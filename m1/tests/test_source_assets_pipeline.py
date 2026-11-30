@@ -1,14 +1,13 @@
 import io
-import json
 import tarfile
 
 import pytest
 
 from m1.tests.test_extract import seed_version,tar_bytes
-from m1.src.schema import paper_directory
 from m1.src.stages.extract import ExtractionLimits,extract_paper,extract_version
 from m1.src.stages.validation import validate_manifest
 from m1.src.tools.audit_sources import audit_run
+from m1.src.tools.size_report import summarize
 from m1.src.utils.common import EventLogger,read_json,write_json_atomic
 from m2.src.parsing.pipeline import process_publication_detailed
 
@@ -117,13 +116,33 @@ def test_completed_legacy_source_is_not_rewritten_or_reported_as_preserved(tmp_p
     assert audit_run(tmp_path/'offline')['retry_plan'][0]['review_reasons']==['source_policy_not_applied']
 
 
-def test_source_audit_partial_scan_survives_malformed_archive(tmp_path):
-    cfg,paper,_=setup(tmp_path,{'../unsafe.tex':b'unsafe'})
+def test_source_audit_partial_scan_marks_staged_sources_aborted(tmp_path):
+    cfg,paper,_=setup(tmp_path,{'main.tex': MAIN.encode(), 'large.tex': b'x' * 2048})
+    cfg['extraction_limits'] = {'max_file_bytes': 1024}
     manifest=extract_version(cfg,IDENTITY,1)
     assert manifest['extract_status']=='failed'
+    assert manifest['error_code'] == 'CORE_FILE_TOO_LARGE'
     audit=read_json(paper/'versions/v1/source_assets_audit.json')
     assert not audit['archive_scan_complete']
+    assert [row['disposition'] for row in audit['inventory']] == ['aborted', 'aborted']
     assert not (paper/'versions/v1/source').exists()
+
+
+def test_conversion_failure_is_audited_as_unpublished(tmp_path, monkeypatch):
+    cfg, paper, _ = setup(tmp_path, {"main.tex": MAIN.encode()})
+
+    def fail_conversion(*_args):
+        raise ValueError("conversion failed")
+
+    monkeypatch.setattr("m1.src.stages.source_assets.derive_source_assets", fail_conversion)
+    manifest = extract_version(cfg, IDENTITY, 1)
+    version = paper / "versions/v1"
+    assert manifest["extract_status"] == "failed"
+    audit = read_json(version / "source_assets_audit.json")
+    assert audit["archive_scan_complete"]
+    assert audit["extraction"]["extract_status"] == "failed"
+    assert audit["inventory"][0]["disposition"] == "aborted"
+    assert not (version / "source").exists()
 
 
 @pytest.mark.parametrize("bbl,derived", [
@@ -186,6 +205,70 @@ def test_strict_m1_source_preserves_original_tex_and_excludes_support_binary(tmp
         assert not (version / "original_assets" / name).exists()
         assert any(row["path"] == name and row["reason"] == "non_text_optional_asset"
                    for row in audit["inventory"])
+    assert extract_version(cfg, IDENTITY, 1) == manifest
+
+
+def test_extensionless_document_and_include_feed_m2_from_the_derived_view(tmp_path):
+    files = {
+        "paper": br"\documentclass{article}\begin{document}\input{sections/body.inc}\end{document}",
+        "sections/body.inc": b"A sentence from a retained dependency.",
+    }
+    cfg, paper, _ = setup(tmp_path, files)
+    manifest = extract_version(cfg, IDENTITY, 1)
+    version = paper / "versions/v1"
+    assert manifest["m1_source_files"] == []
+    assert manifest["source_files"] == ["paper.tex", "sections/body.inc.tex"]
+    for name, content in files.items():
+        assert (version / "original_assets" / name).read_bytes() == content
+    result = process_publication_detailed(tmp_path / "offline", IDENTITY)
+    assert result.version_status[0]["status"] == "ok"
+    assert any(row["content"] == "A sentence from a retained dependency." for row in result.elements)
+
+
+@pytest.mark.parametrize("native_bib", [False, True])
+def test_m2_finds_bib_txt_alias_from_an_include_relative_to_root(tmp_path, native_bib):
+    files = {
+        "paper/main.tex": br"\documentclass{article}\begin{document}\input{chap/part}\end{document}",
+        "paper/chap/part.tex": br"See \cite{target}.\bibliography{refs.bib}",
+        "paper/refs.bib.txt": b"@article{target,title={Converted Citation},year={2025}}",
+    }
+    if native_bib:
+        files["paper/refs.bib"] = b"@article{target,title={Native Citation},year={2025}}"
+    cfg, _, _ = setup(tmp_path, files)
+    extract_version(cfg, IDENTITY, 1)
+    result = process_publication_detailed(tmp_path / "offline", IDENTITY)
+    assert result.version_status[0]["missing_citation_keys"] == []
+    assert result.version_status[0]["status"] == "ok"
+    assert [row["title"] for row in result.bibtex] == [
+        "Native Citation" if native_bib else "Converted Citation",
+    ]
+
+
+@pytest.mark.parametrize("damage", [{"arxiv_id": "2507.01660"}, {"inventory": [None]}])
+def test_malformed_audit_is_excluded_from_measurements_and_retry_counts(tmp_path, damage):
+    cfg, paper, _ = setup(tmp_path, {"main.tex": MAIN.encode()})
+    extract_version(cfg, IDENTITY, 1)
+    path = paper / "versions/v1/source_assets_audit.json"
+    audit = read_json(path)
+    audit.update(damage)
+    write_json_atomic(path, audit)
+    run = tmp_path / "offline"
+    sizes = summarize(run)
+    assert sizes["archive_scan_versions"]["missing_or_invalid_audit"] == 1
+    assert sizes["papers_unmeasured"] == 1
+    report = audit_run(run)
+    assert report["versions"][0]["review_reasons"] == ["missing_or_invalid_source_audit"]
+    assert report["versions"][0]["filtered_suffix_counts"] == {}
+
+
+def test_stale_preserve_stage_stays_outside_cached_source_validation(tmp_path):
+    cfg, paper, _ = setup(tmp_path, {"main.tex": MAIN.encode()})
+    manifest = extract_version(cfg, IDENTITY, 1)
+    version = paper / "versions/v1"
+    staging = version / ".preserve-interrupted"
+    staging.mkdir()
+    (staging / "unpublished.tex").write_bytes(b"incomplete work")
+    assert not validate_manifest(manifest, source_dir=version / "source")
     assert extract_version(cfg, IDENTITY, 1) == manifest
 
 

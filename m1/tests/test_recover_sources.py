@@ -4,6 +4,7 @@ import tarfile
 
 import pytest
 
+from m1.src.stages.validation import validate_metadata, validate_paper
 from m1.src.tools.recover_sources import convert_assets, recover_version
 
 
@@ -166,8 +167,61 @@ def test_recover_archive_creates_valid_new_run(tmp_path):
     assert set(manifest['source_files'])=={'main.tex','main.bbl.tex'}
     provenance=json.loads((directory/'recovery_provenance.json').read_text())
     assert provenance['archive_sha256'] and not provenance['validation']
+    metadata = json.loads((directory.parent.parent / 'metadata.json').read_text())
+    assert metadata['latest_version'] == 1
+    assert metadata['revised_dates'] == []
+    assert not validate_metadata(metadata, arxiv_id=item['arxiv_id'])
     with pytest.raises(FileExistsError):
         recover_version(item,output)
+
+
+def test_selective_recovery_metadata_tracks_recovered_versions(tmp_path):
+    identity = '2507.01659'
+    original = tmp_path / 'original'
+    original.mkdir()
+    source_metadata = {
+        'arxiv_id': identity, 'title': 'A paper', 'authors': ['Author'],
+        'submission_date': '2025-07-02', 'venue': None, 'status': 'ok', 'error_code': None,
+        'versions': [1, 2, 3], 'latest_version': 3,
+        'revised_dates': ['2025-08-01', '2025-09-01'],
+    }
+    (original / 'metadata.json').write_text(json.dumps(source_metadata), encoding='utf-8')
+    archive = tmp_path / 'input.archive'
+    archive.write_text(r'\documentclass{article}\begin{document}Example.\end{document}', encoding='utf-8')
+    output = tmp_path / 'recovered'
+    paper = output / 'papers/2507-01659'
+    item = {'arxiv_id': identity, 'archive': str(archive)}
+
+    first = recover_version(dict(item, version=1, paper_dir=str(original)), output)
+    metadata = json.loads((paper / 'metadata.json').read_text())
+    assert first['status'] == 'recovered' and not first['validation']
+    assert (metadata['versions'], metadata['latest_version'], metadata['revised_dates']) == ([1], 1, [])
+
+    # Later rows can use the full source snapshot recorded by the first row.
+    third = recover_version(dict(item, version=3), output)
+    subset = json.loads((paper / 'metadata.json').read_text())
+    assert third['status'] == 'recovered' and not third['validation']
+    assert subset['version_scope'] == 'recovered_subset'
+    assert subset['status'] == 'skipped'
+    assert (subset['versions'], subset['latest_version'], subset['revised_dates']) == (
+        [1, 3], 3, ['2025-09-01'],
+    )
+    assert not validate_metadata(subset, arxiv_id=identity)
+    assert json.loads((paper / 'recovery_source_metadata.json').read_text()) == source_metadata
+
+    malformed = dict(subset, revised_dates=source_metadata['revised_dates'])
+    assert {issue['code'] for issue in validate_metadata(malformed)} == {'DATE_COUNT_MISMATCH'}
+
+    broken_archive = tmp_path / 'broken.archive'
+    broken_archive.write_bytes(b'<html>Not a source</html>')
+    failed = recover_version(dict(item, version=2, archive=str(broken_archive)), output)
+    assert failed['status'] == 'extract_failed'
+    assert not (paper / 'versions/v2').exists()
+    assert (paper / 'recovery_attempts/v2').is_dir()
+    assert json.loads((paper / 'metadata.json').read_text()) == subset
+    report = validate_paper({'output_root': tmp_path, 'run_id': output.name}, identity)
+    assert report['status'] == 'pending'
+    assert not [issue for issue in report['issues'] if issue['severity'] == 'error']
 
 
 def test_explicit_package_input_is_derived_but_unused_package_is_not(tmp_path):

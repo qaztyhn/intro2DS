@@ -7,6 +7,37 @@ Setting the option to false retains legacy `.tex/.bib/.bbl` extraction. The
 low-level `extract_source` API keeps its original default whitelist; both preservation
 entry points opt into bounded content/dependency selection for other suffixes.
 
+## Source layout and retention decision
+
+M1's **Requirement** calls for extracting only `.tex` and `.bib` into the
+working corpus and retaining the original TeX, including figure commands. M1
+Q&A #18 asks the group to try converting BBL to BibTeX and permits keeping the
+BBL with a note if conversion fails. M2 Q&A #2 allows entries recovered from
+BBL in the `bibtex` table and leaves intermediate file storage to the group.
+These are the rules behind the three views used by fresh crawls and recovery.
+
+| Per-version view | Contents and use |
+| --- | --- |
+| `m1_source/` | M1 working corpus. Original `.tex` and `.bib` keep their bytes and paths. Complete BBL-to-BibTeX conversions contribute a derived `.bib`. Failed or partial conversions retain the original `.bbl` for review, with any usable derived `.bib`. |
+| `original_assets/` | Original selected text resources for audit and another conversion pass. They include supported dependencies such as `.inc`, `.sty` and extensionless TeX under their original names. BBL originals are kept here even after successful conversion. |
+| `source/` | Derived `.tex`/`.bib` inputs for M2. The manifest's `source_files` indexes this view. Conversion may rewrite dependency paths and preserve classic BBL citation text as a `.tex` input. |
+
+For example, an extensionless `paper` that includes `sections/body.inc` can
+provide both originals in `original_assets/` and the derived `paper.tex` and
+`sections/body.inc.tex` in `source/`, with an empty `m1_source/` for that
+version. This keeps the compilation inputs available to M2 and avoids copying
+extra original dependencies into another directory. Retention is bounded by
+archive safety and size checks, and by text and dependency detection. The raw
+archive provides the remaining inputs for later inspection or conversion.
+
+The official dataset in M3's **Final Data Submission** has six tables.
+`papers` and `references` come from the complete M1 snapshot, and M3
+matching also reads the M2 `bibtex` table. If the team builds an internal
+`sources` snapshot to inspect original text, use `original_assets/` with the
+audit's retained paths and original hashes. Compilation sidecars such as
+`00README.json` are provenance. Keep the strict M1 corpus view in
+`m1_source/` for the corpus-size report.
+
 Each normal version also writes `source_assets_audit.json`: archive member names,
 suffixes, sizes, retained/filtered decisions, conversion records, warnings and
 SHA-256 provenance. Filtered files with TeX/BibTeX-looking content in their first
@@ -62,9 +93,21 @@ python -B -m m1.src.tools.recover_sources --plan PLAN.json --output NEW_RUN
 The plan is a JSON list. Each row has `arxiv_id`, integer `version`, optional
 `member_id`, optional `archive` (an original arXiv source archive), and optional
 `paper_dir` (existing metadata/references to copy). Duplicate versions are rejected.
-The output directory must not exist. Metadata in this recovery run lists only
-the versions actually supplied in the plan; it is a subset, not proof of full
-version coverage. Missing reference metadata is never manufactured.
+Use a new output directory. A recovery paper's `metadata.json` has
+`version_scope=recovered_subset` and `status=skipped` for discovery. Its
+`versions` lists successfully extracted recovery versions, and
+`latest_version` is the largest of those. `revised_dates` follows the
+ascending recovered version numbers above v1, or is null when those dates
+cannot all be mapped to the original discovery. For example, recovering v1
+and v3 gives `versions=[1,3]` and only the v3 revision date if it is known.
+When available, the full original metadata is kept as
+`recovery_source_metadata.json` beside the subset record. Recovery validates
+both the subset metadata and each version's extraction manifest. Failed
+attempts stay in `recovery_attempts/` outside the version tree. Use an overlay
+with the original paper to process the full publication. To parse a recovery
+subset directly as a pilot, pass `--allow-recovered-subset` to the M2 CLI. The
+QA report records recovered versions, known original versions and recovery
+attempt statuses when available. Recovery copies reference metadata when available.
 
 ```json
 [
@@ -256,19 +299,30 @@ The core in preserve mode consists of `.tex`, `.bib`, `.bbl` and the root
 `00README.json`. Other text assets, including named support suffixes and
 content/dependency candidates, use the optional limits. M1 reads an oversized
 optional payload in chunks and records `oversize_optional_asset` with
-`size_limit=per_file` or `size_limit=staging`. When core files arrive late, M1
-reclaims staging from the most recently staged optional files first. M2 can
-still report a missing literal input when its target was skipped.
+`size_limit=per_file` or `size_limit=staging`. When the staging budget is
+contended, M1 selects optional files after measuring the core. It ranks known
+package/style resources such as `.sty`, `.cls` and `.bst` first, then other
+named text suffixes, then `.txt` and general candidates. Ties use path order.
+If a selected payload was dropped during the streaming scan, a bounded second
+pass restages it. M2 reports a missing literal input if its target was skipped.
 Known optional text suffixes also receive content checks. Rejected payloads
 use `non_text_optional_asset` in the inventory.
 
 Unsafe optional links, special entries, traversal paths and duplicate paths use
 `unsafe_entry_skipped`. Unsafe directory names use `unsafe_directory_skipped`.
-Regular files with a nonportable backslash or control character in an otherwise
-relative name are skipped without rewriting the name. Skipped core names are
-flagged for review. Core traversal, absolute paths, special entries and path
-collisions fail the version. Case-distinct core paths coexist on case-sensitive
-filesystems. On case-insensitive filesystems a collision fails before publication.
+Regular files with traversal, absolute paths or other nonportable names are
+skipped under their original spelling. Skipped core names are flagged as
+`source_like` for review. Links, sparse or special entries claiming core names,
+and core path collisions, fail the version. Case-distinct core paths coexist on
+case-sensitive filesystems. On case-insensitive filesystems a collision fails
+before publication. Oversized core files report `CORE_FILE_TOO_LARGE`. Staged
+entries from a failed extraction are recorded as `aborted`.
+
+An interrupted process may leave a `.preserve-*` directory beside `source/`.
+Validation and reporting read the published views and ignore these temporary
+directories. Remove an abandoned staging directory after its writer has
+stopped. Inventory counts archive members, so a duplicated path can produce
+two rows. `unique_paths` counts the path once per version.
 
 | Resource | Default | Enforcement |
 | --- | ---: | --- |
@@ -309,6 +363,9 @@ python -m m1.src.tools.size_report <run_dir>
 `archive_scan_versions` gives the number of complete scans and versions excluded
 because of an incomplete scan, missing/unreadable audit or missing version
 directory. The denominator uses the union of discovered and observed versions.
+Invalid audit identities and malformed inventories are excluded. Recovery
+provenance supplies the same inventory fields for recovered versions, and the
+retry plan can reuse a verified local archive from that provenance.
 Assigned papers with no version inventory are counted separately.
 `archive_skips` reports inventory rows and unique
 paths for each reason, counting a path once per version. It also gives affected
