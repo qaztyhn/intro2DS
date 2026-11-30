@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 from m1.src.utils.common import paper_key
 
+from .hierarchy_graph import find_cycle
+
 if TYPE_CHECKING:  # contracts.py belongs to the team and may not be merged yet
     from .contracts import ParsedDocument, ParsedNode
 
@@ -52,34 +54,15 @@ class DedupError(Exception):
 
 
 def _assert_acyclic(edges: Iterable[tuple[str, str]], arxiv_id: str, version: int) -> None:
-    """Raise :class:`DedupError` on a self-loop or a cycle in ``(child, parent)`` edges.
-
-    Iterative three-colour DFS so very deep versions cannot overflow the stack.
-    An element may have several parents, hence the adjacency sets.
-    """
+    """Raise the deduplication error for a self-loop or cycle."""
     parents: dict[str, set[str]] = {}
     for child, parent in edges:
         if child == parent:
             raise DedupError("self-loop", arxiv_id, version, child)
         parents.setdefault(child, set()).add(parent)
-    state: dict[str, int] = {}  # 1 = on the current path, 2 = finished
-    for start in sorted(parents):
-        if state.get(start) == 2:
-            continue
-        state[start] = 1
-        stack = [(start, iter(sorted(parents.get(start, ()))))]
-        while stack:
-            current, neighbours = stack[-1]
-            for nxt in neighbours:
-                if state.get(nxt) == 1:
-                    raise DedupError("cycle", arxiv_id, version, nxt)
-                if state.get(nxt) is None:
-                    state[nxt] = 1
-                    stack.append((nxt, iter(sorted(parents.get(nxt, ())))))
-                    break
-            else:
-                state[current] = 2
-                stack.pop()
+    cycle = find_cycle(parents)
+    if cycle is not None:
+        raise DedupError("cycle", arxiv_id, version, cycle)
 
 
 class _Frame:

@@ -15,7 +15,10 @@ import zipfile
 from dataclasses import dataclass
 
 from ..utils.common import (EMPTY, FAILED, OK, SKIPPED, Stopwatch, read_json, write_json_atomic)
-from ..schema import (NO_TEX_SOURCE, no_symlinks, paper_directory, relative_path, require_version, safe_path)
+from ..schema import (
+    NO_TEX_SOURCE, SOURCE_ASSET_POLICY, no_symlinks, paper_directory,
+    relative_path, require_version, safe_path,
+)
 from ..utils.errors import (CORRUPT_SOURCE, INVALID_RESPONSE, NOT_FOUND, UNSUPPORTED_FORMAT, CrawlError)
 from ..metrics import measure_stage
 
@@ -508,7 +511,7 @@ def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=Fals
 def _completed_source(manifest, source_dir):
     """Check cached output, including byte totals; never downgrade a terminal record."""
     try:
-        if manifest.get('source_asset_policy')=='preserve-convert-v1':
+        if manifest.get('source_asset_policy') == SOURCE_ASSET_POLICY:
             audit=read_json(safe_path(source_dir.parent,'source_assets_audit.json'))
             limited_pdf = (isinstance(audit, dict) and manifest.get('extract_status') == EMPTY
                            and manifest.get('source_format') == 'gz'
@@ -596,7 +599,7 @@ def extract_version(cfg, arxiv_id, version):
             result = dict(extract_status=FAILED,source_format=None,source_files=[],
                 archive_bytes=None,unpacked_total_bytes=None,kept_source_bytes=None,
                 error_code=exc.error_code if isinstance(exc,CrawlError) else CORRUPT_SOURCE,
-                source_asset_policy='preserve-convert-v1',source_asset_audit='source_assets_audit.json')
+                source_asset_policy=SOURCE_ASSET_POLICY, source_asset_audit='source_assets_audit.json')
             audit=read_json(directory/'source_assets_audit.json') or {}
             audit.update(arxiv_id=arxiv_id,version=version,publication_error=str(exc)[:300])
             write_json_atomic(directory/'source_assets_audit.json',audit)

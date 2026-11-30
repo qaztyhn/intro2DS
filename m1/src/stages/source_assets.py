@@ -1,8 +1,7 @@
 """Preserve original text assets, derive M2 inputs and audit archive filtering.
 
-Called by the normal M1 extract hook. Conversion reuses the tested recovery
-implementation; it never fetches metadata or executes TeX. The raw downloaded
-archive remains at manifest.archive_path for future retries of unknown formats.
+The crawler and standalone recovery share asset extraction and derivation.
+The crawler publishes the staged directories after creating its audit.
 """
 import hashlib
 import json
@@ -10,16 +9,46 @@ import os
 import shutil
 import tempfile
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ..compilation import MAX_COMPILATION_BYTES, compilation_record
 from ..schema import NO_TEX_SOURCE, no_symlinks
+from ..schema import SOURCE_ASSET_POLICY as POLICY
 from ..utils.common import EMPTY, FAILED, OK, SKIPPED, read_json, write_json_atomic
 from ..utils.errors import CrawlError, INVALID_RESPONSE
-from .extract import _same_output, extract_source
+from .asset_conversion import (
+    OPTIONAL_RECOVERY_SUFFIXES,
+    convert_assets,
+    extra_asset_candidate,
+    optional_text_asset,
+    select_extra_assets,
+)
+from .extract import ExtractionLimits, _same_output, extract_source
 
-POLICY='preserve-convert-v1'
+@dataclass
+class DerivedSourceAssets:
+    records: list[dict]
+    warnings: list[str]
+    compilation: dict | None
+    manifest_fields: dict
+
+
+def extract_original_assets(archive: Path, original: Path, *, limits: ExtractionLimits | None = None):
+    """Apply the same bounded preservation policy to fresh and recovered archives."""
+    return extract_source(
+        archive, original, limits=limits,
+        source_names={'00README.json'},
+        optional_suffixes=OPTIONAL_RECOVERY_SUFFIXES,
+        select_extra=select_extra_assets,
+        extra_candidate=extra_asset_candidate,
+        optional_asset_valid=optional_text_asset,
+    )
+
+
+def archive_sha256(archive: Path) -> str:
+    with archive.open('rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
 
 
 def _publish_identical(stage, destination):
@@ -56,62 +85,80 @@ def build_m1_corpus(original, derived, records, destination):
     return sorted(files), size
 
 
+def derive_source_assets(directory: Path, arxiv_id: str, version: int) -> DerivedSourceAssets:
+    """Build both corpus views and their shared manifest fields in a fresh directory."""
+    original = directory / 'original_assets'
+    source = directory / 'source'
+    records, warnings = convert_assets(original, source)
+    m1_files, m1_bytes = build_m1_corpus(original, source, records, directory / 'm1_source')
+    readme = original / '00README.json'
+    compilation = None
+    if readme.is_file():
+        try:
+            with readme.open('rb') as handle:
+                compilation = compilation_record(handle.read(MAX_COMPILATION_BYTES + 1), arxiv_id, version)
+        except (ValueError, UnicodeError) as exc:
+            warnings.append(f'00README.json: unusable compilation metadata: {exc}')
+
+    files = sorted(path.relative_to(source).as_posix() for path in source.rglob('*') if path.is_file())
+    has_tex = any(name.lower().endswith('.tex') for name in files)
+    fields = dict(
+        extract_status=OK if has_tex else EMPTY,
+        source_files=files,
+        # The original unpacked size belongs to the archive audit.
+        unpacked_total_bytes=None,
+        kept_source_bytes=sum((source / name).stat().st_size for name in files),
+        m1_source_files=m1_files,
+        m1_source_bytes=m1_bytes,
+        error_code=None if has_tex else NO_TEX_SOURCE,
+        recovery_bibliography_warnings=[
+            warning for warning in warnings if '.bbl:' in warning.lower() or 'ambiguous root BBL' in warning
+        ],
+    )
+    return DerivedSourceAssets(records, warnings, compilation, fields)
+
+
 def extract_preserved_source(archive, directory, arxiv_id, version, *, limits):
-    # Lazy import avoids a module initialization cycle: the standalone recovery
-    # tool also uses the low-level extractor. Both entry points share conversion.
-    from ..tools.recover_sources import (OPTIONAL_RECOVERY_SUFFIXES, convert_assets, select_extra_assets,
-                                         extra_asset_candidate, optional_text_asset)
-    directory=Path(directory)
-    with tempfile.TemporaryDirectory(prefix='.preserve-',dir=directory) as temp:
-        temp=Path(temp);original=temp/'original_assets';source=temp/'source'
-        result=extract_source(archive,original,limits=limits,
-            source_names={'00README.json'},optional_suffixes=OPTIONAL_RECOVERY_SUFFIXES,
-            select_extra=select_extra_assets,extra_candidate=extra_asset_candidate,
-            optional_asset_valid=optional_text_asset)
-        audit=dict(arxiv_id=arxiv_id,version=version,policy=POLICY,
+    archive = Path(archive)
+    directory = Path(directory)
+    with tempfile.TemporaryDirectory(prefix='.preserve-', dir=directory) as temp:
+        stage = Path(temp)
+        original = stage / 'original_assets'
+        result = extract_original_assets(archive, original, limits=limits)
+        audit = dict(
+            arxiv_id=arxiv_id, version=version, policy=POLICY,
             archive_scan_complete=result['archive_scan_complete'],
-            inventory=result['asset_inventory'],extraction=dict(result),
-            extraction_limits=asdict(limits),warnings=[])
-        result.update(source_asset_policy=POLICY,source_asset_audit='source_assets_audit.json')
-        if result['extract_status']==FAILED:
-            write_json_atomic(directory/'source_assets_audit.json',audit)
+            inventory=result['asset_inventory'], extraction=dict(result),
+            extraction_limits=asdict(limits), warnings=[],
+        )
+        audit_path = directory / 'source_assets_audit.json'
+        result.update(source_asset_policy=POLICY, source_asset_audit=audit_path.name)
+        if result['extract_status'] == FAILED:
+            write_json_atomic(audit_path, audit)
             return result
-        records,warnings=convert_assets(original,source)
-        corpus = temp / 'm1_source'
-        m1_files, m1_bytes = build_m1_corpus(original, source, records, corpus)
-        readme=original/'00README.json'
-        compilation=None
-        if readme.is_file():
-            try:
-                with readme.open('rb') as handle:
-                    compilation=compilation_record(handle.read(MAX_COMPILATION_BYTES+1),arxiv_id,version)
-            except (ValueError,UnicodeError) as exc:
-                warnings.append(f'00README.json: unusable compilation metadata: {exc}')
-        files=sorted(p.relative_to(source).as_posix() for p in source.rglob('*') if p.is_file())
-        has_tex=any(name.lower().endswith('.tex') for name in files)
-        result.update(extract_status=OK if has_tex else EMPTY,source_files=files,
-            # Original extraction bytes remain in audit; derivation can enlarge
-            # text, so do not mix original and derived byte denominators.
-            unpacked_total_bytes=None,
-            kept_source_bytes=sum((source/name).stat().st_size for name in files),
-            m1_source_files=m1_files, m1_source_bytes=m1_bytes,
-            error_code=None if has_tex else NO_TEX_SOURCE,
-            recovery_bibliography_warnings=[w for w in warnings if '.bbl:' in w.lower() or 'ambiguous root BBL' in w])
-        with Path(archive).open('rb') as handle:
-            archive_sha=hashlib.file_digest(handle,'sha256').hexdigest()
-        audit.update(archive_sha256=archive_sha,records=records,warnings=warnings,
-            filtered_suffix_counts=dict(Counter(r['suffix'] for r in audit['inventory'] if r['disposition']=='filtered')),
-            filtered_source_candidates=[r['path'] for r in audit['inventory'] if r['disposition']=='filtered' and r['source_like']],
-            derived_files=files, m1_source_files=m1_files, m1_source_bytes=m1_bytes)
-        write_json_atomic(directory/'source_assets_audit.json',audit)
-        _publish_identical(original,directory/'original_assets')
-        _publish_identical(corpus,directory/'m1_source')
-        if compilation is not None:
-            write_json_atomic(directory/'recovery_compilation.json',compilation)
-        write_json_atomic(directory/'recovery_provenance.json',dict(arxiv_id=arxiv_id,version=version,
-            archive=str(Path(archive).resolve()),archive_sha256=archive_sha,policy=POLICY,
-            extraction=audit['extraction'],records=records,warnings=warnings))
-        _publish_identical(source,directory/'source')
+
+        assets = derive_source_assets(stage, arxiv_id, version)
+        result.update(assets.manifest_fields)
+        archive_sha = archive_sha256(archive)
+        filtered = [row for row in audit['inventory'] if row['disposition'] == 'filtered']
+        audit.update(
+            archive_sha256=archive_sha, records=assets.records, warnings=assets.warnings,
+            filtered_suffix_counts=dict(Counter(row['suffix'] for row in filtered)),
+            filtered_source_candidates=[row['path'] for row in filtered if row['source_like']],
+            derived_files=result['source_files'],
+            m1_source_files=result['m1_source_files'], m1_source_bytes=result['m1_source_bytes'],
+        )
+        write_json_atomic(audit_path, audit)
+        _publish_identical(original, directory / 'original_assets')
+        _publish_identical(stage / 'm1_source', directory / 'm1_source')
+        if assets.compilation is not None:
+            write_json_atomic(directory / 'recovery_compilation.json', assets.compilation)
+        write_json_atomic(directory / 'recovery_provenance.json', dict(
+            arxiv_id=arxiv_id, version=version, archive=str(archive.resolve()),
+            archive_sha256=archive_sha, policy=POLICY,
+            extraction=audit['extraction'], records=assets.records, warnings=assets.warnings,
+        ))
+        _publish_identical(stage / 'source', directory / 'source')
         return result
 
 

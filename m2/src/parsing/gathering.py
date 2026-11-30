@@ -11,8 +11,8 @@ import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from m1.src.schema import no_symlinks, relative_path, require_arxiv_id, require_version
+from m1.src.schema import SOURCE_ASSET_POLICY as PRESERVE_POLICY
 from m1.src.compilation import MAX_COMPILATION_BYTES, compilation_record
-from m1.src.stages.source_assets import POLICY as PRESERVE_POLICY
 from .contracts import GatheredCompilation, GatheredDocument, SourceVersion
 
 MAX_FILE_BYTES = 64 * 2**20

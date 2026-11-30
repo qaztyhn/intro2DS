@@ -16,10 +16,10 @@ from m1.src.config import load_config
 from m1.src.downloader.http import make_manifest
 from m1.src.metrics import directory_size_bytes
 from m1.src.schema import no_symlinks, require_arxiv_id, require_version, safe_path
-from m1.src.stages.source_assets import POLICY
+from m1.src.schema import SOURCE_ASSET_POLICY as POLICY
 from m1.src.tools.audit_sources import audit_run
 from m1.src.tools.make_ids import CONFIGS, OWNERS
-from m1.src.tools.recover_sources import convert_assets, text_bytes
+from m1.src.stages.asset_conversion import convert_assets, text_bytes
 from m1.src.utils.common import load_ids, paper_key, write_json_atomic
 from m2.src.parsing import gathering as g
 from m2.src.parsing.benchmark import id_list_digest

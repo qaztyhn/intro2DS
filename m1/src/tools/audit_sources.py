@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 
 from m1.src.schema import no_symlinks,require_arxiv_id,require_version,safe_path
-from m1.src.stages.source_assets import POLICY
+from m1.src.schema import SOURCE_ASSET_POLICY as POLICY
 
 
 def audit_run(run_dir, *, member_id=None):
