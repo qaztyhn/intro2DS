@@ -221,9 +221,13 @@ def test_bib_resources_only_from_active_tex_and_preserve_figures(tmp_path):
 def test_no_tex_and_source_failure_states(tmp_path):
     no_tex = SourceVersion('2507.01659', 2, tmp_path / 'absent', (), 'ok', 'empty', 'NO_TEX_SOURCE')
     assert module.gather_source(no_tex).status == 'no_tex'
-    failed = SourceVersion('2507.01659', 3, tmp_path, (), 'failed', 'pending', 'NOT_FOUND')
+    missing = SourceVersion('2507.01659', 3, tmp_path, (), 'failed', 'pending', 'NOT_FOUND')
+    result = module.gather_source(missing)
+    assert result.status == 'no_tex' and any('NOT_FOUND' in w for w in result.warnings)
+
+    failed = SourceVersion('2507.01659', 4, tmp_path, (), 'failed', 'pending', 'HTTP_403')
     result = module.gather_source(failed)
-    assert result.status == 'failed' and any('NOT_FOUND' in w for w in result.warnings)
+    assert result.status == 'failed' and any('HTTP_403' in w for w in result.warnings)
 
 
 def test_declared_missing_file_blocks_root_certainty(tmp_path):
