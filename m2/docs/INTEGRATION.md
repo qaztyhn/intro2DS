@@ -273,3 +273,42 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
   byte measurements as zero or expose raw student identifiers in public
   report pages. Existing historical run identifiers should not be rewritten
   without an explicit migration plan.
+
+
+### Follow-up review: HTTP, metadata, and M3 lineage
+
+- The shared M1 HTTP layer records the end of a failed attempt with
+  `throttle.mark()` **before** sleeping for retry backoff. It does not
+  re-mark the retry in a `finally` block after the sleep, avoiding an extra
+  full throttle interval. This applies to streamed source downloads as well
+  as buffered requests; keep the fake-clock `503 → 200` regression tests.
+- An HTTP `503` `Retry-After` now uses the same 300-second cap as `429`.
+  Ordinary retry backoff and other statuses keep the 30-second cap.
+- HTTP `404` for a source version may leave an M1 download manifest with
+  `download_status=failed` and `error_code=NOT_FOUND` (preserving the
+  transport record). Downstream gathering classifies unavailable TeX as
+  `no_tex`, not an M2 parser failure. In the M1 Jupyter Book, report
+  *source missing (404)* separately from other *download failures*; do not
+  silently relabel or rewrite the original manifest.
+- Metadata-only `\\keywords{...}` is excluded from hierarchy paragraphs
+  and sentences. The root document title removes `\\thanks{...}` footnote
+  content and turns explicit LaTeX `\\\\` line breaks into spaces; its
+  normalized text still participates in `elements` deduplication.
+- A citation-key resolver is created once for each parsed version, then
+  shared by its normalized elements. Keep citation-key ambiguity conservative:
+  an ambiguous case-folded key is never guessed.
+- Different works retaining the same `original_key` must **not** be merged
+  without title evidence. If both citation key and raw bibliography content
+  change across versions and lineage is ambiguous, retain separate entries
+  and flag them for M3 manual review. Never promote that ambiguous pair
+  directly to an automatic ground-truth label.
+- Preserve `equation` and `equation*` separately. If desirable, a
+  numbering-insensitive math key may be **derived for exploratory dedup
+  comparison only**, not substituted for the hierarchy's canonical content.
+- Student IDs in historical run IDs/filenames are intentionally not renamed
+  by this patch; before a public release, audit exposed filenames and
+  `user_agent` strings and plan migration of any referenced run names.
+- Running M1 reference processing concurrently with arXiv source downloading
+  remains configuration-dependent. Avoid turning on cross-host parallelism
+  globally without checking output dependencies, HTTP pacing and shared
+  retry metrics.
