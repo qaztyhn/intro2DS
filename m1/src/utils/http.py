@@ -23,7 +23,8 @@ from .errors import (
 
 # HTTP statuses eligible for retry while attempts remain.
 RETRY_STATUS_CODES = {408, 429, 500, 502, 503, 504}
-MAX_DELAY = 30  # Maximum Retry-After or exponential backoff delay, in seconds.
+MAX_DELAY = 30  # Maximum exponential backoff for ordinary transient errors.
+MAX_429_RETRY_AFTER = 300  # Honor longer server 429 cooldowns, with a bounded ceiling.
 DEFAULT_HEADERS = {"User-Agent": "Intro2DS-crawler/1.0 (student project)"}
 
 logger = logging.getLogger(__name__)
@@ -61,11 +62,12 @@ def get_retry_delay(response, attempt, base_delay=1.0):
     """
     if response is not None:
         retry_after = (response.headers.get("Retry-After") or "").strip()
+        retry_cap = MAX_429_RETRY_AFTER if response.status_code == 429 else MAX_DELAY
 
         if retry_after:
             # Retry-After accepts integer seconds or a timezone-aware HTTP date.
             if retry_after.isdecimal():
-                return min(float(retry_after), MAX_DELAY)
+                return min(float(retry_after), retry_cap)
 
             try:
                 retry_date = parsedate_to_datetime(retry_after)
@@ -76,7 +78,7 @@ def get_retry_delay(response, attempt, base_delay=1.0):
                     delay = (retry_date - now).total_seconds()
 
                     if math.isfinite(delay):
-                        return min(max(0, delay), MAX_DELAY)
+                        return min(max(0, delay), retry_cap)
 
             except (TypeError, ValueError, OverflowError):
                 # Fall back to exponential backoff for malformed dates.
