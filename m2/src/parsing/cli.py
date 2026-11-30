@@ -10,6 +10,7 @@ from pathlib import Path
 from m1.src.schema import no_symlinks, require_arxiv_id
 from m1.src.utils.common import write_json_atomic
 from .benchmark import run_benchmark
+from .diagnostics import classify
 from .pipeline import process_publication_detailed, validate_root_choice
 from .qa_report import build_qa_report
 
@@ -32,6 +33,28 @@ def load_root_choices(path: Path | None):
                 raise ValueError('root choice version must be a canonical positive integer string')
             result[identity][int(version)] = validate_root_choice(identity, version, choice)
     return result
+
+
+def _warning_audit(messages: list[str], *, samples_per_code: int = 20) -> dict:
+    """Bound report size without losing per-event counts (including identical text).
+
+    The detailed PublicationResult.warnings remains untouched for in-memory
+    diagnostics; only the long-lived corpus processing_report is sampled.
+    """
+    counts: Counter[str] = Counter()
+    samples: dict[str, list[str]] = {}
+    for message in messages:
+        code, _ = classify(message)
+        counts[code] += 1
+        bucket = samples.setdefault(code, [])
+        if len(bucket) < samples_per_code:
+            bucket.append(message)
+    return {
+        "warning_total": sum(counts.values()),
+        "warning_counts": dict(sorted(counts.items())),
+        "warning_samples": {code: samples[code] for code in sorted(samples)},
+        "warning_samples_per_code": samples_per_code,
+    }
 
 
 def run(run_dir: Path, ids_file: Path, output_dir: Path, label: str, *, root_choices_path=None):
@@ -65,9 +88,15 @@ def run(run_dir: Path, ids_file: Path, output_dir: Path, label: str, *, root_cho
                                         **result.publication_diagnostics})
         for stage, seconds in result.stage_seconds.items():
             stages[stage] = stages.get(stage, 0) + seconds
+        warning_audit = _warning_audit(result.warnings)
         audit.append({'arxiv_id': identity, 'version_status': result.version_status,
-                      'warnings': result.warnings,
-                      'bibliography_reconciliation': result.bibliography_reconciliation,
+                      **warning_audit,
+                      # Keep a short backwards-compatible warning preview.
+                      'warnings': [w for group in warning_audit['warning_samples'].values()
+                                   for w in group],
+                      'bibliography_reconciliation_count': len(result.bibliography_reconciliation),
+                      'bibliography_reconciliation': result.bibliography_reconciliation[:20],
+                      'bibliography_reconciliation_samples_limit': 20,
                       'publication_diagnostics': result.publication_diagnostics,
                       'bib_review': result.bib_review})
         if result.version_status and all(
