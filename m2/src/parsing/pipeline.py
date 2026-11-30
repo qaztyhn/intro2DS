@@ -216,7 +216,14 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
         # Hierarchy diagnostics and any other unmapped partial cause must not
         # leave a partial version without an actionable reason.
         if row['status'] == 'partial' and row.get('reason') is None and reasons:
-            row.update(stage='parse', reason=reasons[0])
+            primary = reasons[0]
+            hierarchy_issue = any(
+                w.startswith(f'{arxiv_id}v{doc.version} stage=hierarchy ')
+                and classify(w)[0] == primary
+                for w in tree.warnings
+            )
+            row.update(stage='hierarchy' if hierarchy_issue else 'parse',
+                       reason=primary)
         result.version_status.append(row)
         for warning in tree.warnings:
             if warning not in seen_version_messages:
