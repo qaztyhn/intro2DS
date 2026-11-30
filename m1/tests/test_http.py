@@ -46,6 +46,38 @@ class HttpTests(unittest.TestCase):
                 throttled = response(status=429, headers={"Retry-After": header})
                 self.assertEqual(http.get_retry_delay(throttled, 0), expected)
 
+    def test_http_503_honors_longer_retry_after(self):
+        for header, expected in (("120", 120), ("999", http.MAX_LONG_RETRY_AFTER)):
+            with self.subTest(header=header):
+                unavailable = response(status=503, headers={"Retry-After": header})
+                self.assertEqual(http.get_retry_delay(unavailable, 0), expected)
+
+    def test_retry_backoff_does_not_restart_throttle(self):
+        """After a 503 then 200, the retry sleeps only for 5s, not [5, 3]."""
+        for download in (False, True):
+            with self.subTest(download=download):
+                self.get.reset_mock()
+                self.sleep.reset_mock()
+                clock = [10.0]
+                waits = []
+
+                def advance(seconds):
+                    waits.append(seconds)
+                    clock[0] += seconds
+
+                self.sleep.side_effect = advance
+                self.get.side_effect = [response(503), response(200)]
+                throttle = http.Throttle(3)
+                with patch.object(http.time, "monotonic", side_effect=lambda: clock[0]):
+                    if download:
+                        http.download_file(URL, self.destination, max_retries=1,
+                                           base_delay=5, throttle=throttle)
+                    else:
+                        http.request_with_retry(URL, max_retries=1,
+                                                base_delay=5, throttle=throttle)
+                self.assertEqual(waits, [5])
+                self.assertEqual(self.get.call_count, 2)
+
     def test_retry_after_http_date(self):
         now = datetime(2026, 1, 1, tzinfo=timezone.utc)
         with patch.object(http, "datetime") as clock:
