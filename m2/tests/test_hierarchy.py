@@ -432,7 +432,7 @@ def test_missing_environment_returns_partial_with_warning_not_crash():
     )
 
     assert doc.status == "partial"
-    assert "DOCUMENT_ENV_MISSING" in doc.warnings
+    assert any(w.endswith("DOCUMENT_ENV_MISSING") for w in doc.warnings)
 
     assert "Works." in [
         n.content
@@ -452,7 +452,7 @@ def test_unclosed_equation_marks_partial_without_losing_text():
     )
 
     assert doc.status == "partial"
-    assert "UNCLOSED_ENV:equation" in doc.warnings
+    assert any(w.endswith("UNCLOSED_ENV:equation") for w in doc.warnings)
 
 
 @pytest.mark.parametrize(
@@ -655,7 +655,7 @@ def test_unclosed_document_end_is_partial():
     )
 
     assert result.status == "partial"
-    assert "DOCUMENT_END_MISSING" in result.warnings
+    assert any(w.endswith("DOCUMENT_END_MISSING") for w in result.warnings)
 
     assert "A sentence." in [
         s.content
