@@ -18,6 +18,12 @@ QUOTAS={'other_text_dependency':4,'explicit_bbl_missing':4,'bibliography_missing
 
 
 def categories(publication, version):
+    # New M2 reports compute recovery categories from all original warnings
+    # before truncating warning previews for RAM. This takes precedence over
+    # the backward-compatible, potentially incomplete 'warnings' array.
+    stored=publication.get('warning_categories_by_version')
+    if stored is not None:
+        return set(stored.get(str(version['version']), []))
     a=publication['arxiv_id'];number=version['version']
     prefix=f'{a}v{number} '
     warnings=[w for w in publication.get('warnings',[]) if w.startswith(prefix)]
