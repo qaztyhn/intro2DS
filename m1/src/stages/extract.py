@@ -22,10 +22,11 @@ from ..metrics import measure_stage
 
 @dataclass(frozen=True)
 class ExtractionLimits:
-    max_archive_bytes: int = 256 * 1024 * 1024
-    max_unpacked_bytes: int = 512 * 1024 * 1024
+    max_archive_bytes: int = 1024 * 1024 * 1024
+    max_unpacked_bytes: int = 2 * 1024 * 1024 * 1024
     max_file_bytes: int = 64 * 1024 * 1024
     max_members: int = 10000
+    max_staged_bytes: int = 512 * 1024 * 1024
 
     def __post_init__(self):
         if any(type(v) is not int or v < 1 for v in vars(self).values()):
@@ -84,12 +85,43 @@ class _TarReader:
         return self.handle.tell()
 
 
+class _BoundedPayload:
+    """Cap decompressed reads/seeks, including tar headers, padding and trailing data."""
+
+    def __init__(self, handle, limit):
+        self.handle = handle
+        self.limit = limit
+
+    def tell(self):
+        return self.handle.tell()
+
+    def read(self, size):
+        if size < 0:
+            raise ValueError("unbounded payload read")
+        remaining = self.limit - self.tell()
+        data = self.handle.read(min(size, remaining + 1))
+        if len(data) > remaining:
+            raise CrawlError("archive exceeds decompression limit", CORRUPT_SOURCE)
+        return data
+
+    def seek(self, offset, whence=0):
+        if whence == 1:
+            offset += self.tell()
+        elif whence != 0:
+            raise ValueError("unsupported payload seek")
+        if not 0 <= offset <= self.limit:
+            raise CrawlError("archive exceeds decompression limit", CORRUPT_SOURCE)
+        return self.handle.seek(offset)
+
+
 def _is_tar(payload):
     try:
-        with payload.open("rb") as handle, tarfile.open(fileobj=_TarReader(handle), mode="r:"):
+        with tarfile.open(fileobj=_TarReader(payload), mode="r:"):
             return True
     except tarfile.TarError:
         return False
+    finally:
+        payload.seek(0)
 
 def _members(archive, reader):
     """Yield members one by one, giving each member's headers a fresh byte budget."""
@@ -103,6 +135,7 @@ def _members(archive, reader):
         
 def _extract_tar(payload, stage, limits, source_suffixes=None, source_names=(), inventory=None, select_extra=None, extra_candidate=None):
     total, kept, files, seen = 0, 0, [], set()
+    staged_bytes = 0
     candidates = set()
     selected_suffixes = source_suffixes if source_suffixes is not None else {".tex", ".bib", ".bbl"}
 
@@ -119,17 +152,25 @@ def _extract_tar(payload, stage, limits, source_suffixes=None, source_names=(), 
                 suffix=pathlib.PurePosixPath(name.replace("\\", "/")).suffix.lower() or '<none>',
                 disposition='filtered', reason='unsafe_entry_skipped', source_like=False))
 
-    with payload.open("rb") as handle, tarfile.open(fileobj=(reader := _TarReader(handle)), mode="r:") as archive:
+    with tarfile.open(fileobj=(reader := _TarReader(payload)), mode="r:") as archive:
         for count, member in enumerate(_members(archive, reader), 1):
             if count > limits.max_members:
                 raise CrawlError("too many archive members", CORRUPT_SOURCE)
-            # Count even discarded members against the existing resource limits.
-            if member.size < 0 or member.size > limits.max_file_bytes:
-                raise CrawlError(f"file exceeds size limit: {member.name}", CORRUPT_SOURCE)
+            # All declared member bytes count toward the archive-wide budget.
+            # The per-file budget applies only to assets that enter staging.
+            if member.size < 0:
+                raise CrawlError(f"negative member size: {member.name}", CORRUPT_SOURCE)
             total += member.size
             if total > limits.max_unpacked_bytes:
                 raise CrawlError("archive exceeds unpacked size limit", CORRUPT_SOURCE)
-            if member.isdir() and member.name in {".", "./"}:
+            # Directories are never published as files, regardless of suffix.
+            # An unsafe directory name is audited, not created or followed.
+            if member.isdir():
+                if member.name not in {".", "./"}:
+                    try:
+                        relative_path(member.name)
+                    except ValueError:
+                        skip(member, member.name)
                 continue
             try:
                 name = relative_path(member.name)
@@ -144,7 +185,9 @@ def _extract_tar(payload, stage, limits, source_suffixes=None, source_names=(), 
                     raise CrawlError(f"duplicate archive path: {name}", CORRUPT_SOURCE)
                 # An ambiguous optional asset must never reach the selector.
                 if name in candidates:
-                    safe_path(stage, name).unlink()
+                    target = safe_path(stage, name)
+                    staged_bytes -= target.stat().st_size
+                    target.unlink()
                     candidates.remove(name)
                 if inventory is not None:
                     for row in inventory:
@@ -158,17 +201,20 @@ def _extract_tar(payload, stage, limits, source_suffixes=None, source_names=(), 
                     raise CrawlError(f"unsafe archive entry: {name}", CORRUPT_SOURCE)
                 skip(member, name)
                 continue
-            if member.isdir():
-                if keep:
-                    raise CrawlError(f"unsafe archive entry: {name}", CORRUPT_SOURCE)
-                continue
-            # Stage unknown regular files only for the optional preservation
-            # selector. The existing archive/member limits also bound this staging.
+            if keep and member.size > limits.max_file_bytes:
+                raise CrawlError(f"file exceeds size limit: {name}", CORRUPT_SOURCE)
+            # Classify optional assets using a bounded prefix. Filtered data
+            # is read and discarded in chunks, never copied to staging.
             with archive.extractfile(member) as source:
                 head = source.read(min(65536, member.size))
                 extra = (not keep and select_extra is not None and
                          (extra_candidate is None or extra_candidate(name, head)))
                 if keep or extra:
+                    if member.size > limits.max_file_bytes:
+                        raise CrawlError(f"file exceeds size limit: {name}", CORRUPT_SOURCE)
+                    if staged_bytes + member.size > limits.max_staged_bytes:
+                        raise CrawlError("source staging exceeds size limit", CORRUPT_SOURCE)
+                    staged_bytes += member.size
                     target = safe_path(stage, name)
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with target.open("xb") as dest:
@@ -180,7 +226,7 @@ def _extract_tar(payload, stage, limits, source_suffixes=None, source_names=(), 
                     else:
                         candidates.add(name)
                 else:
-                    actual = len(head) + _copy(source, None, limits.max_file_bytes - len(head))
+                    actual = len(head) + _copy(source, None, member.size - len(head))
             if actual != member.size:
                 raise CrawlError(f"truncated archive entry: {name}", CORRUPT_SOURCE)
             if inventory is not None:
@@ -285,38 +331,47 @@ def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=Fals
             with archive_path.open("rb") as source:
                 head = source.read(65536)
             compressed = head.startswith(b"\x1f\x8b")
-            payload = archive_path
-            if compressed and not pdf_only:
-                result["source_format"] = "gz"
-                payload = tmp / "payload"
-                # Includes tar headers, padding and extended headers, not just files.
-                stream_limit = limits.max_unpacked_bytes + limits.max_members * 1024 + 1024 * 1024
-                with gzip.open(archive_path, "rb") as source, payload.open("wb") as dest:
-                    _copy(source, dest, stream_limit)
-                with payload.open("rb") as source:
-                    head = source.read(65536)
             if pdf_only:
                 result["source_format"] = "gz" if compressed else "pdf"
                 files, kept = [], 0
                 total = _gzip_size(archive_path) if compressed else size
                 result['asset_inventory'].append(dict(path='<pdf-only-source>', bytes=total,
                     suffix='.pdf', disposition='filtered', reason='pdf_only_source', source_like=False))
-            elif _is_tar(payload):
-                result["source_format"] = "tar.gz" if compressed else "tar"
-                files, total, kept = _extract_tar(payload, stage, limits, source_suffixes, source_names,
-                                                result['asset_inventory'], select_extra, extra_candidate)
-            elif head[257:262] == b"ustar":
-                raise CrawlError("corrupt tar header", CORRUPT_SOURCE)
-            elif _is_tex(head):
-                result["source_format"] = "gz" if compressed else "tex"
-                with payload.open("rb") as source, (stage / "main.tex").open("wb") as dest:
-                    total = _copy(source, dest, min(limits.max_file_bytes, limits.max_unpacked_bytes))
-                files, kept = ["main.tex"], total
-                result['asset_inventory'].append(dict(path='main.tex', bytes=total, suffix='.tex',
-                    disposition='retained', reason='single_tex_source', source_like=True))
             else:
-                result["source_format"] = "gz" if compressed else "unknown"
-                raise CrawlError("source format is unsupported", UNSUPPORTED_FORMAT)
+                if compressed:
+                    result["source_format"] = "gz"
+                # Seekable gzip reads decompress on demand without writing a
+                # full unpacked archive to disk. Enforce the physical stream
+                # limit in addition to the sum of declared member sizes.
+                stream_limit = limits.max_unpacked_bytes + limits.max_members * 1024 + 1024 * 1024
+                opener = gzip.open if compressed else pathlib.Path.open
+                with opener(archive_path, "rb") as handle:
+                    payload = _BoundedPayload(handle, stream_limit)
+                    head = payload.read(65536)
+                    payload.seek(0)
+                    if _is_tar(payload):
+                        result["source_format"] = "tar.gz" if compressed else "tar"
+                        files, total, kept = _extract_tar(payload, stage, limits, source_suffixes, source_names,
+                                                        result['asset_inventory'], select_extra, extra_candidate)
+                    elif head[257:262] == b"ustar":
+                        raise CrawlError("corrupt tar header", CORRUPT_SOURCE)
+                    elif _is_tex(head):
+                        result["source_format"] = "gz" if compressed else "tex"
+                        with (stage / "main.tex").open("wb") as dest:
+                            total = _copy(payload, dest, min(limits.max_file_bytes, limits.max_unpacked_bytes,
+                                                            limits.max_staged_bytes))
+                        files, kept = ["main.tex"], total
+                        result['asset_inventory'].append(dict(path='main.tex', bytes=total, suffix='.tex',
+                            disposition='retained', reason='single_tex_source', source_like=True))
+                    else:
+                        result["source_format"] = "gz" if compressed else "unknown"
+                        raise CrawlError("source format is unsupported", UNSUPPORTED_FORMAT)
+                    # Tar parsing can stop at its end marker before gzip's CRC
+                    # and footer. Drain the rest under the same stream limit.
+                    if compressed:
+                        while payload.read(1024 * 1024):
+                            pass
+
             result['archive_scan_complete'] = True
             has_tex = any(pathlib.PurePosixPath(f).suffix.lower() == ".tex" for f in files)
             if output_dir.exists() and any(output_dir.iterdir()):
