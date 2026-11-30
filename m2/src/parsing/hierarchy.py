@@ -937,7 +937,7 @@ def _clean_document_title(raw: str) -> str:
     """Drop title footnote markup and convert explicit LaTeX line breaks."""
     result = []
     cursor = 0
-    marker = re.compile(r"\\\\thanks(?![A-Za-z])")
+    marker = re.compile(r"\\thanks(?![A-Za-z])")
     for match in marker.finditer(raw):
         if match.start() < cursor:
             continue
@@ -948,7 +948,7 @@ def _clean_document_title(raw: str) -> str:
         result.append(raw[cursor:match.start()])
         cursor = arg[1]
     result.append(raw[cursor:])
-    return re.sub(r"\\\\\\\\(?:\\[[^\\]]*\\])?", " ", "".join(result))
+    return re.sub(r"\\\\(?:\[[^\]]*\])?", " ", "".join(result))
 
 
 def _document_title(
