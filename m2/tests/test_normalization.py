@@ -279,3 +279,14 @@ def test_citation_casefold_ambiguous_retains_source_key():
     assert normalize_citations(r"\cite{OlD,old,OLD}", mapping) == (
         r"\cite{OlD,first,second}"
     )
+
+
+def test_resolver_not_built_for_text_without_citations(monkeypatch):
+    from m2.src.parsing import bibliography
+    def forbidden(*args, **kwargs):
+        raise AssertionError("No bibliography index needed without a citation")
+    monkeypatch.setattr(bibliography, "build_key_resolver", forbidden)
+    mapping = {f"key{i}": f"canonical{i}" for i in range(300)}
+    for text in ("Sentence without cites.", r"Math $E=mc^2$.",
+                 r"Escaped \\cite{key1}", r"\citation{key1}"):
+        assert normalize_citations(text, mapping) == text
