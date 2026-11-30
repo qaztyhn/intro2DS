@@ -1,6 +1,5 @@
 """B/D1 pipeline driver. One run = one run_id = one events.jsonl."""
 
-import importlib
 import os
 import pathlib
 import platform
