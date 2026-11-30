@@ -101,13 +101,24 @@ def _overlay_archives(stage, paper, original, replacements, identity, file_hashe
         evidence = _archive_metadata(directory, identity, number)
         reasons = []
         if declared is None:
-            # Older recovered manifests can use their verified provenance or
-            # a colocated source.archive after relocation into the overlay.
+            # Keep provenance-only archives usable after the overlay moves.
             archive = _retry_archive(stage, directory, manifest, evidence, reasons)
             if archive is None:
                 raise ValueError(f'archive unavailable: {identity}v{number} {reasons}')
-            archives[str(number)] = dict(archive_sha256=evidence['archive_sha256'],
-                                         provenance='recovery_provenance.json')
+            archive = no_symlinks(archive)
+            digest = evidence['archive_sha256']
+            archive_bytes = manifest.get('archive_bytes')
+            if type(archive_bytes) is int and archive.stat().st_size != archive_bytes:
+                raise ValueError(f'archive size mismatch: {identity}v{number}')
+            destination = safe_path(directory, 'source.archive')
+            if not destination.exists():
+                with archive.open('rb') as reader, destination.open('xb') as writer:
+                    shutil.copyfileobj(reader, writer)
+            if not destination.is_file() or archive_sha256(destination) != digest:
+                raise ValueError(f'overlay archive verification failed: {identity}v{number}')
+            file_hashes[destination.relative_to(paper).as_posix()] = digest
+            archives[str(number)] = dict(archive_sha256=digest, provenance='recovery_provenance.json',
+                                         archive_path=destination.relative_to(stage).as_posix())
             continue
 
         destination = safe_path(stage, declared)

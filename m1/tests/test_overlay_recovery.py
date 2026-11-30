@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 
 from m1.src.downloader.http import make_manifest
-from m1.src.tools.audit_sources import audit_run
+from m1.src.schema import SOURCE_ASSET_POLICY
+from m1.src.stages.source_assets import archive_sha256
+from m1.src.tools.audit_sources import _retry_archive, audit_run
 from m1.src.tools.overlay_recovery import build_overlay
 from m1.src.tools.recover_sources import recover_version
 from m1.src.tools.size_report import summarize
@@ -142,6 +144,105 @@ def test_overlay_rejects_unavailable_declared_sibling_archive(tmp_path):
     with pytest.raises(ValueError, match="archive unavailable.*v2"):
         build_overlay(plan, output)
     assert not output.exists()
+
+
+@pytest.fixture
+def provenance_only_recovery(tmp_path):
+    original, plan = fixture(tmp_path)
+    original_run = original.parent.parent
+    recovered_run = Path(plan[0]["recovered_run"])
+    version_path = Path("papers/2507-00001/versions/v1")
+    recovered = recovered_run / version_path
+    archive = original_run / "tmp/2507-00001/v1/source.archive"
+    archive.parent.mkdir(parents=True)
+    (recovered / "source.archive").rename(archive)
+
+    manifest_path = recovered / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["archive_path"] = None
+    manifest["archive_bytes"] = archive.stat().st_size
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    provenance = dict(
+        arxiv_id=plan[0]["arxiv_id"], version=1, policy=SOURCE_ASSET_POLICY,
+        archive=str(archive), archive_sha256=archive_sha256(archive),
+    )
+    (recovered / "recovery_provenance.json").write_text(
+        json.dumps(provenance, indent=4) + "\n", encoding="utf-8"
+    )
+    return plan, archive, recovered
+
+
+def test_overlay_provenance_only_archive_survives_relocation(tmp_path, provenance_only_recovery):
+    plan, archive, recovered = provenance_only_recovery
+    recovered_run = Path(plan[0]["recovered_run"])
+    version_path = recovered.relative_to(recovered_run)
+    archive_path = version_path / "source.archive"
+    digest = archive_sha256(archive)
+    overlay = tmp_path / "overlay"
+    (evidence,) = build_overlay(plan, overlay)
+
+    assert archive_sha256(overlay / archive_path) == digest
+    for filename in ("manifest.json", "recovery_provenance.json"):
+        assert (overlay / version_path / filename).read_bytes() == (recovered / filename).read_bytes()
+    assert evidence["archives"]["1"] == dict(
+        archive_sha256=digest, provenance="recovery_provenance.json",
+        archive_path=archive_path.as_posix(),
+    )
+    assert evidence["file_sha256"]["versions/v1/source.archive"] == digest
+    assert json.loads((overlay / "overlay_manifest.json").read_bytes()) == [evidence]
+
+    relocated = tmp_path / "other-machine" / "overlay"
+    relocated.parent.mkdir()
+    shutil.move(overlay, relocated)
+    shutil.rmtree(tmp_path / "original")
+    shutil.rmtree(recovered_run)
+    assert not archive.exists()
+    version = relocated / version_path
+    reasons = []
+    found = _retry_archive(
+        relocated, version, json.loads((version / "manifest.json").read_bytes()),
+        json.loads((version / "recovery_provenance.json").read_bytes()), reasons,
+    )
+    assert found == str(relocated / archive_path)
+    assert not reasons
+
+
+def test_overlay_rejects_changed_provenance_only_archive(tmp_path, provenance_only_recovery):
+    plan, archive, _ = provenance_only_recovery
+    archive.write_bytes(b"x" * archive.stat().st_size)
+    overlay = tmp_path / "overlay"
+    with pytest.raises(ValueError, match="archive unavailable.*archive_hash_mismatch"):
+        build_overlay(plan, overlay)
+    assert not overlay.exists()
+
+
+@pytest.mark.parametrize("matches", [True, False], ids=["matching", "mismatched"])
+def test_overlay_verifies_existing_provenance_only_archive(tmp_path, provenance_only_recovery, matches):
+    plan, archive, recovered = provenance_only_recovery
+    existing = recovered / "source.archive"
+    payload = archive.read_bytes() if matches else b"x" * archive.stat().st_size
+    existing.write_bytes(payload)
+    overlay = tmp_path / "overlay"
+    if matches:
+        (evidence,) = build_overlay(plan, overlay)
+        assert (overlay / evidence["archives"]["1"]["archive_path"]).read_bytes() == payload
+    else:
+        with pytest.raises(ValueError, match="overlay archive verification failed"):
+            build_overlay(plan, overlay)
+        assert not overlay.exists()
+    assert existing.read_bytes() == payload
+
+
+def test_overlay_checks_provenance_only_archive_size(tmp_path, provenance_only_recovery):
+    plan, archive, recovered = provenance_only_recovery
+    manifest_path = recovered / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["archive_bytes"] = archive.stat().st_size + 1
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    overlay = tmp_path / "overlay"
+    with pytest.raises(ValueError, match="archive size mismatch"):
+        build_overlay(plan, overlay)
+    assert not overlay.exists()
 
 
 def test_overlay_accepts_recovery_warning_and_preserves_bbl_and_dependencies(tmp_path):
