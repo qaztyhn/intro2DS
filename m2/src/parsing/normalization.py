@@ -184,6 +184,26 @@ def strip_latex_comments(content: str) -> str:
     return "".join(output)
 
 
+def build_key_resolver(mapping: dict[str, str]) -> Callable[[str], str | None]:
+    """Return a lookup for \\cite keys against a version's key_mapping.
+
+    Exact match first, then case-insensitive (BibTeX semantics). Returns None
+    when the key is unknown or the case-insensitive match is ambiguous.
+    """
+    folded: dict[str, set[str]] = {}
+    for old, canon in mapping.items():
+        folded.setdefault(old.casefold(), set()).add(canon)
+
+    def resolve(key: str) -> str | None:
+        key = key.strip()
+        if key in mapping:
+            return mapping[key]
+        hits = folded.get(key.casefold(), set())
+        return next(iter(hits)) if len(hits) == 1 else None
+
+    return resolve
+
+
 def normalize_citations(
     content: str,
     citation_mapping: Mapping[str, str] | None = None,
@@ -223,7 +243,6 @@ def normalize_citations(
         if end is None:
             continue
         if resolve is None:
-            from .bibliography import build_key_resolver
             resolve = build_key_resolver(dict(mapping))
         original_keys = content[cursor + 1:end - 1].split(",")
         canonical: list[str] = []
