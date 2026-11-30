@@ -198,3 +198,33 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
   whether the figure excludes binary figures, whether the numerator includes
   `original_assets` plus converted `source`, and whether unpacked sizes
   were measured; do **not** treat `unpacked_total_bytes=None` as zero.
+
+
+## Follow-up parser audit: exact twins, warning previews, and runtime (2026-11-30)
+
+- A bibliography reference without DOI/eprint is still **kept separate** when
+  several different works match its metadata. However, if it has exactly one
+  cluster containing the **identical normalized `_Sig`**, it reuses that
+  cluster across versions. This prevents repeated C/C2/C3 duplicate entries,
+  unnecessary key collisions, and inflated ambiguity counts. Never choose
+  between multiple non-identical plausible works. Cross-version fixtures
+  check both unchanged keys and a renamed C2.
+- `normalize_citations` creates its casefold-unique resolver **lazily** after
+  encountering an actual valid citation command. Non-citation paragraphs do
+  not rebuild large key maps; the exact-first behavior stays unchanged.
+  Performance gains still need an end-to-end timing comparison.
+- The full per-version recovery categories are computed **before** warning
+  sampling and stored as `warning_categories_by_version` in
+  `processing_report.json`. `m1.src.tools.plan_recovery.categories`
+  uses these values when present and retains support for older report files.
+  Never infer a clean control from a truncated `warnings` preview.
+- Dedup diagnostics for wrong/missing roots are classified as
+  `DEDUP_INVALID_ROOT`, not `BIBLIOGRAPHY_WARNINGS`.
+- A hierarchy-only partial reason has `stage=hierarchy` rather than the
+  generic `stage=parse`. Hierarchy warnings carry version provenance.
+- The preserve/convert M1 branch still requires size-metric validation:
+  retained `original_assets` and converted sources are both accounted for
+  when comparing storage sizes; `unpacked_total_bytes=None` means no
+  measurement. No claim is made yet about peak RSS for a 20,000-paper run.
+- Before merging, run `pytest -q m2/tests m1/tests/test_plan_recovery.py`
+  and compare canonical keys of the M3 handoff papers across old/new snapshots.
