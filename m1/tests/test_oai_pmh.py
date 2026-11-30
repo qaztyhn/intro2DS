@@ -215,7 +215,7 @@ def test_shared_http_settings_success_metrics_storage_and_resume(env):
         headers={"User-Agent": env.cfg["user_agent"]}, timeout=17,
     )
     env.throttle.wait.assert_called_once_with()
-    env.throttle.mark.assert_not_called()  # the shared helper owns throttling
+    env.throttle.mark.assert_called_once_with()  # completed request updates shared throttle
     assert env.opts == original_opts
     record = read_json(metadata_path(env))
     save_metadata(env.cfg, ID, record)
