@@ -312,3 +312,23 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
   remains configuration-dependent. Avoid turning on cross-host parallelism
   globally without checking output dependencies, HTTP pacing and shared
   retry metrics.
+
+### M1 extraction policy update for M2 input readiness
+
+- M1 now skips unsafe *filtered* tar members (non-source link/special entry,
+  traversal, duplicate non-source path), records `unsafe_entry_skipped` in
+  `source_assets_audit.json`, and retains any valid TeX/BibTeX from that archive.
+  An unsafe selected source still fails closed. A directory ending in `.tex`
+  or `.bib` is a directory, never a selected file.
+- The defaults distinguish downloaded archive (1 GiB), declared unpacked
+  member bytes (2 GiB across **all** members), individual staged file (64 MiB),
+  staging aggregate (512 MiB), and member count (10,000). Filtered figures do
+  not consume the per-source-file or staging budgets; limits on compressed
+  archive bytes and total decompression remain enforced.
+- Book results should report measured `unsafe_entry_skipped` counts and
+  affected/successful versions, with the count of complete per-version audits.
+  See `m1/docs/SOURCE_RECOVERY.md` for an aggregation snippet. This is not
+  a retrospectively known count for historical cached runs.
+- Keyword metadata environments embedded inside a sentence can cause a
+  paragraph boundary in M2 hierarchy. This minor segmentation limitation
+  is documented rather than silently altering sentence parsing.
