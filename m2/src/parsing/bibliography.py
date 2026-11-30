@@ -2004,17 +2004,8 @@ def unify_bibliography(
             entry = normalize_entry(raw_entry)
             prepared.append((ver, entry, _signature(entry.fields)))
     source_order = {id(entry): index for index, (_, entry, _) in enumerate(prepared)}
-    ambiguous_entries: set[int] = set()
     anchored = [row for row in prepared if row[2].doi or row[2].eprint]
     unanchored = [row for row in prepared if not (row[2].doi or row[2].eprint)]
-
-    def cluster_order(ci: int) -> tuple[str, str, int]:
-        # A stable tie-break independent of where the unanchored input appeared.
-        # Use the canonical identity where possible, then original citation key.
-        keys = sorted((entry.original_key.casefold(), entry.original_key)
-                      for _, entry, _ in clusters[ci] if entry.original_key)
-        key = keys[0] if keys else ("", "")
-        return key[0], key[1], ci
 
     for ver, entry, sig in anchored + unanchored:
         candidates = sorted({ci for k in _index_keys(sig) for ci in index.get(k, [])})
@@ -2023,15 +2014,18 @@ def unify_bibliography(
             if _compatible_with_cluster(sig, clusters[ci])
             and any(_match(sig, member_sig) for _, _, member_sig in clusters[ci])
         ]
-        matches.sort(key=cluster_order)
-        target = matches[0] if matches else None
         if len(matches) > 1:
-            ambiguous_entries.add(id(entry))
+            # Conservatively retain the original key and metadata. Choosing
+            # one of multiple plausible works rewrites the citation without
+            # supporting evidence and may corrupt downstream M3 labels.
             warnings.append(
                 f"{tag} stage=bib_unify v{ver}: BIB_UNIFY_AMBIGUOUS_MATCH: "
                 f"key '{entry.original_key}' matches {len(matches)} clusters; "
-                "attached to first by stable citation-key order"
+                "kept as a separate entry"
             )
+            target = None
+        else:
+            target = matches[0] if matches else None
         if target is None:
             target = len(clusters)
             clusters.append([])
@@ -2053,14 +2047,9 @@ def unify_bibliography(
     canon_keys: list[str] = []
     for members, (_, fields) in zip(clusters, merged):
         candidates: list[str] = []
-        # Do not let an ambiguously assigned, identifierless reference decide
-        # the canonical key. Prefer a source key from an unambiguous member;
-        # all other records keep original source-order key precedence.
-        ordered_members = (
-            [m for m in members if id(m[1]) not in ambiguous_entries]
-            + [m for m in members if id(m[1]) in ambiguous_entries]
-        )
-        for _, e, _ in ordered_members:
+        # Ambiguous entries stay in their own clusters; canonical keys retain
+        # the original source-order precedence of each cluster.
+        for _, e, _ in members:
             if e.original_key and e.original_key not in candidates:
                 candidates.append(e.original_key)
         key = next((k for k in candidates if k.casefold() not in used), None)
