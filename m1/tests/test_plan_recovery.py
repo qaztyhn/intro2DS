@@ -29,3 +29,15 @@ def test_other_version_warning_does_not_contaminate_clean_control():
     p['warnings']=['2507.00001v2 stage=gather MISSING_DEPENDENCY: main.tex figure.txt']
     assert categories(p,p['version_status'][0])=={'clean_control'}
     assert 'other_text_dependency' in categories(p,p['version_status'][1])
+
+
+def test_full_version_categories_override_truncated_warning_previews():
+    paper = publication(1, status="ok")
+    # Older sampled report would misleadingly mark v2 clean.
+    paper["warnings"] = ["2507.00001v1 stage=gather MISSING_DEPENDENCY: file.txt"]
+    paper["warning_categories_by_version"] = {
+        "1": ["other_text_dependency"],
+        "2": ["bibliography_missing"],
+    }
+    assert categories(paper, paper["version_status"][0]) == {"other_text_dependency"}
+    assert categories(paper, paper["version_status"][1]) == {"bibliography_missing"}
