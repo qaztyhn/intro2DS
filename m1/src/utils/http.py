@@ -164,9 +164,15 @@ def request_with_retry(
             throttle.wait()
         try:
             started = time.monotonic()
-            response = requests.get(
-                url=url, params=params, headers=headers, timeout=timeout
-            )
+            try:
+                response = requests.get(
+                    url=url, params=params, headers=headers, timeout=timeout
+                )
+            finally:
+                # JSON responses are buffered by requests.get; measure the
+                # interval from the end of this attempt, including failures.
+                if throttle is not None:
+                    throttle.mark()
         except requests.exceptions.SSLError as e:
             # TLS failures are not retried.
             _emit(
