@@ -174,10 +174,12 @@ def test_eprint_bridge_never_merges_conflicting_identifiers():
              year=2020, eprint="9999.99999")
     result = unify_bibliography("x", {1: [a, c, d]})
     assert len(result.entries) == 2
-    assert result.key_mapping[1]["A"] == result.key_mapping[1]["C"]
+    assert result.key_mapping[1]["A"] != result.key_mapping[1]["C"]
     assert result.key_mapping[1]["A"] != result.key_mapping[1]["D"]
+    assert len(result.entries) == 3
+    assert any("BIB_UNIFY_AMBIGUOUS_MATCH" in w for w in result.warnings)
     assert {entry.fields.get("eprint") for entry in result.entries} == {
-        "1512.03385", "9999.99999",
+        "1512.03385", "9999.99999", None,
     }
 
 
@@ -204,7 +206,7 @@ def test_merged_cluster_identifier_invariant_in_both_orders():
     ]
     for entries in (values, list(reversed(values))):
         result = unify_bibliography("x", {1: entries})
-        assert len(result.entries) == 2
+        assert len(result.entries) == 3
         for merged in result.entries:
             keys = merged.fields["source_keys"][1]
             chosen = [item for item in entries if item.original_key in keys]
@@ -239,9 +241,11 @@ def test_unanchored_reference_is_stably_ambiguous_in_all_input_orders():
              year=2020, eprint="9999.99999")
     for order in itertools.permutations([a, c, d]):
         result = unify_bibliography("x", {1: list(order)})
-        assert len(result.entries) == 2
+        assert len(result.entries) == 3
         assert result.key_mapping[1]["A"] != result.key_mapping[1]["D"]
-        assert result.key_mapping[1]["C"] == result.key_mapping[1]["A"]
+        assert result.key_mapping[1]["C"] not in {
+            result.key_mapping[1]["A"], result.key_mapping[1]["D"]
+        }
         assert any("BIB_UNIFY_AMBIGUOUS_MATCH" in message
                    and "key 'C'" in message for message in result.warnings)
 
@@ -254,8 +258,27 @@ def test_ambiguous_unanchored_reference_stable_across_multiple_versions():
     d = item("D", title="Same Study of Particle Decays", authors=["Jane Doe"],
              year=2020, eprint="9999.99999")
     r = unify_bibliography("x", {1: [c], 2: [d, a]})
-    assert len(r.entries) == 2
-    assert r.key_mapping[1]["C"] == r.key_mapping[2]["A"]
+    assert len(r.entries) == 3
+    assert r.key_mapping[1]["C"] not in {
+        r.key_mapping[2]["A"], r.key_mapping[2]["D"]
+    }
     assert r.key_mapping[2]["A"] != r.key_mapping[2]["D"]
     assert any("stage=bib_unify v1: BIB_UNIFY_AMBIGUOUS_MATCH" in m
                for m in r.warnings)
+
+
+def test_unanchored_ambiguous_entry_keeps_original_citation_key_and_metadata():
+    from itertools import permutations
+    items = [
+        item("C", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020),
+        item("A", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020, eprint="1512.03385"),
+        item("D", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020, eprint="9999.99999"),
+    ]
+    for permutation in permutations(items):
+        result = unify_bibliography("x", {1: list(permutation)})
+        assert {entry.original_key for entry in result.entries} == {"A", "C", "D"}
+        assert result.key_mapping[1] == {"A": "A", "C": "C", "D": "D"}
+        assert sum("BIB_UNIFY_AMBIGUOUS_MATCH" in w for w in result.warnings) == 1
