@@ -657,3 +657,44 @@ def test_pipeline_rewrites_case_variant_citation_to_canonical_bibtex_key(multive
     assert r"\cite[p.~3]{first}" in contents
     assert r"\cite[p.~3]{RENAMED}" not in contents
     assert not parsed.version_status[1]["missing_citation_keys"]
+
+
+def test_dedup_failed_root_overrides_successful_parser_status(multiversion, monkeypatch):
+    from m2.src.parsing.contracts import ParsedDocument
+    original = pipeline.parse_hierarchy
+
+    def parse(doc, mapping):
+        if doc.version == 1:
+            return ParsedDocument(ID, 1, None, "ok", [])
+        return original(doc, mapping)
+
+    monkeypatch.setattr(pipeline, "parse_hierarchy", parse)
+    result = pipeline.process_publication_detailed(multiversion, ID)
+    row = result.version_status[0]
+    assert row["status"] == "failed"
+    assert row["stage"] == "deduplication"
+    assert row["reason"] == "DEDUP_INVALID_ROOT"
+    assert result.version_status[1]["status"] == "ok"
+    assert result.publication_diagnostics["dedup_warning_counts"]["DEDUP_INVALID_ROOT"] >= 1
+
+
+def test_source_http_404_kept_as_empty_version_not_failed(tmp_path):
+    directory = tmp_path / "input"
+    version = directory / "papers" / ID.replace(".", "-") / "versions/v1"
+    version.mkdir(parents=True)
+    (version.parent.parent / "metadata.json").write_text(json.dumps({
+        "arxiv_id": ID, "versions": [1]}))
+    manifest = make_manifest(ID, 1)
+    manifest.update(download_status="failed", extract_status="pending",
+                    source_files=[], error_code="NOT_FOUND")
+    (version / "manifest.json").write_text(json.dumps(manifest))
+    result = pipeline.process_publication_detailed(directory, ID)
+    row = result.version_status[0]
+    assert row["status"] == "no_tex"
+    assert row["reason"] == "SOURCE_404"
+    assert row["has_tex"] is False
+    assert not result.elements and not result.bibtex
+    ids = tmp_path / "ids.txt"
+    ids.write_text(ID + "\n", encoding="utf-8")
+    assert main(["--run-dir", str(directory), "--ids-file", str(ids),
+                 "--output-dir", str(tmp_path / "out"), "--label", "only-404"]) == 0
