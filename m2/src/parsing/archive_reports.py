@@ -478,6 +478,8 @@ def rebuild(output, registry):
                    'recorded_failed_publication_ids': sorted(p['arxiv_id'] for p in observed if p['validation_status'] == 'failed'),
                    'version_download_status': dict(Counter(str(v['download_status']) for v in vs)),
                    'version_extract_status': dict(Counter(str(v['extract_status']) for v in vs)),
+                   'version_recovery_status': dict(Counter(v['recovery_status'] for v in vs
+                                                           if v.get('recovery_status'))),
                    'version_error_codes': dict(Counter(str(v['error_code']) for v in vs if v['error_code'])),
                    'versions': len(vs), 'source': entry}
         audit_files = inventory['entries'].get('audit_jsonl_files', 0)

@@ -21,7 +21,7 @@ import time
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
-from m1.src.schema import NO_TEX_SOURCE, PARTIAL_EXTRACTION
+from m1.src.schema import NO_TEX_SOURCE, PARTIAL_EXTRACTION, RECOVERED_PARTIAL
 from m1.src.stages.validation import extraction_with_audit
 
 log = logging.getLogger(__name__)
@@ -127,6 +127,7 @@ def _blank_record(arxiv_id: str, version: int) -> dict:
     return {
         "arxiv_id": arxiv_id, "version": version, "category": "no_manifest",
         "download_status": None, "extract_status": None, "source_format": None,
+        "recovery_status": None,
         "error_code": None, "has_tex": False, "n_source_files": 0, "n_tex": 0,
         "n_bib": 0, "n_bbl": 0, "n_bbl_biblatex": 0, "n_other": 0,
         "listed_files_missing": 0, "tex_bytes": 0, "bib_bytes": 0,
@@ -190,6 +191,11 @@ def profile_version_data(arxiv_id: str, version: int, manifest: dict | None,
     for key in ("download_status", "extract_status", "source_format", "error_code"):
         rec[key] = manifest.get(key)
     rec["category"] = _category(manifest)
+    recovery_status = manifest.get("recovery_status")
+    if isinstance(recovery_status, str):
+        rec["recovery_status"] = (
+            RECOVERED_PARTIAL if rec["category"] == "extract_partial" else recovery_status
+        )
 
     listed = manifest.get("source_files")
     if not isinstance(listed, list):
@@ -387,6 +393,9 @@ def summarize(papers: list[dict], versions: list[dict]) -> dict:
             "publications_requested": len(papers), "publications_found": npub,
             "publications_missing_dir": len(papers) - npub, "versions": nv,
             "versions_with_tex": nt, "categories": dict(sorted(cat.items())),
+            "recovery_status": dict(sorted(Counter(
+                v["recovery_status"] for v in versions if v.get("recovery_status")
+            ).items())),
         },
         "rates": rates,
         "distributions": {

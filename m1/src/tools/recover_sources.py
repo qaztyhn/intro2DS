@@ -20,7 +20,8 @@ from pathlib import Path
 
 from m1.src.downloader.http import make_manifest
 from m1.src.schema import (
-    RECOVERED_VERSION_SCOPE, SOURCE_ASSET_POLICY, no_symlinks, require_arxiv_id, require_version,
+    PARTIAL_EXTRACTION, RECOVERED_PARTIAL, RECOVERED_VERSION_SCOPE, SOURCE_ASSET_POLICY,
+    no_symlinks, require_arxiv_id, require_version,
 )
 from m1.src.stages.asset_conversion import (
     convert_assets,
@@ -192,7 +193,6 @@ def recover_version(item, output, *, download=False):
         manifest['archive_path'] = (directory / 'source.archive').relative_to(output).as_posix()
     # The original archive remains in place; absolute location is provenance,
     # not an unsafe absolute archive_path in the canonical manifest schema.
-    write_json(attempt / 'manifest.json', manifest)
     issues = metadata_issues + validate_manifest(
         manifest, arxiv_id=identity, version=version, source_dir=attempt / 'source',
     )
@@ -201,17 +201,29 @@ def recover_version(item, output, *, download=False):
         issues.append(dict(code=ARCHIVE_HASH_MISMATCH, path=str(archive),
                            message='archive changed during recovery', severity='error'))
     valid = not any(issue['severity'] == 'error' for issue in issues)
+    extract_status = manifest['extract_status']
+    if not valid:
+        status = 'validation_failed'
+    elif extract_status == PARTIAL_EXTRACTION:
+        status = RECOVERED_PARTIAL
+    elif extract_status == 'empty':
+        status = 'no_tex'
+    else:
+        status = 'recovered_with_diagnostics' if assets.warnings or issues else 'recovered'
+    manifest['recovery_status'] = status
+    write_json(attempt / 'manifest.json', manifest)
     archive_location = directory / 'source.archive' if valid and needs_download else archive
     if valid:
         result['output_path'] = str(directory / 'original_assets')
     provenance = dict(arxiv_id=identity, version=version, member_id=item.get('member_id'),
                       archive=str(archive_location.resolve()), archive_sha256=archive_hash,
                       policy=SOURCE_ASSET_POLICY, download=download_info, extraction=result,
-                      records=assets.records, warnings=assets.warnings, validation=issues)
+                      records=assets.records, warnings=assets.warnings, validation=issues,
+                      recovery_status=status)
     write_json(attempt / 'recovery_provenance.json', provenance)
     if not valid:
         return dict(arxiv_id=identity, version=version, member_id=item.get('member_id'),
-                    status='validation_failed', attempt_dir=str(attempt),
+                    status=status, attempt_dir=str(attempt),
                     warnings=assets.warnings, validation=issues)
     if original is not None and not snapshot_path.exists():
         write_json_atomic(snapshot_path, original)
@@ -225,11 +237,9 @@ def recover_version(item, output, *, download=False):
     except OSError:
         directory.rename(attempt)
         raise
-    status = 'recovered_with_diagnostics' if assets.warnings or issues else 'recovered'
-    if manifest['extract_status'] == 'empty':
-        status = 'no_tex'
     return dict(arxiv_id=identity, version=version, member_id=item.get('member_id'),
-                status=status, files=len(manifest['source_files']),
+                status=status, extract_status=extract_status, error_code=manifest['error_code'],
+                files=len(manifest['source_files']),
                 conversions=[record for record in assets.records if record.get('conversion') != 'unchanged'],
                 warnings=assets.warnings, validation=issues)
 

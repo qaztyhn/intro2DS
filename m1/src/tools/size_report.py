@@ -11,7 +11,7 @@ import pathlib
 import sys
 from collections import Counter, defaultdict
 
-from ..schema import RECOVERED_VERSION_SCOPE, safe_path, skipped_core_assets, valid_arxiv_id
+from ..schema import PARTIAL_EXTRACTION, RECOVERED_VERSION_SCOPE, safe_path, skipped_core_assets, valid_arxiv_id
 from ..stages.storage import load_recovery_source_versions
 from ..utils.common import paper_key
 from .source_audit import load_source_audit
@@ -47,6 +47,7 @@ def version_sizes(audit):
 
 def _summarize_versions(version_dirs, unknown):
     totals, unmeasured, m1_totals = {}, set(unknown), {}
+    partial_versions = 0
     scans = Counter(complete=0, incomplete=0, missing_or_invalid_audit=0,
                     missing_version_directory=0)
     skips = {reason: dict(inventory_rows=0, unique_paths=0, affected_versions=0,
@@ -67,8 +68,11 @@ def _summarize_versions(version_dirs, unknown):
         except (OSError, ValueError):
             audit = None
             manifest = {}
-        complete = (manifest.get("extract_status") in ("ok", "empty")
-                    and not skipped_core_assets(audit.get("inventory", []) if audit else []))
+        status = manifest.get("extract_status")
+        if status in ("ok", "empty") and audit and skipped_core_assets(audit["inventory"]):
+            status = PARTIAL_EXTRACTION
+        complete = status in ("ok", "empty")
+        partial_versions += status == PARTIAL_EXTRACTION
         if audit is None:
             scans["missing_or_invalid_audit"] += 1
         elif audit.get("archive_scan_complete") is not True:
@@ -107,6 +111,7 @@ def _summarize_versions(version_dirs, unknown):
         "papers_measured": n,
         "papers_unmeasured": len(unmeasured),
         "papers_without_version_inventory": len(unknown),
+        "partial_extraction_versions": partial_versions,
         "mean_bytes_per_paper": mean,
         "m1_corpus_papers_measured": len(strict),
         "mean_m1_corpus_bytes_per_paper": sum(strict) / len(strict) if strict else None,
@@ -166,8 +171,10 @@ def summarize(run_dir):
               **_summarize_versions(full, unknown_full)}
     if not coverage["papers_with_known_source_versions"]:
         coverage.update(source_versions=None, missing_source_versions=None)
+    subset = _summarize_versions(subsets, unknown_subsets)
+    coverage["partial_recovered_versions"] = subset["partial_extraction_versions"]
     result["recovery_subset"] = {
-        **_summarize_versions(subsets, unknown_subsets),
+        **subset,
         "coverage": coverage,
     }
     return result

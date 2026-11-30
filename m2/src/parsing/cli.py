@@ -7,8 +7,12 @@ import logging
 from collections import Counter
 from pathlib import Path
 
-from m1.src.schema import RECOVERED_VERSION_SCOPE, no_symlinks, paper_directory, require_arxiv_id, safe_path
-from m1.src.stages.storage import load_metadata, load_recovery_source_versions
+from m1.src.schema import (
+    PARTIAL_EXTRACTION, RECOVERED_PARTIAL, RECOVERED_VERSION_SCOPE,
+    no_symlinks, paper_directory, require_arxiv_id, safe_path,
+)
+from m1.src.stages.storage import load_manifest, load_metadata, load_recovery_source_versions
+from m1.src.stages.validation import extraction_with_audit
 from m1.src.tools.plan_recovery import categories as recovery_categories
 from m1.src.utils.common import paper_key, read_json, write_json_atomic
 from .benchmark import run_benchmark
@@ -79,9 +83,25 @@ def _recovered_scope(run_dir, identity, attempts):
     paper = paper_directory(cfg, identity)
     versions = load_recovery_source_versions(paper, identity)
     recovered = metadata.get('versions') or []
+    partial = []
+    complete = []
+    attempts = dict(attempts)
+    for version in recovered:
+        manifest = load_manifest(cfg, identity, version)
+        if manifest is None:
+            continue
+        manifest = extraction_with_audit(paper / 'versions' / f'v{version}', manifest)
+        status = manifest.get('extract_status')
+        if status == PARTIAL_EXTRACTION:
+            partial.append(version)
+            attempts[version] = RECOVERED_PARTIAL
+        elif status in ('ok', 'empty'):
+            complete.append(version)
     return {
         'arxiv_id': identity,
         'recovered_versions': recovered,
+        'partial_recovered_versions': sorted(partial),
+        'complete_recovered_versions': sorted(complete),
         'source_versions': versions,
         'missing_source_versions': sorted(set(versions) - set(recovered)) if versions is not None else None,
         'attempt_status_by_version': {str(v): attempts[v] for v in sorted(attempts)},

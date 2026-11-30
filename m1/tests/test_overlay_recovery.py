@@ -5,10 +5,14 @@ from pathlib import Path
 import pytest
 
 from m1.src.downloader.http import make_manifest
+from m1.src.tools.audit_sources import audit_run
 from m1.src.tools.overlay_recovery import build_overlay
 from m1.src.tools.recover_sources import recover_version
+from m1.src.tools.size_report import summarize
 from m1.tests.test_extract import tar_bytes
+from m2.src.parsing.cli import run as parse_run
 from m2.src.parsing.pipeline import process_publication_detailed
+from m2.src.parsing.profiling import profile_paper, summarize as summarize_profile
 
 
 def fixture(tmp_path):
@@ -25,8 +29,10 @@ def fixture(tmp_path):
     recovered=tmp_path/'recovered/papers/2507-00001/versions/v1'
     (recovered/'source').mkdir(parents=True)
     (recovered/'source/main.tex').write_text('recovered body',encoding='utf-8')
+    (recovered / 'source.archive').write_bytes(br'\documentclass{article}')
     manifest=make_manifest(identity,1)
-    manifest.update(download_status='ok',extract_status='ok',source_format='tex',source_files=['main.tex'])
+    manifest.update(download_status='ok',extract_status='ok',source_format='tex',source_files=['main.tex'],
+                    archive_path='papers/2507-00001/versions/v1/source.archive')
     (recovered/'manifest.json').write_text(json.dumps(manifest),encoding='utf-8')
     return original,[dict(arxiv_id=identity,version=1,paper_dir=str(original),recovered_run=str(tmp_path/'recovered'))]
 
@@ -81,6 +87,63 @@ def test_overlay_detects_same_size_change_in_copied_replacement(tmp_path, monkey
     assert (original / "versions/v1/source/main.tex").read_text() == "old version 1"
 
 
+def test_overlay_keeps_run_relative_original_archive_and_redownload(tmp_path, monkeypatch):
+    original, plan = fixture(tmp_path)
+    identity = plan[0]["arxiv_id"]
+    original_run = original.parent.parent
+    raw = original_run / "tmp/2507-00001/v2/source.archive"
+    raw.parent.mkdir(parents=True)
+    raw.write_bytes(br"\documentclass{article}\begin{document}Retained.\end{document}")
+    manifest_path = original / "versions/v2/manifest.json"
+    manifest = make_manifest(identity, 2)
+    manifest.update(download_status="ok", source_format="tex", extract_status="ok",
+                    archive_path=raw.relative_to(original_run).as_posix(), archive_bytes=raw.stat().st_size,
+                    source_files=["main.tex"])
+    manifest_path.write_text(json.dumps(manifest))
+
+    download = br"\documentclass{article}\begin{document}Redownloaded.\end{document}"
+
+    def download_archive(_url, path):
+        path.write_bytes(download)
+        return {"attempts": 1, "bytes": len(download)}
+
+    monkeypatch.setattr("m1.src.tools.recover_sources.download_original_archive", download_archive)
+    recovered_run = tmp_path / "new-recovery"
+    result = recover_version({"arxiv_id": identity, "version": 1, "paper_dir": str(original)},
+                             recovered_run, download=True)
+    assert result["status"] == "recovered"
+    recovered_manifest = recovered_run / "papers/2507-00001/versions/v1/manifest.json"
+    prior_manifests = {1: recovered_manifest.read_bytes(), 2: manifest_path.read_bytes()}
+    overlay = tmp_path / "overlay"
+    (provenance,) = build_overlay([dict(plan[0], recovered_run=str(recovered_run))], overlay)
+    for version, payload in ((1, download), (2, raw.read_bytes())):
+        manifest = overlay / "papers/2507-00001/versions" / f"v{version}" / "manifest.json"
+        assert manifest.read_bytes() == prior_manifests[version]
+        path = json.loads(manifest.read_bytes())["archive_path"]
+        assert (overlay / path).read_bytes() == payload
+        assert provenance["archives"][str(version)]["archive_path"] == path
+    assert manifest_path.read_bytes() == prior_manifests[2]
+    assert recovered_manifest.read_bytes() == prior_manifests[1]
+    assert all(row["archive_available"] for row in audit_run(overlay)["versions"] if row["version"] != 3)
+    recovered_archive = recovered_run / json.loads(prior_manifests[1])["archive_path"]
+    recovered_archive.write_bytes(download.replace(b"Redownloaded.", b"Not the same."))
+    rejected = tmp_path / "rejected"
+    with pytest.raises(ValueError, match="archive unavailable.*archive_hash_mismatch"):
+        build_overlay([dict(plan[0], recovered_run=str(recovered_run))], rejected)
+    assert not rejected.exists()
+
+
+def test_overlay_rejects_unavailable_declared_sibling_archive(tmp_path):
+    original, plan = fixture(tmp_path)
+    manifest = make_manifest(plan[0]["arxiv_id"], 2)
+    manifest.update(download_status="ok", archive_path="tmp/absent.archive")
+    (original / "versions/v2/manifest.json").write_text(json.dumps(manifest))
+    output = tmp_path / "overlay"
+    with pytest.raises(ValueError, match="archive unavailable.*v2"):
+        build_overlay(plan, output)
+    assert not output.exists()
+
+
 def test_overlay_accepts_recovery_warning_and_preserves_bbl_and_dependencies(tmp_path):
     original, plan = fixture(tmp_path)
     identity = plan[0]["arxiv_id"]
@@ -98,13 +161,16 @@ def test_overlay_accepts_recovery_warning_and_preserves_bbl_and_dependencies(tmp
     }))
     item = {"arxiv_id": identity, "version": 1, "archive": str(archive), "paper_dir": str(original)}
     recovered = recover_version(item, output)
-    assert recovered["status"] == "recovered_with_diagnostics"
+    assert recovered["status"] == "recovered_partial"
+    assert recovered["extract_status"] == "partial"
+    assert recovered["error_code"] == "CORE_ASSETS_SKIPPED"
     assert [(issue["severity"], issue["code"]) for issue in recovered["validation"]] == [
         ("warning", "CORE_ASSETS_SKIPPED"),
     ]
 
     overlay = tmp_path / "overlay"
-    build_overlay([dict(plan[0], recovered_run=str(output))], overlay)
+    (evidence,) = build_overlay([dict(plan[0], recovered_run=str(output))], overlay)
+    assert evidence["archives"]["1"]["provenance"] == "recovery_provenance.json"
     version = overlay / "papers/2507-00001/versions/v1"
     assert (version / "original_assets/main.bbl").read_bytes() == bbl
     assert (version / "original_assets/section.inc").read_bytes() == child
@@ -117,3 +183,24 @@ def test_overlay_accepts_recovery_warning_and_preserves_bbl_and_dependencies(tmp
     assert [row["version"] for row in result.version_status] == [1, 2, 3]
     assert any("A retained dependency" in row["content"] for row in result.elements)
     assert [(row["citation_key"], row["title"]) for row in result.bibtex] == [("x", "A Recovered Reference")]
+    audit = audit_run(overlay)
+    assert audit["summary"]["recovery_status"] == {"recovered_partial": 1}
+    assert audit["versions"][0]["archive_available"]
+    paper, versions = profile_paper(output, identity)
+    assert summarize_profile([paper], versions)["counts"]["recovery_status"] == {"recovered_partial": 1}
+    subset = summarize(output)["recovery_subset"]
+    assert subset["coverage"]["partial_recovered_versions"] == 1
+    assert subset["papers_measured"] == 0
+
+    # An older report may have called this a recovery with diagnostics.
+    (output / "recovery_report.json").write_text(json.dumps([
+        dict(recovered, status="recovered_with_diagnostics"),
+    ]))
+    ids = tmp_path / "ids.txt"
+    ids.write_text(identity + "\n")
+    _, qa = parse_run(output, ids, tmp_path / "parsed", "partial", allow_recovered_subset=True)
+    scope = qa["recovered_subsets"][0]
+    assert scope["recovered_versions"] == [1]
+    assert scope["partial_recovered_versions"] == [1]
+    assert scope["complete_recovered_versions"] == []
+    assert scope["attempt_status_by_version"] == {"1": "recovered_partial"}

@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 
 from m1.src.schema import (
-    EXTRACTION_STATUSES, PARTIAL_EXTRACTION, STATUSES, no_symlinks,
+    EXTRACTION_STATUSES, PARTIAL_EXTRACTION, RECOVERED_PARTIAL, STATUSES, no_symlinks,
     require_arxiv_id, require_version, safe_path, skipped_core_assets,
 )
 from m1.src.schema import SOURCE_ASSET_POLICY as POLICY
@@ -110,6 +110,11 @@ def audit_run(run_dir, *, member_id=None):
                 filtered_suffix_counts=counts,filtered_source_candidates=candidates,
                 unconverted_assets=[r for r in audit.get('records',[]) if r.get('error')],
                 warnings=audit.get('warnings',[]),review_reasons=reasons)
+            recovery_status = manifest.get('recovery_status') or audit.get('recovery_status')
+            if status == PARTIAL_EXTRACTION and ('validation' in audit or recovery_status):
+                recovery_status = RECOVERED_PARTIAL
+            if isinstance(recovery_status, str):
+                row['recovery_status'] = recovery_status
             if audit_error:row['audit_error']=audit_error
             rows.append(row)
             if reasons:
@@ -122,6 +127,7 @@ def audit_run(run_dir, *, member_id=None):
                 retry.append(item)
     return dict(summary=dict(publications=len({r['arxiv_id'] for r in rows}),versions=len(rows),
         extract_status=dict(Counter(r['extract_status'] for r in rows)),
+        recovery_status=dict(Counter(r['recovery_status'] for r in rows if 'recovery_status' in r)),
         filtered_suffix_counts=dict(suffixes),review_versions=len(retry),
         retry_archive_available=sum('archive' in r for r in retry),publication_errors=len(errors),
         note='Review candidates, not proof that another extraction can repair every case; PDF-only source is not a parser failure.'),

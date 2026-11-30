@@ -39,6 +39,7 @@ def test_m2_requires_explicit_pilot_mode_for_recovery_subset(tmp_path, capsys):
     assert "recovery subset pilot" in qa["scope"]
     assert qa["recovered_subsets"] == [{
         "arxiv_id": ID, "recovered_versions": [1], "source_versions": [1, 2],
+        "partial_recovered_versions": [], "complete_recovered_versions": [1],
         "missing_source_versions": [2], "attempt_status_by_version": {"1": "recovered", "2": "extract_failed"},
     }]
 

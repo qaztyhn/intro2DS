@@ -95,7 +95,7 @@ The plan is a JSON list. Each row has `arxiv_id`, integer `version`, optional
 `paper_dir` (existing metadata/references to copy). Duplicate versions are rejected.
 Use a new output directory. A recovery paper's `metadata.json` has
 `version_scope=recovered_subset` and `status=skipped` for discovery. Its
-`versions` lists successfully extracted recovery versions, and
+`versions` lists published recovery versions, and
 `latest_version` is the largest of those. `revised_dates` follows the
 ascending recovered version numbers above v1, or is null when those dates
 cannot all be mapped to the original discovery. For example, recovering v1
@@ -106,12 +106,16 @@ both the subset metadata and each version's extraction manifest. Failed
 attempts stay in `recovery_attempts/` outside the version tree. Use an overlay
 with the original paper to process the full publication. To parse a recovery
 subset directly as a pilot, pass `--allow-recovered-subset` to the M2 CLI. The
-QA report records recovered versions, known original versions and recovery
-attempt statuses when available. Recovery copies reference metadata when available.
+QA report records published versions, the lists of complete and partial extractions,
+known original versions and recovery attempt statuses when available.
+Recovery copies reference metadata when available.
 Manifest errors leave the attempted manifest, files and validation diagnostics
 in `recovery_attempts/`. The paper's published recovery version list is updated
 only after successful validation. Warnings remain in the provenance of published
 versions and travel with them into an overlay.
+An extraction with missing core assets is published as `recovered_partial`
+when its manifest is valid. Its manifest retains `extract_status=partial`.
+Recovery reports, audits and profiling expose the partial recovery status.
 
 ```json
 [
@@ -262,8 +266,13 @@ python -B -m m1.src.tools.overlay_recovery --plan overlay-plan.json --output tmp
 The overlay retains original metadata, references, all other version directories
 and declarations of unavailable versions. Only selected version directories
 come from recovery. It verifies manifests and byte hashes, writes
-`overlay_manifest.json`, and refuses an existing destination. It never changes
-the original M1 run. Different replacement versions can come from different
+`overlay_manifest.json`, and refuses an existing destination. Archive paths
+remain relative to the overlay run. For both retained and replacement versions,
+overlay copies any referenced raw archive outside the version tree when necessary
+and verifies its bytes against the recorded SHA-256 when available. A recovered
+version with no declared path uses verified recovery provenance. An unavailable
+archive or an integrity mismatch prevents publication. The original M1 run
+remains read-only. Different replacement versions can come from different
 recovery runs, while all replacements for a publication must share the same
 original paper directory.
 
@@ -386,7 +395,8 @@ Top-level size statistics cover the full-publication cohort. The
 `recovery_subset` section reports measurements for recovered versions only.
 Its `coverage` counts original and missing versions for publications with a
 usable `recovery_source_metadata.json`. Those counts are null when the original
-version lists are unavailable.
+version lists are unavailable. The published-version count includes
+`partial_recovered_versions`, which are excluded from complete size measurements.
 Assigned papers with no version inventory are counted separately.
 `archive_skips` reports inventory rows and unique
 paths for each reason, counting a path once per version. It also gives affected

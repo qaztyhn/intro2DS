@@ -102,5 +102,5 @@ def test_size_report_separates_recovered_subset_from_full_publication(tmp_path):
     assert subset["archive_scan_versions"]["complete"] == 2
     assert subset["coverage"] == {
         "papers": 1, "papers_with_known_source_versions": 1, "source_versions": 3,
-        "recovered_versions": 2, "missing_source_versions": 1,
+        "recovered_versions": 2, "missing_source_versions": 1, "partial_recovered_versions": 0,
     }
