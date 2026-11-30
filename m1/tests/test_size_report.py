@@ -47,7 +47,8 @@ def test_reports_skip_rows_and_version_paths_with_scan_coverage(tmp_path):
     (missing / "source_assets_audit.json").unlink()
     result = summarize(tmp_path)
     assert result["archive_scan_versions"] == {
-        "complete": 2, "incomplete": 1, "missing_or_invalid_audit": 1, "excluded": 2,
+        "complete": 2, "incomplete": 1, "missing_or_invalid_audit": 1,
+        "missing_version_directory": 0, "excluded": 2,
     }
     assert result["archive_skips"]["unsafe_entry_skipped"] == {
         "inventory_rows": 3, "unique_paths": 2, "affected_versions": 2,
@@ -58,3 +59,16 @@ def test_reports_skip_rows_and_version_paths_with_scan_coverage(tmp_path):
             "inventory_rows": 1, "unique_paths": 1, "affected_versions": 1,
             "successful_affected_versions": 1,
         }
+
+
+def test_expected_versions_and_assigned_papers_without_directories_are_unmeasured(tmp_path):
+    version = _version(tmp_path, "2501-00001", 1, 100, 10, [], 10)
+    _version(tmp_path, "2501-00003", 1, 200, 20, [], 20)
+    (version.parents[1] / "metadata.json").write_text(json.dumps({"versions": [1, 2]}))
+    (tmp_path / "run.json").write_text(json.dumps({"input_ids": ["2501.00001", "2501.00002"]}))
+    result = summarize(tmp_path)
+    assert result["papers_measured"] == 0
+    assert result["papers_unmeasured"] == 2
+    assert result["papers_without_version_inventory"] == 1
+    assert result["archive_scan_versions"]["missing_version_directory"] == 1
+    assert result["archive_scan_versions"]["excluded"] == 1

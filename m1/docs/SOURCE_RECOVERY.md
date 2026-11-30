@@ -91,6 +91,9 @@ for the local 220-version pilot.
 Each recovered version contains:
 
 - `original_assets/`: retained original text assets, with original names/bytes.
+- `m1_source/`: the M1 corpus. Original `.tex` and `.bib` are copied byte for
+  byte. A BBL with complete BibTeX conversion contributes the derived `.bib`.
+  The original `.bbl` is retained here when conversion fails or is partial.
 - `source/`: derived parser inputs using only `.tex` and `.bib` suffixes.
 - `manifest.json`: valid M1 extraction fields plus optional recovery diagnostics.
 - `recovery_provenance.json`: archive location/hash, original/derived hashes,
@@ -127,11 +130,11 @@ names; collisions are diagnosed. Conversion never guesses a missing title/year,
 downloads a bibliography mentioned in a text instruction, or converts PDF to TeX.
 
 Static input/include paths are rewritten when a retained resource was renamed.
-Root/jobname BBL fallback replaces an unavailable bibliography resource, or is
-included beside an available bibliography to preserve complementary metadata.
-Only a unique same-root BBL is selected. Unknown conditional branches are not
-guessed. Rewritten sources are standardized parser inputs; this is not a claim
-that arbitrary reconstructed submissions compile to byte-identical PDFs.
+Root/jobname BBL fallback covers unavailable bibliography resources. When a
+native bibliography is available, the automatic BBL supplement contributes
+entries whose keys are cited or present in an explicitly loaded bibliography.
+M2 resolves BBL suffixes case-insensitively and reports distinct candidates as
+ambiguous. Unknown conditional text is retained in the M2 review artifact.
 
 BBL conversion diagnostics are also carried in
 `manifest.recovery_bibliography_warnings` and propagated into M2 partial status.
@@ -256,6 +259,8 @@ optional payload in chunks and records `oversize_optional_asset` with
 `size_limit=per_file` or `size_limit=staging`. When core files arrive late, M1
 reclaims staging from the most recently staged optional files first. M2 can
 still report a missing literal input when its target was skipped.
+Known optional text suffixes also receive content checks. Rejected payloads
+use `non_text_optional_asset` in the inventory.
 
 Unsafe optional links, special entries, traversal paths and duplicate paths use
 `unsafe_entry_skipped`. Unsafe directory names use `unsafe_directory_skipped`.
@@ -279,6 +284,11 @@ without materializing the expanded archive. To adjust limits for a run, set the
 corresponding fields in `extraction_limits` in its YAML config. Limits are
 positive integers in bytes except for the member count. Fresh version audits
 record the limits used.
+Downloads enforce the archive byte limit while streaming. A resumed pending
+version re-downloads an absent, truncated or failed-integrity archive. A
+recognized gzip PDF can finish with an empty source and a missing unpacked size
+when the measurement budget is exhausted. A recognized DOCX also has an empty
+source record.
 
 ```yaml
 extraction_limits:
@@ -297,19 +307,19 @@ python -m m1.src.tools.size_report <run_dir>
 ```
 
 `archive_scan_versions` gives the number of complete scans and versions excluded
-because of an incomplete scan or a missing/unreadable audit. Counts refer to the
-version directories in the run. `archive_skips` reports inventory rows and unique
+because of an incomplete scan, missing/unreadable audit or missing version
+directory. The denominator uses the union of discovered and observed versions.
+Assigned papers with no version inventory are counted separately.
+`archive_skips` reports inventory rows and unique
 paths for each reason, counting a path once per version. It also gives affected
 versions and affected versions whose final manifest extraction status is
 `ok` or `empty`. Older cached audits can include unsafe directory rows under
 `unsafe_entry_skipped`. Use freshly extracted audits for figures under the new policy.
 
-The M1 assignment specifies `.tex` and `.bib`, with the Q&A allowance to convert
-`.bbl` or retain it when conversion fails. The group also preserves a bounded
-set of support assets in `original_assets/` to retain BBL, compilation hints
-and literal inputs that help M2 recover document and citation context.
-Report this choice with the mean bytes per measured paper from
-`mean_bytes_per_paper`.
+The M1 corpus follows the `.tex`/`.bib` rule and uses the Q&A allowance for BBL
+conversion or fallback. The independent `original_assets/` cache retains
+compilation hints and literal inputs that help M2 recover document and
+citation context. The report gives mean bytes for each scope.
 
 | Field | Measurement |
 | --- | --- |
@@ -318,13 +328,11 @@ Report this choice with the mean bytes per measured paper from
 | `preserve` | All retained original bytes in `original_assets/` |
 | `m2_input` | Derived input bytes in `source/` |
 
-For storage used by the two directories together, add `preserve` and
-`m2_input`. Report `papers_measured` and `papers_unmeasured` alongside those
-means. The report pairs original sizes from the audit with derived sizes from the
-manifest for every version of a measured paper. The original before/after figure
-uses `before` with `rule` or `preserve`, according to the policy shown in the
-plot. The preserve manifest's `unpacked_total_bytes` is null, so use the audit
-report for that figure.
+The actual M1 corpus is measured by `mean_m1_corpus_bytes_per_paper`, with its
+own count of papers for which `m1_source/` is recorded. Report
+`papers_measured` and `papers_unmeasured` alongside the original and derived
+means. Pair before and after bytes on the same cohort. The Book reads the
+command's JSON output as `book/data/m1_preserve_summary.json`.
 
 An offline re-extraction of the Pilot20 archives in `experiments/B_test01`
 measured all 20 papers and 34 versions. Mean bytes per paper were 2,821,703.45

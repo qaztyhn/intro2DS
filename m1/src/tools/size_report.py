@@ -11,9 +11,13 @@ import pathlib
 import sys
 from collections import Counter, defaultdict
 
+from ..schema import valid_arxiv_id
+from ..utils.common import paper_key
+
 RULE_SUFFIXES = {".tex", ".bib"}  # what the M1 statement allows to keep
 FIELDS = ("before", "rule", "preserve", "m2_input")
-SKIP_REASONS = ("unsafe_entry_skipped", "unsafe_directory_skipped", "oversize_optional_asset")
+SKIP_REASONS = ("unsafe_entry_skipped", "unsafe_directory_skipped", "oversize_optional_asset",
+                "non_text_optional_asset")
 
 
 def _read(path):
@@ -40,14 +44,39 @@ def version_sizes(audit):
 
 
 def summarize(run_dir):
-    totals, unmeasured = {}, set()
-    scans = Counter(complete=0, incomplete=0, missing_or_invalid_audit=0)
+    run = pathlib.Path(run_dir)
+    papers_dir = run / "papers"
+    totals, unmeasured, m1_totals = {}, set(), {}
+    unknown_versions = 0
+    scans = Counter(complete=0, incomplete=0, missing_or_invalid_audit=0,
+                    missing_version_directory=0)
     skips = {reason: dict(inventory_rows=0, unique_paths=0, affected_versions=0,
                           successful_affected_versions=0) for reason in SKIP_REASONS}
-    for vdir in sorted(pathlib.Path(run_dir, "papers").glob("*/versions/v*")):
+    run_record = _read(run / "run.json") or {}
+    recorded_ids = run_record.get("input_ids")
+    if isinstance(recorded_ids, list):
+        papers = {paper_key(identity) for identity in recorded_ids if valid_arxiv_id(identity)}
+    else:
+        papers = {p.name for p in papers_dir.glob("*") if p.is_dir()}
+    version_dirs = []
+    for key in sorted(papers):
+        paper = papers_dir / key
+        metadata = _read(paper / "metadata.json") or {}
+        expected = metadata.get("versions")
+        expected = {f"v{v}" for v in expected if type(v) is int and v > 0} if isinstance(expected, list) else set()
+        versions = paper / "versions"
+        observed = {p.name for p in versions.glob("v*") if p.is_dir()
+                    and p.name[1:].isascii() and p.name[1:].isdigit()
+                    and not p.name[1:].startswith("0")}
+        if not (expected or observed):
+            unknown_versions += 1
+            unmeasured.add(key)
+        version_dirs.extend((key, versions / name) for name in sorted(expected | observed))
+    for key, vdir in version_dirs:
         if not vdir.is_dir():
+            scans["missing_version_directory"] += 1
+            unmeasured.add(key)
             continue
-        key = vdir.parents[1].name
         audit = _read(vdir / "source_assets_audit.json")
         manifest = _read(vdir / "manifest.json") or {}
         if audit is None:
@@ -74,18 +103,26 @@ def summarize(run_dir):
         paper = totals.setdefault(key, dict.fromkeys(FIELDS, 0))
         for name, value in {**sizes, "m2_input": m2_input}.items():
             paper[name] += value
+        strict_bytes = manifest.get("m1_source_bytes")
+        previous = m1_totals.get(key, 0)
+        m1_totals[key] = previous + strict_bytes if type(strict_bytes) is int and previous is not None else None
     measured = {k: v for k, v in totals.items() if k not in unmeasured}
     n = len(measured)
     mean = {f: (sum(p[f] for p in measured.values()) / n if n else None) for f in FIELDS}
+    strict = [m1_totals[k] for k in measured if m1_totals.get(k) is not None]
     return {
+        "run_id": run_record.get("run_id") or run.name,
         "papers_measured": n,
-        "papers_unmeasured": len(unmeasured | set(totals)) - n,
+        "papers_unmeasured": len(unmeasured),
+        "papers_without_version_inventory": unknown_versions,
         "mean_bytes_per_paper": mean,
+        "m1_corpus_papers_measured": len(strict),
+        "mean_m1_corpus_bytes_per_paper": sum(strict) / len(strict) if strict else None,
         "mean_bytes_filtered_by_preserve_policy": (
             mean["before"] - mean["preserve"] if n else None),
         "archive_scan_versions": {
             **scans,
-            "excluded": scans["incomplete"] + scans["missing_or_invalid_audit"],
+            "excluded": scans["incomplete"] + scans["missing_or_invalid_audit"] + scans["missing_version_directory"],
         },
         "archive_skips": skips,
     }

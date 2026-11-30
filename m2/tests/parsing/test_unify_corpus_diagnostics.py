@@ -120,6 +120,9 @@ def test_isotope_without_doi_requires_same_author_and_year():
     r = unify_bibliography("x", {1: [one], 2: [two]})
     assert len(r.entries) == 1
     assert not any("BIB_UNIFY_FIELD_CONFLICT" in w for w in r.warnings)
+    assert len(unify_bibliography("x", {1: [one], 2: [
+        item("a", title="Experimental 48Ca study", authors=["Another Author"], year=2005),
+    ]}).entries) == 2
 
 
 def test_unverified_author_change_still_warns():

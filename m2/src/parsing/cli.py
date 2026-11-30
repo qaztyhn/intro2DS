@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from m1.src.schema import no_symlinks, require_arxiv_id
+from m1.src.utils.common import paper_key
 from m1.src.tools.plan_recovery import categories as recovery_categories
 from m1.src.utils.common import write_json_atomic
 from .benchmark import run_benchmark
@@ -97,7 +98,14 @@ def run(run_dir: Path, ids_file: Path, output_dir: Path, label: str, *, root_cho
             str(row['version']): sorted(recovery_categories(complete, row))
             for row in result.version_status
         }
+        review_path = None
+        if result.unresolved_conditionals:
+            review_path = Path('conditional_review') / f'{paper_key(identity)}.json'
+            write_json_atomic(output_dir / label / review_path, {
+                'arxiv_id': identity, 'versions': result.unresolved_conditionals,
+            })
         audit.append({'arxiv_id': identity, 'version_status': result.version_status,
+                      'conditional_review': review_path.as_posix() if review_path else None,
                       'warning_categories_by_version': warning_categories_by_version,
                       **warning_audit,
                       # Keep a short backwards-compatible warning preview.

@@ -158,6 +158,7 @@ def test_citations_and_formatting_in_sentence():
         r"\[ x+2 \]",
         r"$$ x+2 $$",
         r"\begin{align} a &= b \\ c &= d \end{align}",
+        r"\begin{IEEEeqnarray}{rCl} a &=& b \label{eq:case}\end{IEEEeqnarray}",
         r"\begin{gather*} x \\ y \end{gather*}"
     ]
 )
@@ -182,7 +183,7 @@ def test_block_math_becomes_equation_leaf(math):
     ] == ["Before.", "After."]
 
     assert (
-        "x+2" in equations[0].content
+        "x + 2" in equations[0].content
         or "&=" in equations[0].content
         or r"\\" in equations[0].content
     )
@@ -201,7 +202,7 @@ def test_numbered_equation_label_retained():
 
     assert nodes(doc.root, "equation")[0].content == (
         r"\begin{equation}"
-        r"x=2\label{eq:x}"
+        r"x = 2\label{eq:x}"
         r"\end{equation}"
     )
 

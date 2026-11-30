@@ -56,6 +56,84 @@ def test_cli_no_tex_is_not_a_processing_failure(tmp_path):
                  '--output-dir', str(tmp_path / 'output'), '--label', 'empty']) == 0
 
 
+def test_qa_and_export_agree_for_a_case_variant_without_a_version_local_mapping(
+    multiversion, tmp_path,
+):
+    source = multiversion / "papers" / ID.replace(".", "-") / "versions/v2/source"
+    (source / "body.tex").write_text(
+        r"Known \citep[see [Appendix]]{RENAMED}. Unknown here \cite{FIRST}.",
+        encoding="utf-8",
+    )
+    result = pipeline.process_publication_detailed(multiversion, ID)
+    row = result.version_status[1]
+    assert row["status"] == "partial"
+    assert row["missing_citation_keys"] == ["FIRST"]
+    assert any(r"\citep[see [Appendix]]{first}" in r["content"] for r in result.elements)
+    out = tmp_path / "tables"
+    export_tables(result.elements, result.hierarchy, result.bibtex, out)
+    validation = validate_tables(out)
+    misses = [issue["message"] for issue in validation["warnings"]
+              if issue["check"] == "cite_key_missing"]
+    assert len(misses) == 1 and "'FIRST'" in misses[0]
+
+
+def test_citation_mapping_does_not_chain_through_another_works_old_key(multiversion, tmp_path):
+    paper = multiversion / "papers" / ID.replace(".", "-")
+    first = paper / "versions/v1/source"
+    later = paper / "versions/v2/source"
+    (first / "refs.bib").write_text('@article{first,title={Primary Work},doi={10.1000/primary}}')
+    (later / "refs.bib").write_text(
+        '@article{renamed,title={Primary Work},doi={10.1000/primary}}\n'
+        '@article{first,title={A different work},doi={10.1000/other}}'
+    )
+    (later / "body.tex").write_text(
+        r"Primary lookup \cite{renamed}. Distinct lookup \cite{first}. "
+        r"\begin{itemize}\item[Ref \cite{renamed}] A repeat \cite{renamed}.\end{itemize}"
+    )
+    result = pipeline.process_publication_detailed(multiversion, ID)
+    out = tmp_path / "tables"
+    export_tables(result.elements, result.hierarchy, result.bibtex, out)
+    exported_bibliography = {row["citation_key"]: row["doi"] for row in
+                             pq.read_table(out / "bibtex.parquet").to_pylist()}
+    expected = {"Primary lookup": "10.1000/primary", "Distinct lookup": "10.1000/other",
+                "A repeat": "10.1000/primary"}
+    for row in pq.read_table(out / "elements.parquet").to_pylist():
+        if row["kind"] == "sentence" and row["content"].partition(r" \cite{")[0] in expected:
+            prefix, _, tail = row["content"].partition(r" \cite{")
+            assert exported_bibliography[tail.partition("}")[0]] == expected.pop(prefix)
+        if row["kind"] in {"list", "list_item"}:
+            assert r"\cite{first_2}" not in row["content"]
+    assert not expected
+    assert not result.version_status[1]["missing_citation_keys"]
+
+
+def test_uncertain_included_assignment_is_audited_and_excluded_from_output(multiversion, tmp_path):
+    source = multiversion / "papers" / ID.replace(".", "-") / "versions/v2/source"
+    (source / "article.tex").write_text(
+        r"\documentclass{article}\newif\ifdraft\begin{document}\input{body}"
+        r"\bibliography{refs}\end{document}"
+    )
+    (source / "body.tex").write_text(
+        r"\begin{quote}\ifx\unknown\mode\input{unused} Secret branch A."
+        r"\else Secret branch B.\fi\end{quote}"
+        r"\ifdraft Speculative draft.\else Speculative final.\fi Visible prose."
+    )
+    (source / "unused.tex").write_text(r"\global\drafttrue")
+    ids = tmp_path / "ids.txt"
+    ids.write_text(ID + "\n")
+    output = tmp_path / "output"
+    run(multiversion, ids, output, "review")
+    report = json.loads((output / "review/processing_report.json").read_text())
+    publication = report["publications"][0]
+    assert publication["version_status"][1]["status"] == "partial"
+    review = json.loads((output / "review" / publication["conditional_review"]).read_text())
+    assert len(review["versions"]["2"]) == 2
+    assert "Secret branch A." in review["versions"]["2"][0]["latex"]
+    contents = pq.read_table(output / "review/tables/elements.parquet")["content"].to_pylist()
+    assert any("Visible prose." in content for content in contents)
+    assert not any("Secret branch" in content or "Speculative" in content for content in contents)
+
+
 @pytest.fixture
 def multiversion(tmp_path):
     directory = tmp_path / 'm1_run'

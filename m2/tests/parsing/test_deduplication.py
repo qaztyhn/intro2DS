@@ -355,17 +355,18 @@ def test_hierarchy_rows_are_ordered_by_version_then_position(name):
 def test_same_sentence_twice_under_one_parent_keeps_both_rows():
     name = "tv4_repeated_sentence_same_parent"
     _, hierarchy = run(build(name))
-    s1 = full(name, "s1")
-    rows = [(r["position"]) for r in hierarchy if r["element_id"] == s1]
-    assert rows == [3, 4]
+    assert [(r["element_id"], r["position"]) for r in hierarchy if r["parent_id"] == full(name, "p1")] == [
+        (full(name, "s1"), 3), (full(name, "s2"), 4),
+    ]
 
 
-def test_sentence_may_have_two_parents_in_one_version():
+def test_equal_sentences_have_separate_occurrences_under_two_parents():
     name = "tv4_sentence_two_parents"
     _, hierarchy = run(build(name))
-    dup = full(name, "s2")
-    assert {r["parent_id"] for r in hierarchy if r["element_id"] == dup} == {
-        full(name, "p1"), full(name, "p2")}
+    assert {r["element_id"]: r["parent_id"] for r in hierarchy
+            if r["element_id"] in {full(name, "s2"), full(name, "s4")}} == {
+        full(name, "s2"): full(name, "p1"), full(name, "s4"): full(name, "p2"),
+    }
 
 
 # ----------------------------------------------- unknown kinds / stats ------
@@ -400,9 +401,9 @@ def test_stats_record_every_version_status_including_failures():
     assert any("5" in w for w in stats["warnings"])  # ok-without-root is never silent
 
 
-def test_stats_count_elements_with_several_parents():
+def test_stats_keep_the_version_hierarchy_single_parent():
     _, _, stats = deduplicate_with_stats(build("tv4_sentence_two_parents"))
-    assert stats["multi_parent_count"] == 1
+    assert stats["multi_parent_count"] == 0
 
 
 # --------------------------------- robustness added in Phase 3 (D2, D8) -----
@@ -420,7 +421,7 @@ def test_match_is_exact_never_fuzzy():
 
 def test_ancestor_guard_leaves_a_warning():
     _, _, stats = deduplicate_with_stats(build("tv4_self_nested_paragraph"))
-    assert any("appears inside itself" in w for w in stats["warnings"])
+    assert any("DEDUP_STRUCTURAL_OCCURRENCE" in w for w in stats["warnings"])
 
 
 def test_empty_input_gives_empty_output():
@@ -482,7 +483,9 @@ def test_same_node_object_under_two_parents_is_allowed():
     shared = fx.sentence("Shared.")
     tree = fx.root(fx.section("A", shared), fx.section("B", shared))
     _, hierarchy = run([fx.doc(1, tree)])
-    assert len([r for r in hierarchy if r["element_id"].endswith("#s1")]) == 2
+    assert [r["element_id"][-3:] for r in hierarchy if r["element_id"][-3:] in {"#s1", "#s2"}] == [
+        "#s1", "#s2",
+    ]
 
 
 @pytest.mark.parametrize("edges", [[("a", "a")], [("a", "b"), ("b", "a")],

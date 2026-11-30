@@ -13,13 +13,13 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from m1.src.schema import no_symlinks, relative_path, require_arxiv_id, require_version
 from m1.src.compilation import MAX_COMPILATION_BYTES, compilation_record
 from m1.src.stages.source_assets import POLICY as PRESERVE_POLICY
-from .contracts import GatheredDocument, SourceVersion
+from .contracts import GatheredCompilation, GatheredDocument, SourceVersion
 
 MAX_FILE_BYTES = 64 * 2**20
 MAX_TOTAL_BYTES = 512 * 2**20
 MAX_OUTPUT_CHARS = 128 * 2**20
 MAX_DEPTH = 128
-LITERALS = {'verbatim', 'verbatim*', 'Verbatim', 'lstlisting', 'minted', 'comment',
+LITERALS = {'verbatim', 'verbatim*', 'Verbatim', 'Verbatim*', 'lstlisting', 'minted', 'comment',
             'vquote', 'filecontents', 'filecontents*'}
 DEFINITIONS = {'newcommand', 'renewcommand', 'providecommand', 'DeclareRobustCommand',
                'DeclareMathOperator', 'def', 'gdef', 'edef', 'xdef', 'newenvironment', 'renewenvironment'}
@@ -197,13 +197,32 @@ def _events(text, non_conditionals, conditional_flags, flag_values, flag_scopes,
     flags = set() if conditional_flags is None else conditional_flags
     values = {} if flag_values is None else flag_values
     scopes = [] if flag_scopes is None else flag_scopes
+
+    def enter_scope(kind):
+        scopes.append((kind, dict(values)))
+
+    def leave_scope(kind):
+        if scopes and scopes[-1][0] == kind:
+            _, saved = scopes.pop()
+            values.clear()
+            values.update(saved)
+
+    def unknown_condition(branch_text):
+        for flag in values:
+            values[flag] = None
+        if re.search(r'\\(?:global|gdef|xdef|input|include|subfile|subfileinclude|'
+                     r'import|subimport|inputfrom|includefrom)(?![A-Za-z@])', branch_text):
+            for _, saved in scopes:
+                for flag in values:
+                    saved[flag] = None
+
     global_assignment = False
     while index < len(text):
         if text[index] != '\\':
             if text[index] == '{':
-                scopes.append(dict(values))
-            elif text[index] == '}' and scopes:
-                values.clear(); values.update(scopes.pop())
+                enter_scope('{')
+            elif text[index] == '}':
+                leave_scope('{')
             index += 1
             continue
         start = index
@@ -215,11 +234,10 @@ def _events(text, non_conditionals, conditional_flags, flag_values, flag_scopes,
             global_assignment = True
             continue
         if name == 'begingroup':
-            scopes.append(dict(values))
+            enter_scope('begingroup')
             continue
         if name == 'endgroup':
-            if scopes:
-                values.clear(); values.update(scopes.pop())
+            leave_scope('begingroup')
             continue
         if name == 'newif':
             target = spaces(text, end)
@@ -234,8 +252,8 @@ def _events(text, non_conditionals, conditional_flags, flag_values, flag_scopes,
         if setter and setter[0] in flags and name not in ordinary:
             values[setter[0]] = setter[1]
             if global_assignment:
-                for scope in scopes:
-                    scope[setter[0]] = setter[1]
+                for _, saved in scopes:
+                    saved[setter[0]] = setter[1]
             global_assignment = False
             continue
         global_assignment = False
@@ -264,8 +282,7 @@ def _events(text, non_conditionals, conditional_flags, flag_values, flag_scopes,
                 known = True if name == 'iftrue' else False if name == 'iffalse' else values.get(name)
                 payload = yes if known is True else no if known is False else None
                 if payload is None:
-                    for flag in values:
-                        values[flag] = None
+                    unknown_condition(yes + no)
                 yield start, index, 'conditional', payload
             else:
                 index = len(text)
@@ -276,8 +293,7 @@ def _events(text, non_conditionals, conditional_flags, flag_values, flag_scopes,
             _, condition_end = command(text, after) if after < len(text) and text[after] == '\\' else ('', after)
             branches = conditional(text, condition_end, ordinary, flags)
             index = branches[2] if branches else len(text)
-            for flag in values:
-                values[flag] = None
+            unknown_condition(text[condition_end:index])
             yield start, index, 'conditional', None
             continue
         if name in CONDITIONAL_MACROS and name not in ordinary and name not in flags:
@@ -287,8 +303,7 @@ def _events(text, non_conditionals, conditional_flags, flag_values, flag_scopes,
                 elif argument == 0:
                     token = spaces(text, index)
                     if token < len(text) and text[token] == '\\': _, index = command(text, token)
-            for flag in values:
-                values[flag] = None
+            unknown_condition(text[end:index])
             yield start, index, 'conditional', None
             continue
         if review and name == 'title':
@@ -297,10 +312,21 @@ def _events(text, non_conditionals, conditional_flags, flag_values, flag_scopes,
             if title:
                 payload, index = title
                 yield start, index, 'title', payload
-        elif review and name == 'begin':
-            environment = group(text, end)
-            if environment and environment[0].strip() == 'thebibliography':
-                yield start, end, 'thebibliography', None
+        elif name in ('begin', 'end'):
+            value = group(text, end)
+            if value:
+                environment, index = value[0].strip(), value[1]
+                scope = ('environment', environment)
+                if name == 'begin':
+                    enter_scope(scope)
+                    if review and environment == 'thebibliography':
+                        yield start, index, 'thebibliography', None
+                elif environment == 'document':
+                    # TeX terminates the job here, before any appended template.
+                    index = len(text)
+                    yield start, index, 'enddocument', text[start:value[1]]
+                else:
+                    leave_scope(scope)
         elif name in ('documentclass', 'documentstyle'):
             yield start, end, 'root', None
         elif name == 'printbibliography':
@@ -334,13 +360,6 @@ def _events(text, non_conditionals, conditional_flags, flag_values, flag_scopes,
             # TeX stops at the end of the current input line.
             index = len(text)
             yield start, index, 'endinput', text[end:line] if line >= 0 else text[end:]
-        elif name == 'end':
-            value = group(text, end)
-            if value and value[0].strip() == 'document':
-                # TeX terminates the job here. Submitted sources sometimes
-                # append another template/example document after this point.
-                index = len(text)
-                yield start, index, 'enddocument', text[start:value[1]]
 
 
 def root_count(text, depth=0, non_conditionals=None, conditional_flags=None, flag_values=None, flag_scopes=None):
@@ -370,6 +389,17 @@ def _path_candidates(names, bases, raw, suffix):
         return exact, bool(paths)
     appended = {p + suffix for p in paths if not p.lower().endswith(suffix)}
     return appended & names, bool(paths)
+
+
+def root_bbl_paths(root, names, *, converted=False):
+    """Match the compilation job name with case-insensitive BBL suffixes."""
+    root_path = PurePosixPath(root)
+    stems = {root_path.with_suffix('').as_posix(), root_path.stem}
+    suffixes = ('.bbl', '.bbl.tex', '.bbl.bib') if converted else ('.bbl',)
+    return sorted(name for name in names if any(
+        name.lower().endswith(suffix) and name[:-len(suffix)] in stems
+        for suffix in suffixes
+    ))
 
 
 def _declared_tex_dependency(names, origin, raw):
@@ -545,7 +575,11 @@ class Context:
         self.flag_values = {}
         self.flag_scopes = []
         self.root, self.includeonly = None, None
-        self.printbibliography_active = False
+        self.bibliography_active = False
+        self.missing_bibliography_resource = False
+        self.supplemental_bib_files = set()
+        self.unresolved_conditionals = []
+        self.deferred_chars = 0
 
     def warn(self, code, origin='', detail=''):
         if self.root is None and origin in self.names:
@@ -594,6 +628,8 @@ class Context:
         candidates = {self.asset_aliases.get(name, name) for name in candidates}
         if not candidates:
             missing_code = 'MISSING_BIB_RESOURCE' if suffix == '.bib' else 'MISSING_DEPENDENCY'
+            if safe and suffix == '.bib':
+                self.missing_bibliography_resource = True
             self.warn(missing_code if safe else 'UNSAFE_PATH', origin, raw)
             return None
         if len(candidates) > 1:
@@ -621,23 +657,33 @@ class Context:
             self.warn(getattr(exc, 'code', 'BBL_READ_FAILED'), origin, str(exc))
 
     def attach_root_bbl(self):
-        """Attach the compilation root's .bbl, not arbitrary unused files."""
+        """Find the compilation root's raw or converted BBL."""
         original = next((name for name, derived in self.asset_aliases.items() if derived == self.root), self.root)
         root_path = PurePosixPath(original)
-        candidates = {str(root_path.with_suffix('.bbl'))}
-        if root_path.parent != PurePosixPath('.'):
-            candidates.add(root_path.stem + '.bbl')
-        if self.printbibliography_active:
-            candidates |= {p + suffix for p in tuple(candidates) for suffix in ('.bib', '.tex')}
-        found = sorted(candidates & self.names)
+        candidates = set(root_bbl_paths(original, self.names, converted=self.bibliography_active))
+        if self.bibliography_active:
+            candidates.update(self.asset_aliases[p] for p in root_bbl_paths(original, self.asset_aliases))
+        found = sorted(candidates)
+        if any(path in self.bibs for path in found):
+            return
         if len(found) > 1:
-            if self.equivalent_bbl_resources(found):
-                preferred = str(root_path.with_suffix('.bbl'))
-                self._load_bbl(preferred if preferred in found else found[0], self.root)
-            else:
+            if not self.equivalent_bbl_resources(found):
                 self.warn('AMBIGUOUS_BBL_RESOURCE', self.root, ', '.join(found))
-        elif found:
-            self._load_bbl(found[0], self.root)
+                return
+        if found:
+            preferred = str(root_path.with_suffix('.bbl'))
+            path = preferred if preferred in found else found[0]
+            if self.bibs and not self.missing_bibliography_resource:
+                self.supplemental_bib_files.add(path)
+            self._load_bbl(path, self.root)
+
+    def _defer_conditional(self, origin, text):
+        self.deferred_chars += len(text)
+        if self.deferred_chars > MAX_OUTPUT_CHARS:
+            raise GatheringError('OUTPUT_SIZE_LIMIT', origin)
+        index = len(self.unresolved_conditionals)
+        self.unresolved_conditionals.append({'source': origin, 'latex': text})
+        return f'\0{index}\0'
 
     def expand(self, name, stack=(), *, subfile=False):
         if name in stack:
@@ -661,6 +707,7 @@ class Context:
         return self.expand_text(text, name, (*stack, name))
 
     def _bibliography_resources(self, origin, payload):
+        self.bibliography_active = True
         for raw in payload.split(','):
             target = self.resolve(origin, raw, '.bib')
             if target is None:
@@ -677,11 +724,15 @@ class Context:
     def _subfile_bibliography(self, preamble, origin, depth=0):
         if depth > MAX_DEPTH:
             raise GatheringError('NESTING_LIMIT', origin)
-        for _, _, kind, payload in events(preamble):
+        for start, end, kind, payload in events(preamble):
             if kind in ('bibliography', 'addbibresource'):
                 self._bibliography_resources(origin, payload)
-            elif kind == 'conditional' and payload is not None:
-                self._subfile_bibliography(payload, origin, depth + 1)
+            elif kind == 'conditional':
+                if payload is None:
+                    self.warn('UNRESOLVED_CONDITIONAL', origin)
+                    self._defer_conditional(origin, preamble[start:end])
+                else:
+                    self._subfile_bibliography(payload, origin, depth + 1)
 
     def expand_text(self, text, origin, stack, depth=0):
         if depth > MAX_DEPTH: raise GatheringError('NESTING_LIMIT', origin)
@@ -691,7 +742,9 @@ class Context:
             if kind == 'definition':
                 if DIRECTIVES.search(payload): self.warn('DEFERRED_MACRO_DIRECTIVE', origin)
             elif kind == 'conditional':
-                if payload is None: self.warn('UNRESOLVED_CONDITIONAL', origin)
+                if payload is None:
+                    self.warn('UNRESOLVED_CONDITIONAL', origin)
+                    replacement = self._defer_conditional(origin, replacement)
                 else: replacement = self.expand_text(payload, origin, stack, depth + 1)
             elif kind == 'endinput':
                 replacement = payload
@@ -700,6 +753,10 @@ class Context:
                 replacement = payload
             elif kind == 'unsupported':
                 self.warn(payload, origin)
+                if payload == 'UNTERMINATED_CONDITIONAL':
+                    replacement = self._defer_conditional(origin, replacement)
+            elif kind == 'printbibliography':
+                self.bibliography_active = True
             elif kind in ('subfile', 'subfileinclude'):
                 if kind in self.non_conditionals:
                     self.warn('UNSUPPORTED_SUBFILE', origin, 'command redefined by source')
@@ -708,8 +765,6 @@ class Context:
                 if target is not None:
                     expanded = self.expand(target, stack, subfile=True)
                     if expanded is not None: replacement = expanded
-            elif kind == 'printbibliography':
-                self.printbibliography_active = True
             elif kind == 'includeonly':
                 if any(c in payload for c in '\\#$'):
                     self.warn('DYNAMIC_INCLUDEONLY', origin)
@@ -830,7 +885,7 @@ def _gather_source(source: SourceVersion, selected_root=None, root_reviews=None)
     Root ambiguity is failed. Recoverable dependencies produce partial output
     with original unresolved commands retained and contextual warning codes.
     """
-    result = GatheredDocument(source.arxiv_id, source.version, None, '', [], {}, 'failed')
+    result = GatheredCompilation(source.arxiv_id, source.version, None, '', [], {}, 'failed')
     context = None
     try:
         require_arxiv_id(source.arxiv_id); require_version(source.version)
@@ -901,8 +956,19 @@ def _gather_source(source: SourceVersion, selected_root=None, root_reviews=None)
                 context.warn('ROOT_SELECTED_BY_DEPENDENCY_GRAPH', context.root,
                              'candidates=' + ', '.join(original_roots))
         result.root_file = context.root
-        result.latex = context.expand(context.root) or ''
+        expanded = context.expand(context.root) or ''
+        if len(expanded) + context.deferred_chars > MAX_OUTPUT_CHARS:
+            raise GatheringError('OUTPUT_SIZE_LIMIT', context.root)
+        result.latex = expanded
+        if context.unresolved_conditionals:
+            markers = re.compile(r'\x00(\d+)\x00')
+            result.unresolved_conditionals = context.unresolved_conditionals
+            result.latex = markers.sub(
+                lambda m: context.unresolved_conditionals[int(m[1])]['latex'], expanded
+            )
+            result.active_latex = markers.sub(' ', expanded)
         context.attach_root_bbl()
+        result.supplemental_bib_files = context.supplemental_bib_files
         result.included_files, result.bib_files = context.included, context.bibs
         result.warnings = context.warnings
         result.status = 'partial' if result.warnings else 'ok'

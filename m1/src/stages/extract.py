@@ -9,9 +9,9 @@ import gzip
 import os
 import pathlib
 import re
-import sys
 import tarfile
 import tempfile
+import zipfile
 from dataclasses import dataclass
 
 from ..utils.common import (EMPTY, FAILED, OK, SKIPPED, Stopwatch, read_json, write_json_atomic)
@@ -153,7 +153,7 @@ def _stage_target(stage, name, directories):
 
 
 def _extract_tar(payload, stage, limits, *, inventory, source_suffixes, source_names,
-                 optional_suffixes, select_extra, extra_candidate):
+                 optional_suffixes, select_extra, extra_candidate, optional_asset_valid):
     total = core_bytes = staged_bytes = 0
     files, seen, optional = set(), {}, {}
     directories = {str(stage)}
@@ -239,9 +239,11 @@ def _extract_tar(payload, stage, limits, *, inventory, source_suffixes, source_n
                 if not core:
                     row['source_like'] = bool(_is_tex(head) or (
                         b'\0' not in head and _BIB.search(head)))
-                    eligible = suffix in optional_suffixes or (
-                        select_extra is not None and
-                        (extra_candidate is None or extra_candidate(name, head)))
+                    supported_suffix = suffix in optional_suffixes
+                    wanted = supported_suffix or select_extra is not None
+                    eligible = wanted and (extra_candidate is None or extra_candidate(name, head))
+                    if supported_suffix and not eligible:
+                        row.update(reason='non_text_optional_asset', source_like=False)
                     if eligible:
                         if member.size > optional_limit:
                             row.update(reason='oversize_optional_asset', size_limit='per_file')
@@ -261,19 +263,23 @@ def _extract_tar(payload, stage, limits, *, inventory, source_suffixes, source_n
                         actual = len(head) + _copy(source, dest, remaining)
                     staged_bytes += actual
             if actual != member.size:
-                raise CrawlError(f"truncated archive entry: {name}", CORRUPT_SOURCE)
+                raise tarfile.ReadError(f"truncated archive entry: {name}")
             if core:
                 core_bytes += actual
                 files.add(name)
                 row.update(disposition='retained', reason='selected_source_asset')
     candidates = set()
     for name, (scratch, row) in optional.items():
+        supported_suffix = row['suffix'] in optional_suffixes
+        if supported_suffix and optional_asset_valid and not optional_asset_valid(scratch):
+            row.update(reason='non_text_optional_asset', source_like=False)
+            continue
         target = _stage_target(stage, name, directories)
         if target is None:
             row.update(reason='unsafe_entry_skipped', source_like=False)
             continue
         scratch.rename(target)
-        if row['suffix'] in optional_suffixes:
+        if supported_suffix:
             files.add(name)
             row.update(disposition='retained', reason='selected_source_asset')
         else:
@@ -307,10 +313,57 @@ def _is_pdf_archive(path):
         return False
 
 
-def _gzip_size(path):
-    """Decompressed size, counted in chunks without storing anything."""
+def _gzip_size(path, limit):
+    """Count decompressed bytes up to the run's measurement limit."""
     with gzip.open(path, "rb") as source:
-        return _copy(source, None, sys.maxsize)
+        return _copy(source, None, limit)
+
+
+class _ZipDirectoryReader:
+    """Cap ZIP central-directory reads while identifying an Office document."""
+
+    def __init__(self, handle, size, limit):
+        self.handle, self.size, self.limit = handle, size, limit
+
+    def read(self, size=-1):
+        if size < 0:
+            size = self.size - self.tell()
+        if size > self.limit:
+            raise CrawlError("ZIP directory exceeds inspection limit", UNSUPPORTED_FORMAT)
+        return self.handle.read(size)
+
+    def seek(self, *args):
+        return self.handle.seek(*args)
+
+    def tell(self):
+        return self.handle.tell()
+
+    def seekable(self):
+        return True
+
+
+def _docx_size(path, size, limits):
+    """Measure a recognized DOCX from directory metadata without unzipping it."""
+    with path.open("rb") as raw:
+        reader = _ZipDirectoryReader(raw, size, min(8 * 2**20, (limits.max_members + 64) * 1024))
+        try:
+            with zipfile.ZipFile(reader) as archive:
+                entries = archive.infolist()
+                if len(entries) > limits.max_members:
+                    raise CrawlError("ZIP has too many members to inspect", UNSUPPORTED_FORMAT)
+                names = {entry.filename for entry in entries}
+                required = {"[Content_Types].xml", "_rels/.rels", "word/document.xml"}
+                if not required <= names or any(name.lower().endswith(('.tex', '.bib', '.bbl')) for name in names):
+                    return None
+                content_types = archive.getinfo("[Content_Types].xml")
+                if content_types.file_size > 65536:
+                    return None
+                marker = b"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+                if marker in archive.read(content_types):
+                    return sum(entry.file_size for entry in entries)
+        except (zipfile.BadZipFile, RuntimeError):
+            return None
+    return None
 
 
 def _same_output(existing, staged, files):
@@ -337,7 +390,7 @@ def _same_output(existing, staged, files):
 
 def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=False,
                    source_suffixes=None, source_names=(), optional_suffixes=(),
-                   select_extra=None, extra_candidate=None):
+                   select_extra=None, extra_candidate=None, optional_asset_valid=None):
     """Return extraction fields plus output_path/message, without writing a manifest.
 
     Existing nonempty output is never replaced. reuse_existing permits recovery
@@ -373,12 +426,26 @@ def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=Fals
             with archive_path.open("rb") as source:
                 head = source.read(65536)
             compressed = head.startswith(b"\x1f\x8b")
+            docx_size = _docx_size(archive_path, size, limits) if head.startswith(b"PK\x03\x04") else None
             if pdf_only:
                 result["source_format"] = "gz" if compressed else "pdf"
                 files, kept = [], 0
-                total = _gzip_size(archive_path) if compressed else size
+                try:
+                    total = _gzip_size(archive_path, limits.max_unpacked_bytes) if compressed else size
+                except CrawlError:
+                    # The PDF prefix was recognized. Stop measuring rather
+                    # than spending unbounded time on a filtered payload.
+                    total = None
+                    result['size_measurement_limited'] = True
                 result['asset_inventory'].append(dict(path='<pdf-only-source>', bytes=total,
-                    suffix='.pdf', disposition='filtered', reason='pdf_only_source', source_like=False))
+                    suffix='.pdf', disposition='filtered',
+                    reason='pdf_measurement_limit' if total is None else 'pdf_only_source',
+                    source_like=False))
+            elif docx_size is not None:
+                result["source_format"] = "docx"
+                files, total, kept = [], docx_size, 0
+                result['asset_inventory'].append(dict(path='<docx-source>', bytes=total,
+                    suffix='.docx', disposition='filtered', reason='docx_only_source', source_like=False))
             else:
                 if compressed:
                     result["source_format"] = "gz"
@@ -397,9 +464,9 @@ def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=Fals
                             payload, stage, limits, inventory=result['asset_inventory'],
                             source_suffixes=source_suffixes, source_names=source_names,
                             optional_suffixes=optional_suffixes, select_extra=select_extra,
-                            extra_candidate=extra_candidate)
+                            extra_candidate=extra_candidate, optional_asset_valid=optional_asset_valid)
                     elif head[257:262] == b"ustar":
-                        raise CrawlError("corrupt tar header", CORRUPT_SOURCE)
+                        raise tarfile.ReadError("corrupt tar header")
                     elif _is_tex(head):
                         result["source_format"] = "gz" if compressed else "tex"
                         with (stage / "main.tex").open("wb") as dest:
@@ -417,7 +484,7 @@ def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=Fals
                         while payload.read(1024 * 1024):
                             pass
 
-            result['archive_scan_complete'] = True
+            result['archive_scan_complete'] = total is not None
             has_tex = any(pathlib.PurePosixPath(f).suffix.lower() == ".tex" for f in files)
             if output_dir.exists() and any(output_dir.iterdir()):
                 if not _same_output(output_dir, stage, files):
@@ -433,6 +500,8 @@ def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=Fals
                                 else NOT_FOUND if isinstance(exc, FileNotFoundError)
                                 else CORRUPT_SOURCE)
         result["message"] = str(exc)[:300]
+        if isinstance(exc, (EOFError, gzip.BadGzipFile, tarfile.ReadError)):
+            result['archive_integrity_failed'] = True
     return result
 
 
@@ -441,7 +510,10 @@ def _completed_source(manifest, source_dir):
     try:
         if manifest.get('source_asset_policy')=='preserve-convert-v1':
             audit=read_json(safe_path(source_dir.parent,'source_assets_audit.json'))
-            if (not isinstance(audit,dict) or not audit.get('archive_scan_complete')
+            limited_pdf = (isinstance(audit, dict) and manifest.get('extract_status') == EMPTY
+                           and manifest.get('source_format') == 'gz'
+                           and (audit.get('extraction') or {}).get('size_measurement_limited') is True)
+            if (not isinstance(audit,dict) or (not audit.get('archive_scan_complete') and not limited_pdf)
                     or audit.get('arxiv_id')!=manifest.get('arxiv_id')
                     or audit.get('version')!=manifest.get('version')
                     or audit.get('policy')!=manifest['source_asset_policy']
@@ -459,6 +531,17 @@ def _completed_source(manifest, source_dir):
             return False
         if manifest["extract_status"] == EMPTY and manifest.get("error_code") != NO_TEX_SOURCE:
             return False
+        if 'm1_source_files' in manifest:
+            m1_dir = safe_path(source_dir.parent, 'm1_source')
+            m1_files = manifest['m1_source_files']
+            if not isinstance(m1_files, list) or len(m1_files) != len(set(m1_files)):
+                return False
+            m1_paths = [safe_path(m1_dir, name) for name in m1_files]
+            if (not m1_dir.is_dir()
+                    or any(not p.is_file() or p.suffix.lower() not in {'.tex', '.bib', '.bbl'}
+                           for p in m1_paths)
+                    or sum(p.stat().st_size for p in m1_paths) != manifest.get('m1_source_bytes')):
+                return False
         return (source_dir.is_dir() and manifest.get("kept_source_bytes") ==
                 sum(p.stat().st_size for p in paths))
     except (KeyError, TypeError, ValueError, OSError):
@@ -523,7 +606,8 @@ def extract_version(cfg, arxiv_id, version):
                 "unpacked_total_bytes", "kept_source_bytes", "error_code"):
         if key not in {"source_format", "archive_bytes"} or result[key] is not None:
             manifest[key] = result[key]
-    for key in ('source_asset_policy', 'source_asset_audit', 'recovery_bibliography_warnings'):
+    for key in ('source_asset_policy', 'source_asset_audit', 'recovery_bibliography_warnings',
+                'archive_integrity_failed', 'm1_source_files', 'm1_source_bytes'):
         if key in result:
             manifest[key] = result[key]
     write_json_atomic(path, manifest)

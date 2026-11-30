@@ -126,6 +126,69 @@ def test_source_audit_partial_scan_survives_malformed_archive(tmp_path):
     assert not (paper/'versions/v1/source').exists()
 
 
+@pytest.mark.parametrize("bbl,derived", [
+    (BBL, "main.bbl.tex"),
+    (r'\entry{x}{article}{}\field{title}{A Real Work Title}\endentry', "main.bbl.bib"),
+])
+@pytest.mark.parametrize("suffix", [".bbl", ".BBL"])
+def test_preserved_root_bbl_resolves_bibliography_declared_in_child(tmp_path, bbl, derived, suffix):
+    cfg, _, _ = setup(tmp_path, {
+        "main.tex": br'\documentclass{article}\begin{document}Text \cite{x}.\input{child}\end{document}',
+        "child.tex": br'\bibliography{refs}',
+        "main" + suffix: bbl.encode(),
+    })
+    manifest = extract_version(cfg, IDENTITY, 1)
+    assert derived.replace(".bbl", suffix) in manifest["source_files"]
+    result = process_publication_detailed(tmp_path / "offline", IDENTITY)
+    assert [row["citation_key"] for row in result.bibtex] == ["x"]
+    assert result.version_status[0]["missing_citation_keys"] == []
+    assert result.version_status[0]["status"] == "ok", result.warnings
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_native_bibliography_does_not_gain_unrelated_root_bbl_entries(tmp_path, nested):
+    directive = br'\bibliography{refs}'
+    main = br'\documentclass{article}\begin{document}Text \cite{x}.' + (
+        br'\input{child}' if nested else directive
+    ) + br'\end{document}'
+    files = {
+        "main.tex": main,
+        "refs.bib": b"@article{x,title={A relevant work}}",
+        "main.bbl": b"\\bibitem{stale} An unrelated work.",
+    }
+    if nested:
+        files["child.tex"] = directive
+    cfg, _, _ = setup(tmp_path, files)
+    extract_version(cfg, IDENTITY, 1)
+    result = process_publication_detailed(tmp_path / "offline", IDENTITY)
+    assert [row["citation_key"] for row in result.bibtex] == ["x"]
+
+
+def test_strict_m1_source_preserves_original_tex_and_excludes_support_binary(tmp_path):
+    tex = MAIN.encode()
+    cfg, paper, _ = setup(tmp_path, {
+        "main.tex": tex,
+        "main.bbl": BBL.encode(),
+        "sections/body.inc": b"Supporting text.",
+        "fake.txt": b"\x89PNG\r\n\x1a\n\0",
+        "late-binary.sty": b"x" * 65536 + b"\0",
+    })
+    manifest = extract_version(cfg, IDENTITY, 1)
+    version = paper / "versions/v1"
+    assert manifest["m1_source_files"] == ["main.bbl", "main.tex"]
+    assert manifest["m1_source_bytes"] == len(tex) + len(BBL.encode())
+    assert (version / "m1_source/main.tex").read_bytes() == tex
+    assert (version / "m1_source/main.bbl").read_text() == BBL
+    assert (version / "original_assets/sections/body.inc").is_file()
+    assert not (version / "m1_source/sections/body.inc").exists()
+    audit = read_json(version / "source_assets_audit.json")
+    for name in ("fake.txt", "late-binary.sty"):
+        assert not (version / "original_assets" / name).exists()
+        assert any(row["path"] == name and row["reason"] == "non_text_optional_asset"
+                   for row in audit["inventory"])
+    assert extract_version(cfg, IDENTITY, 1) == manifest
+
+
 @pytest.mark.parametrize("assets,size_mib", [
     (["results.txt"], 70),
     (["custom.sty"], 70),

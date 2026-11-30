@@ -301,9 +301,10 @@ EXPECTED: dict[str, dict] = {
             "h1": ("section", "S"),
             "p1": ("paragraph", "Yes. Yes."),
             "s1": ("sentence", "Yes."),
+            "s2": ("sentence", "Yes."),
         },
         "hierarchy": [(1, "h1", "root1", 1), (1, "p1", "h1", 2),
-                      (1, "s1", "p1", 3), (1, "s1", "p1", 4)],
+                      (1, "s1", "p1", 3), (1, "s2", "p1", 4)],
     },
     "tv4_sentence_two_parents": {
         "elements": {
@@ -314,10 +315,11 @@ EXPECTED: dict[str, dict] = {
             "s2": ("sentence", "Dup."),
             "p2": ("paragraph", "P2 text. Dup."),
             "s3": ("sentence", "P2 text."),
+            "s4": ("sentence", "Dup."),
         },
         "hierarchy": [(1, "h1", "root1", 1), (1, "p1", "h1", 2), (1, "s1", "p1", 3),
                       (1, "s2", "p1", 4), (1, "p2", "h1", 5), (1, "s3", "p2", 6),
-                      (1, "s2", "p2", 7)],
+                      (1, "s4", "p2", 7)],
     },
     "tv4_status_mix": {
         "elements": {

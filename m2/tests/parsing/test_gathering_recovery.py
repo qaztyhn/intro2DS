@@ -1,5 +1,7 @@
 """Recovery cases observed in the four-range corpus audit."""
 
+import pytest
+
 from m2.src.parsing.contracts import SourceVersion
 from m2.src.parsing.gathering import Context, gather_source, root_count
 
@@ -75,6 +77,37 @@ def test_local_assignment_does_not_leak_past_group(tmp_path):
                     r'\ifdraft BAD\else Final\fi\end{document}'}))
     assert result.status == 'ok', result.warnings
     assert 'Local' in result.latex and 'Final' in result.latex and 'BAD' not in result.latex
+
+
+@pytest.mark.parametrize("assignment,expected", [
+    (r"\drafttrue", "right.tex"),
+    (r"\global\drafttrue", "wrong.tex"),
+])
+def test_boolean_assignment_in_environment_uses_latex_group_scope(tmp_path, assignment, expected):
+    result = gather_source(source(tmp_path, {
+        "main.tex": (r"\documentclass{article}\newif\ifdraft\begin{document}"
+                     r"\begin{quote}\input{option}\end{quote}"
+                     r"\ifdraft\input{wrong}\else\input{right}\fi\end{document}"),
+        "option.tex": assignment,
+        "wrong.tex": "WRONG",
+        "right.tex": "RIGHT",
+    }))
+    assert result.status == "ok", result.warnings
+    assert result.included_files == ["main.tex", "option.tex", expected]
+
+
+def test_unknown_global_assignment_cannot_choose_branch_after_environment(tmp_path):
+    result = gather_source(source(tmp_path, {
+        "main.tex": (r"\documentclass{article}\newif\ifdraft\begin{document}"
+                     r"\begin{quote}\ifunknown\global\drafttrue\fi\end{quote}"
+                     r"\ifdraft\input{wrong}\else\input{right}\fi\end{document}"),
+        "wrong.tex": "WRONG",
+        "right.tex": "RIGHT",
+    }))
+    assert result.status == "partial"
+    assert result.included_files == ["main.tex"]
+    assert r"\ifdraft\input{wrong}\else\input{right}\fi" in result.latex
+    assert any("UNRESOLVED_CONDITIONAL" in warning for warning in result.warnings)
 
 
 def test_unknown_condition_does_not_choose_branch_from_stale_boolean(tmp_path):

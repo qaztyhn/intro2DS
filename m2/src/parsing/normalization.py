@@ -30,34 +30,45 @@ _LAYOUT = re.compile(
     r"toprule|midrule|bottomrule|hline|smallskip|medskip|bigskip)"
     r"(?![A-Za-z])\s*"
 )
-_CITATION_COMMANDS = (
+_CITATION_COMMANDS = frozenset({
     "citeyearpar", "citeauthor", "supercite", "parencite", "autocite",
     "textcite", "footcite", "citealp", "citealt", "citeyear",
-    "citet", "citep", "nocite", "cite", "Citet", "Citep", "Cite",
-)
-_CITATION = re.compile(
-    r"\\(?:" + "|".join(_CITATION_COMMANDS) + r")\*?(?![A-Za-z])"
-)
-# Display-math environments recognized by the M2 normalizer. Multi-row
-# environments retain their environment type (and optional *), because an
-# equation wrapper would change per-row numbering and label semantics.
-_DISPLAY_ENVS = frozenset({
+    "citet", "citep", "nocite", "cite", "citefield", "citename", "citelist",
+    "smartcite",
+})
+_MULTICITE_COMMANDS = frozenset({
+    "cites", "parencites", "textcites", "autocites", "footcites", "footcitetexts",
+    "supercites", "smartcites",
+})
+_CITATION_LIKE = re.compile(r"\\([A-Za-z]*[Cc]ite[A-Za-z]*)\*?(?![A-Za-z])")
+# Display-math environments recognized by the M2 normalizer.
+DISPLAY_MATH_ENVIRONMENTS = frozenset({
     "equation", "equation*", "displaymath", "align", "align*",
     "flalign", "flalign*", "alignat", "alignat*", "gather", "gather*",
-    "multline", "multline*", "eqnarray", "eqnarray*",
+    "multline", "multline*", "eqnarray", "eqnarray*", "IEEEeqnarray", "IEEEeqnarray*",
 })
 _ENV_TAG = re.compile(r"\\(begin|end)\s*\{([A-Za-z]+\*?)\}") 
 _DISPLAY_START = re.compile(
     r"\$\$|\\\[|\\begin\s*\{(?:"
-    + "|".join(re.escape(name) for name in sorted(_DISPLAY_ENVS, key=len, reverse=True))
+    + "|".join(re.escape(name) for name in sorted(DISPLAY_MATH_ENVIRONMENTS, key=len, reverse=True))
     + r")\}"
 )
 _INLINE_MATH_ENV = re.compile(r"\\begin\s*\{math\}")
 _MATH_TEXT_ARG = re.compile(
-    r"\\(?:text|mbox|textrm|textsf|texttt|textnormal|operatorname\*?)\s*(?=\{)"
+    r"\\(?:text|mbox|textrm|textsf|texttt|textnormal|operatorname\*?|"
+    r"tag\*?|label|intertext|shortintertext|hbox|detokenize)\s*(?=\{)"
 )
+_ROW_LAYOUT = re.compile(r"\\\\|&|\\(?:intertext|shortintertext|displaybreak|raisetag)\b")
+_SINGLE_ROW_DISPLAYS = {"align", "align*", "gather", "gather*"}
+_MATH_GROUP_OR_OPERATOR = re.compile(r"[{}=+<>-]")
 
-_VERBATIM_ENV_START = re.compile(r"\\begin\{(verbatim\*?|lstlisting|minted)\}")
+VERBATIM_ENVIRONMENTS = frozenset({"verbatim", "verbatim*", "Verbatim", "Verbatim*",
+                                   "lstlisting", "minted"})
+_VERBATIM_ENV_START = re.compile(
+    r"\\begin\s*\{("
+    + "|".join(re.escape(name) for name in sorted(VERBATIM_ENVIRONMENTS))
+    + r")\}"
+)
 
 
 def _matching_group_end(text: str, start: int, opening: str, closing: str) -> int | None:
@@ -94,6 +105,8 @@ def _is_escaped(text: str, pos: int) -> bool:
 
 def _protect_verbatim(content: str) -> tuple[str, dict[str, str]]:
     """Shield code-like spans so cleanup cannot change their literal content."""
+    if r"\verb" not in content and r"\begin" not in content:
+        return content, {}
     prefix = "__M2_VERBATIM_"
     while prefix in content:
         prefix = "_" + prefix
@@ -103,7 +116,7 @@ def _protect_verbatim(content: str) -> tuple[str, dict[str, str]]:
     while i < len(content):
         end = -1
         match = _VERBATIM_ENV_START.match(content, i)
-        if match:
+        if match and not _is_escaped(content, i):
             env = match.group(1)
             end_marker = rf"\end{{{env}}}"
             closing = content.find(end_marker, match.end())
@@ -204,47 +217,81 @@ def build_key_resolver(mapping: dict[str, str]) -> Callable[[str], str | None]:
     return resolve
 
 
+def _skip_notes(content: str, cursor: int, opening: str, closing: str) -> int:
+    while cursor < len(content) and content[cursor].isspace():
+        cursor += 1
+    while cursor < len(content) and content[cursor] == opening:
+        end = _matching_group_end(content, cursor, opening, closing)
+        if end is None:
+            break
+        cursor = end
+        while cursor < len(content) and content[cursor].isspace():
+            cursor += 1
+    return cursor
+
+
+def _citation_arguments(content: str):
+    """Yield key groups. BibLaTeX plural commands may repeat the note/key pair."""
+    position = 0
+    for match in _CITATION_LIKE.finditer(content):
+        if match.start() < position or _is_escaped(content, match.start()):
+            continue
+        command = match[1].casefold()
+        if command in {"bstctlcite", "citestyle"}:
+            continue
+        multiple = command in _MULTICITE_COMMANDS
+        cursor = match.end()
+        if multiple:
+            cursor = _skip_notes(content, cursor, "(", ")")
+        while True:
+            cursor = _skip_notes(content, cursor, "[", "]")
+            end = _matching_group_end(content, cursor, "{", "}")
+            if end is None:
+                break
+            position = end
+            yield command, cursor + 1, end - 1
+            if not multiple:
+                break
+            cursor = end
+
+
+def cited_keys(content: str) -> set[str]:
+    """Read the keys written in the output, including citation-like macros."""
+    if not _CITATION_LIKE.search(content):
+        return set()
+    if r"\verb" in content or r"\begin" in content:
+        content, _ = _protect_verbatim(content)
+    keys = set()
+    for command, start, end in _citation_arguments(content):
+        arguments = {key.strip() for key in content[start:end].split(",")}
+        arguments.discard("")
+        if command == "nocite":
+            arguments.discard("*")
+        keys.update(arguments)
+    return keys
+
+
 def normalize_citations(
     content: str,
     citation_mapping: Mapping[str, str] | None = None,
     *,
     citation_resolver: Callable[[str], str | None] | None = None,
 ) -> str:
-    """Map cite keys to canonical keys, preserving command/options/order.
-
-    Supports optional square-bracket arguments and simple multi-key commands.
-    Unknown keys are left intact; duplicate canonical keys within a single
-    command are emitted once in first-seen order. Bibliography parsing and key
-    collision resolution belong to TV3, not to this function.
-    """
-    mapping = citation_mapping or {}
-    # Build a resolver only when a valid citation command is encountered.
-    # Most hierarchy nodes have no citations, so the common path must not
-    # rebuild a folded index for every sentence/paragraph.
+    """Map the keys of supported cite commands, preserving options and order."""
+    if not _CITATION_LIKE.search(content):
+        return content
+    verbatim = {}
+    if r"\verb" in content or r"\begin" in content:
+        content, verbatim = _protect_verbatim(content)
     resolve = citation_resolver
     result: list[str] = []
     pos = 0
-    for match in _CITATION.finditer(content):
-        if match.start() < pos or _is_escaped(content, match.start()):
-            continue
-        cursor = match.end()
-        while cursor < len(content) and content[cursor].isspace():
-            cursor += 1
-        while cursor < len(content) and content[cursor] == "[":
-            end = _matching_group_end(content, cursor, "[", "]")
-            if end is None:
-                break
-            cursor = end
-            while cursor < len(content) and content[cursor].isspace():
-                cursor += 1
-        if cursor >= len(content) or content[cursor] != "{":
-            continue
-        end = _matching_group_end(content, cursor, "{", "}")
-        if end is None:
+    for command, start, end in _citation_arguments(content):
+        if command not in _CITATION_COMMANDS and command not in _MULTICITE_COMMANDS:
             continue
         if resolve is None:
-            resolve = build_key_resolver(dict(mapping))
-        original_keys = content[cursor + 1:end - 1].split(",")
+            resolve = build_key_resolver(dict(citation_mapping or {}))
+        original_keys = content[start:end].split(",")
         canonical: list[str] = []
         seen: set[str] = set()
         for key in original_keys:
@@ -257,12 +304,11 @@ def normalize_citations(
                 seen.add(mapped)
         # Preserve \cite[notes]{...} and its exact options. Only the keys
         # inside the mandatory group are changed.
-        result.append(content[pos:cursor + 1])
+        result.append(content[pos:start])
         result.append(",".join(canonical))
-        result.append("}")
         pos = end
     result.append(content[pos:])
-    return "".join(result)
+    return _restore_verbatim("".join(result), verbatim)
 
 
 def normalize_inline_math(content: str) -> str:
@@ -370,13 +416,40 @@ def _normalize_math_body(body: str) -> str:
     return _restore_verbatim(body, text_parts)
 
 
+def normalize_formula(body: str) -> str:
+    """Standardize simple operator spacing outside protected macro arguments."""
+    body, text_parts = _math_text_protect(body)
+    body = re.sub(r"\s+", " ", body).strip()
+    depth = cursor = 0
+    pieces = []
+    for match in _MATH_GROUP_OR_OPERATOR.finditer(body):
+        position = match.start()
+        if _is_escaped(body, position):
+            continue
+        token = match[0]
+        if token == "{":
+            depth += 1
+        elif token == "}":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            prefix = body[cursor:position].rstrip()
+            pieces.append(prefix)
+            if not prefix.endswith("&"):
+                pieces.append(" ")
+            pieces.extend((token, " "))
+            cursor = position + 1
+    pieces.append(body[cursor:].lstrip())
+    normalized = re.sub(r"\s+", " ", "".join(pieces)).strip()
+    return _restore_verbatim(normalized, text_parts)
+
+
 def normalize_block_math(content: str) -> str:
-    r"""Canonicalize display math without changing multi-row semantics.
+    r"""Canonicalize equivalent display math as equation or equation*.
 
     $$...$$, \\[...\\], and displaymath are unnumbered, and become
-    equation*. Existing equation/equation* preserve their number status.
-    align, gather, multline, flalign, alignat, and eqnarray (including * forms)
-    preserve their own environment so multiple numbering/labels remain valid.
+    equation*. A single align/gather row without alignment is an equation
+    with the same numbering policy. Structured displays retain their
+    environment, row boundaries, labels and per-row numbering.
     Whitespace outside text-mode math groups is collapsed deterministically.
     Unbalanced or unsupported environments are preserved intact.
     """
@@ -392,8 +465,10 @@ def normalize_block_math(content: str) -> str:
             close = _matching_environment_end(content, match)
             if close is None:
                 continue
-            body = _normalize_math_body(content[match.end():close.start()])
+            body = normalize_formula(content[match.end():close.start()])
             canonical_env = "equation*" if env == "displaymath" else env
+            if env in _SINGLE_ROW_DISPLAYS and body and not _ROW_LAYOUT.search(body):
+                canonical_env = "equation*" if env.endswith("*") else "equation"
             replacement = (
                 rf"\begin{{{canonical_env}}}" + body + rf"\end{{{canonical_env}}}"
             )
@@ -402,14 +477,14 @@ def normalize_block_math(content: str) -> str:
             close_at = _next_unescaped(content, "$$", match.end())
             if close_at < 0:
                 continue
-            body = _normalize_math_body(content[match.end():close_at])
+            body = normalize_formula(content[match.end():close_at])
             replacement = r"\begin{equation*}" + body + r"\end{equation*}"
             end = close_at + 2
         else:  # \\[
             close_at = _next_unescaped(content, r"\]", match.end())
             if close_at < 0:
                 continue
-            body = _normalize_math_body(content[match.end():close_at])
+            body = normalize_formula(content[match.end():close_at])
             replacement = r"\begin{equation*}" + body + r"\end{equation*}"
             end = close_at + 2
         out.append(content[pos:match.start()])

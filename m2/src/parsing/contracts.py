@@ -32,6 +32,23 @@ class GatheredDocument:
     status: str
     warnings: list[str] = field(default_factory=list)
 
+    @property
+    def latex_for_parsing(self) -> str:
+        return self.latex
+
+
+@dataclass
+class GatheredCompilation(GatheredDocument):
+    """Gathering details used internally by the integrated pipeline."""
+
+    supplemental_bib_files: set[str] = field(default_factory=set)
+    unresolved_conditionals: list[dict[str, str]] = field(default_factory=list)
+    active_latex: str | None = None
+
+    @property
+    def latex_for_parsing(self) -> str:
+        return self.latex if self.active_latex is None else self.active_latex
+
 
 @dataclass
 class ParsedNode:

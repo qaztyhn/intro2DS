@@ -6,6 +6,8 @@ import pytest
 from m1.src.downloader.http import make_manifest
 from m2.src.parsing.bibliography import cited_keys
 from m2.src.parsing.pipeline import process_publication_detailed
+from m2.src.parsing.export import export_tables
+from m2.src.parsing.validation import validate_tables
 
 ID = '2507.01659'
 
@@ -32,6 +34,25 @@ def test_nocite_wildcard_and_bst_control_are_not_reference_keys():
     text = r'\nocite{*,Smith}\bstctlcite{IEEEexample:BSTcontrol}\cite{Missing}\citep[see]{Real}'
     assert cited_keys(text) == {'Smith', 'Missing', 'Real'}
     assert cited_keys(r'\cite{*}') == {'*'}
+
+
+def test_multicite_and_verbatim_share_the_same_output_qa(tmp_path):
+    result = run_source(
+        tmp_path,
+        r'\documentclass{article}\begin{document}Prior works '
+        r'\parencites(pre)[see]{KNOWN}[p. 2]{missing}. Example \verb|\cite{literal}|.'
+        r'\begin{Verbatim}\cite{also-literal}' "\n\n"
+        r'\cite{literal-after-blank-line}\end{Verbatim}'
+        r'\bibliography{refs}\end{document}',
+        '@article{Known,title={A cited work}}',
+    )
+    assert result.version_status[0]['missing_citation_keys'] == ['missing']
+    assert any(r'\parencites(pre)[see]{Known}[p. 2]{missing}' in r['content']
+               for r in result.elements)
+    out = tmp_path / 'tables'
+    export_tables(result.elements, result.hierarchy, result.bibtex, out)
+    issues = validate_tables(out)['counts']['issues']
+    assert issues['cite_key_missing']['total'] == 1
 
 
 def test_case_only_citation_key_does_not_make_valid_version_partial(tmp_path):

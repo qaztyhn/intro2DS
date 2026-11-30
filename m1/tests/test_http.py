@@ -268,6 +268,24 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.destination.read_bytes(), b"new")
         self.assertEqual(list(self.directory.iterdir()), [self.destination])
 
+    def test_oversize_download_stops_stream_and_preserves_destination(self):
+        self.destination.write_bytes(b"original")
+        reads = []
+
+        def chunks():
+            for chunk in (b"123", b"456", b"never consumed"):
+                reads.append(chunk)
+                yield chunk
+
+        self.get.return_value = response(chunks=chunks())
+        with self.assertRaises(http.CrawlError) as failure:
+            http.download_file(URL, self.destination, max_bytes=5)
+        self.assertEqual(failure.exception.error_code, http.SOURCE_ARCHIVE_TOO_LARGE)
+        self.assertEqual(reads, [b"123", b"456"])
+        self.get.assert_called_once()
+        self.assertEqual(self.destination.read_bytes(), b"original")
+        self.assertEqual(list(self.directory.iterdir()), [self.destination])
+
     def test_download_retries_transient_statuses(self):
         for status in http.RETRY_STATUS_CODES:
             with self.subTest(status=status):

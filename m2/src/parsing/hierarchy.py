@@ -11,7 +11,10 @@ import re
 from dataclasses import dataclass
 
 from .contracts import GatheredDocument, ParsedDocument, ParsedNode
-from .normalization import build_key_resolver, normalize_content, strip_latex_comments
+from .normalization import (
+    DISPLAY_MATH_ENVIRONMENTS, VERBATIM_ENVIRONMENTS, _protect_verbatim, _restore_verbatim,
+    build_key_resolver, normalize_content, strip_latex_comments,
+)
 
 # Python's parser sees only known structural commands; other macros are kept.
 _COMMAND = re.compile(r"\\([A-Za-z@]+\*?|.)", re.DOTALL)
@@ -28,17 +31,6 @@ _HEADINGS = {
     "subsubsection": (5, "subsubsection"),
     "paragraph": (6, "paragraph_heading"),
     "subparagraph": (7, "subparagraph_heading"),
-}
-
-_MATH_ENVS = {
-    "equation", "equation*", "displaymath", "align", "align*",
-    "flalign", "flalign*", "alignat", "alignat*", "gather", "gather*",
-    "multline", "multline*", "eqnarray", "eqnarray*",
-    "math", "aligned", "alignedat", "gathered", "split",
-}
-
-_BLOCK_MATH = _MATH_ENVS - {
-    "math", "aligned", "alignedat", "gathered", "split"
 }
 
 _FIGURE_ENVS = {
@@ -224,6 +216,7 @@ def _sentence_parts(text: str) -> list[str]:
     abbreviations. Keep the trailing fragment even without punctuation.
     """
 
+    text, verbatim = _protect_verbatim(text)
     result: list[str] = []
     start = 0
     i = 0
@@ -297,7 +290,7 @@ def _sentence_parts(text: str) -> list[str]:
     if tail:
         result.append(tail)
 
-    return result
+    return [_restore_verbatim(fragment, verbatim) for fragment in result]
 
 
 class _Builder:
@@ -323,12 +316,16 @@ class _Builder:
         self,
         kind: str,
         content: str,
-        parent: ParsedNode | None = None
+        parent: ParsedNode | None = None,
+        *,
+        normalized: bool = False,
     ) -> ParsedNode:
         node = ParsedNode(
             f"n{self.counter:06d}",
             kind,
-            normalize_content(content, self.mapping, citation_resolver=self.citation_resolver)
+            content if normalized else normalize_content(
+                content, self.mapping, citation_resolver=self.citation_resolver
+            )
         )
 
         self.counter += 1
@@ -343,7 +340,9 @@ class _Builder:
         raw: str,
         parent: ParsedNode
     ) -> None:
-        for piece in _PARAGRAPHS.split(raw):
+        text, verbatim = _protect_verbatim(raw)
+        for piece in _PARAGRAPHS.split(text):
+            piece = _restore_verbatim(piece, verbatim)
             cleaned = normalize_content(piece, self.mapping, citation_resolver=self.citation_resolver)
 
             if not cleaned:
@@ -352,14 +351,16 @@ class _Builder:
             paragraph = self.node(
                 "paragraph",
                 cleaned,
-                parent
+                parent,
+                normalized=True,
             )
 
             for sentence in _sentence_parts(cleaned):
                 self.node(
                     "sentence",
                     sentence,
-                    paragraph
+                    paragraph,
+                    normalized=True,
                 )
 
     def list(
@@ -394,15 +395,7 @@ class _Builder:
             self.warn("LIST_WITHOUT_ITEMS")
 
         # Compose list content from item contents.
-        lst.content = normalize_content(
-            " ".join(
-                child.content
-                for child in lst.children
-                if child.content
-            ),
-            self.mapping,
-            citation_resolver=self.citation_resolver,
-        )
+        lst.content = " ".join(child.content for child in lst.children if child.content)
 
     def region(
         self,
@@ -513,7 +506,7 @@ class _Builder:
                         flush()
 
                     # Mathematical blocks become equation leaves.
-                    elif name in _BLOCK_MATH:
+                    elif name in DISPLAY_MATH_ENVIRONMENTS:
                         flush()
 
                         if skip_refs is None:
@@ -586,13 +579,7 @@ class _Builder:
                             )
 
                     # Treat inline math and code environments as text.
-                    elif name in {
-                        "math",
-                        "verbatim",
-                        "verbatim*",
-                        "lstlisting",
-                        "minted"
-                    }:
+                    elif name == "math" or name in VERBATIM_ENVIRONMENTS:
                         pending.append(env.whole)
 
                     else:
@@ -670,8 +657,9 @@ class _Builder:
 
                             active = self.node(
                                 kind,
-                                title,
-                                levels[-1][1]
+                                normalized,
+                                levels[-1][1],
+                                normalized=True,
                             )
 
                             levels.append((lvl, active))
@@ -892,15 +880,7 @@ class _Builder:
                     )
 
                     if direct_text:
-                        item.content = normalize_content(
-                            (
-                                item.content
-                                + " "
-                                + direct_text
-                            ).strip(),
-                            self.mapping,
-                            citation_resolver=self.citation_resolver,
-                        )
+                        item.content = (item.content + " " + direct_text).strip()
 
 
 def _document_body(
@@ -1000,7 +980,8 @@ def parse_hierarchy(
             warnings
         )
 
-    if not document.latex.strip():
+    latex = document.latex_for_parsing
+    if not latex.strip():
         return ParsedDocument(
             document.arxiv_id,
             document.version,
@@ -1010,7 +991,7 @@ def parse_hierarchy(
         )
 
     # Remove source comments before structural parsing.
-    source = strip_latex_comments(document.latex)
+    source = strip_latex_comments(latex)
 
     # Extract content inside \begin{document}...\end{document}.
     body = _document_body(source, warnings)
@@ -1025,7 +1006,8 @@ def parse_hierarchy(
     # Create document root.
     root = builder.node(
         "document",
-        _document_title(source, citation_mapping, citation_resolver)
+        _document_title(source, citation_mapping, citation_resolver),
+        normalized=True,
     )
 
     # Parse all child nodes.

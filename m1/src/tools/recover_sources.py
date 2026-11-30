@@ -30,7 +30,7 @@ from m1.src.stages.validation import validate_manifest
 from m1.src.utils.common import paper_key
 from m2.src.parsing.biblatex_bbl import biblatex_bbl_to_bibtex, is_biblatex_bbl, is_empty_bibliography
 from m2.src.parsing.amsrefs_bbl import amsrefs_bbl_to_bibtex, is_amsrefs_bbl
-from m2.src.parsing.gathering import events, strip_comments, root_count, _top_level_roots
+from m2.src.parsing.gathering import events, strip_comments, root_count, root_bbl_paths, _top_level_roots
 
 OPTIONAL_RECOVERY_SUFFIXES = {'.bst', '.ltx', '.latex', '.sty', '.cls', '.def', '.inc',
                               '.tikz', '.pgf', '.pdf_tex', '.eps_tex', '.txt'}
@@ -221,6 +221,14 @@ def extra_asset_candidate(name, head):
     return not head.startswith((b'%PDF-', b'\x89PNG', b'\xff\xd8\xff', b'PK\x03\x04'))
 
 
+def optional_text_asset(path):
+    try:
+        _candidate_text(path.read_bytes())
+        return True
+    except (ValueError, UnicodeError):
+        return False
+
+
 def select_extra_assets(stage, candidates):
     """Select unknown-suffix text by syntax or reachable literal dependency.
 
@@ -280,12 +288,16 @@ def convert_assets(original, source):
                 if is_biblatex_bbl(text):
                     bib, issues = biblatex_bbl_to_bibtex(text)
                     warnings.extend(f'{name}: {w}' for w in issues)
+                    if issues:
+                        record['conversion_warnings'] = issues
                     if not bib.strip():
                         raise ValueError('no convertible Biber entries')
                     target, converted, kind = name + '.bib', bib.encode('utf-8'), 'biber_to_bib'
                 elif is_amsrefs_bbl(text):
                     bib, issues = amsrefs_bbl_to_bibtex(text)
                     warnings.extend(f'{name}: {w}' for w in issues)
+                    if issues:
+                        record['conversion_warnings'] = issues
                     if not bib.strip():
                         raise ValueError('no convertible AMSRefs entries')
                     target, converted, kind = name + '.bib', bib.encode('utf-8'), 'amsrefs_to_bib'
@@ -382,9 +394,11 @@ def convert_assets(original, source):
             elif kind in {'bibliography', 'addbibresource'}:
                 names = payload.split(',')
                 resolved = [resolve(record['original'], name, '.bib') for name in names]
-                bbl_candidates = {str(PurePosixPath(record['original']).with_suffix('.bbl')),
-                                  PurePosixPath(record['original']).stem + '.bbl'}
-                bbl_found = sorted(n for n in bbl_candidates if n in mapping)
+                # M2 can evaluate resources across the actual include path.
+                # Keep BBL out of an explicit bibliography when any listed
+                # database was found. Its eligible entries are reconciled in M2.
+                bbl_found = (root_bbl_paths(record['original'], mapping)
+                             if record['original'] in roots and not any(resolved) else [])
                 if len(bbl_found) > 1:
                     if len({(original/n).read_bytes() for n in bbl_found}) == 1:
                         record['equivalent_bbl_resources'] = bbl_found
@@ -410,11 +424,6 @@ def convert_assets(original, source):
                             replacement = command_text[:before+1] + ','.join(replacements) + '}'
                         else:
                             replacement = r'\bibliography{' + ','.join(replacements) + '}'
-                    # Both resources may contain complementary metadata. The
-                    # bibliography layer keeps .bib precedence and reports
-                    # real conflicts instead of dropping either source here.
-                    if supplement:
-                        replacement += '\n' + supplement
                     if replacement != clean[start:end]:
                         patches.append((start, end, replacement))
                     continue
@@ -453,11 +462,13 @@ def recover_version(item, output, *, download=False):
     original = directory / 'original_assets'
     result = extract_source(archive, original, source_names={'00README.json'},
                             optional_suffixes=OPTIONAL_RECOVERY_SUFFIXES, select_extra=select_extra_assets,
-                            extra_candidate=extra_asset_candidate)
+                            extra_candidate=extra_asset_candidate, optional_asset_valid=optional_text_asset)
     if result['extract_status'] == 'failed':
         return dict(arxiv_id=identity, version=version, member_id=item.get('member_id'),
                     status='extract_failed', extraction=result)
     records, warnings = convert_assets(original, directory / 'source')
+    from m1.src.stages.source_assets import build_m1_corpus
+    m1_files, m1_bytes = build_m1_corpus(original, directory / 'source', records, directory / 'm1_source')
     readme = original / '00README.json'
     if readme.is_file():
         try:
@@ -475,6 +486,7 @@ def recover_version(item, output, *, download=False):
                     source_format=result['source_format'], source_files=files,
                     archive_bytes=archive.stat().st_size, unpacked_total_bytes=None,
                     kept_source_bytes=sum((directory/'source'/n).stat().st_size for n in files),
+                    m1_source_files=m1_files, m1_source_bytes=m1_bytes,
                     error_code=None if has_tex else 'NO_TEX_SOURCE')
     manifest['recovery_bibliography_warnings'] = [w for w in warnings
         if '.bbl:' in w.lower() or 'ambiguous root BBL' in w]

@@ -74,7 +74,7 @@ def test_changed_native_bibtex_repeat_is_not_suppressed():
     native = ('@article{same,title={A title},author={Smith, John},year={2024}}\n'
               '@article{same,title={A DIFFERENT title},author={Smith, John},year={2024}}')
     _, warnings, _ = compare(native, '', fallback_name='main.bbl')
-    assert any('BIB_DUPLICATE_KEY' in w for w in warnings)
+    assert any('BIB_SOURCE_CONFLICT' in w and 'conflicting_fields=title' in w for w in warnings)
     assert diagnostic_codes(warnings)[0]
 
 

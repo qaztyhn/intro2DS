@@ -6,10 +6,9 @@ is compared exactly as TV2 produced it, never fuzzily, and never across
 publications.
 
 All non-root kinds match exact ``(kind, content)`` across versions, independently
-of parent and position. Distinct structural occurrences within one version use
-separate representatives to avoid mixing their children in four-column hierarchy.
-Representatives are reused in deterministic first-encounter order in later
-versions. Unsafe reuse that would create a cycle uses another representative.
+of parent and position. Each occurrence in one version has its own identifier
+so a row in the four-column hierarchy has exactly one parent. Equal elements
+reuse the available identifiers in deterministic occurrence order across versions.
 
 Roots are never deduplicated: each usable version gets ``<paper_key>#root<N>``.
 """
@@ -22,9 +21,6 @@ from m1.src.utils.common import paper_key
 
 if TYPE_CHECKING:  # contracts.py belongs to the team and may not be merged yet
     from .contracts import ParsedDocument, ParsedNode
-
-# Kinds that can share even within one version without merging structural branches.
-CONTENT_KEYED_KINDS = frozenset({"sentence", "equation", "figure", "paragraph"})
 
 # D4: id prefix per kind. Roots use ``ROOT_PREFIX`` + version instead of a counter.
 ROOT_KIND = "document"
@@ -104,8 +100,6 @@ class _Publication:
         self.arxiv_id = arxiv_id
         self.key = paper_key(arxiv_id)
         self.table: dict[tuple[str, str], list[str]] = {}
-        self.used_structural: set[str] = set()
-        self.parents: dict[str, set[str]] = {}
         self.counters: dict[str, int] = {}
         self.elements: list[dict[str, Any]] = []
         self.hierarchy: list[dict[str, Any]] = []
@@ -136,38 +130,19 @@ class _Publication:
     def _root(self, version: int, content: str) -> str:
         return self._emit(f"{self.key}#{ROOT_PREFIX}{version}", ROOT_KIND, content)
 
-    def _would_cycle(self, element_id: str, parent_id: str) -> bool:
-        pending, visited = [parent_id], set()
-        while pending:
-            current = pending.pop()
-            if current == element_id:
-                return True
-            if current not in visited:
-                visited.add(current)
-                pending.extend(self.parents.get(current, ()))
-        return False
-
-    def _identify(self, node: "ParsedNode", parent_id: str, ancestors: set[str],
+    def _identify(self, node: "ParsedNode", positions: dict[tuple[str, str], int],
                   version: int) -> str:
         key = (node.kind, node.content)
         candidates = self.table.setdefault(key, [])
-        structural = node.kind not in CONTENT_KEYED_KINDS
-        for element_id in candidates:
-            if structural and element_id in self.used_structural:
-                continue
-            if element_id not in ancestors and not self._would_cycle(element_id, parent_id):
-                if structural:
-                    self.used_structural.add(element_id)
-                return element_id
+        position = positions.get(key, 0)
+        positions[key] = position + 1
+        if position < len(candidates):
+            return candidates[position]
         element_id = self._new_element(node, version)
         if candidates:
-            reason = ('distinct structural occurrence in this version' if structural
-                      else 'appears inside itself or reuse would create a cycle')
-            code = ('DEDUP_STRUCTURAL_OCCURRENCE' if structural else 'DEDUP_CYCLE_AVOIDED')
-            self.warnings.append(f'v{version}: {code}: {node.kind} {reason}; created a separate element')
+            self.warnings.append(f'v{version}: DEDUP_STRUCTURAL_OCCURRENCE: {node.kind} '
+                                 'repeated in this version; created a separate element')
         candidates.append(element_id)
-        if structural:
-            self.used_structural.add(element_id)
         return element_id
 
     # -- one version ------------------------------------------------------ #
@@ -201,11 +176,9 @@ class _Publication:
         if not isinstance(root.content, str):
             raise DedupError("root content is not a string", self.arxiv_id, version)
         root_id = self._root(version, root.content)
-        self.used_structural = set()
-        self.parents = {}
+        positions: dict[tuple[str, str], int] = {}
         frames = [_Frame(root, None)]
         on_path = {id(root)}
-        ancestors: set[str] = set()
         edges: list[tuple[str, str]] = []
         position = 0
         while frames:
@@ -214,8 +187,6 @@ class _Publication:
             if child is None:
                 frames.pop()
                 on_path.discard(id(frame.node))
-                if frame.element_id is not None:
-                    ancestors.discard(frame.element_id)
                 continue
             if not isinstance(child.kind, str) or not isinstance(child.content, str):
                 raise DedupError(f"node {child.local_id!r} has non-string kind/content",
@@ -224,17 +195,15 @@ class _Publication:
                 raise DedupError(f"node {child.local_id!r} is its own descendant",
                                  self.arxiv_id, version)
             parent_id = root_id if frame.element_id is None else frame.element_id
-            element_id = self._identify(child, parent_id, ancestors, version)
+            element_id = self._identify(child, positions, version)
             position += 1
             self.hierarchy.append({"arxiv_id": self.arxiv_id, "version": version,
                                    "element_id": element_id, "parent_id": parent_id,
                                    "position": position})
             edges.append((element_id, parent_id))
-            self.parents.setdefault(element_id, set()).add(parent_id)
             if child.children:
                 frames.append(_Frame(child, element_id))
                 on_path.add(id(child))
-                ancestors.add(element_id)
         self.occurrences_by_version[version] = position
         _assert_acyclic(edges, self.arxiv_id, version)
 

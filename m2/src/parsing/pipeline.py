@@ -9,8 +9,8 @@ from pathlib import Path
 from time import perf_counter
 
 from m1.src.schema import relative_path
-from .bibliography import build_key_resolver, cited_keys, extract_bibliography_detailed, unify_bibliography
-from .contracts import GatheredDocument, ParsedDocument
+from .bibliography import cited_keys, extract_bibliography_detailed, unify_bibliography
+from .contracts import GatheredCompilation, GatheredDocument, ParsedDocument
 from .diagnostics import classify, diagnostic_codes
 from .deduplication import deduplicate_with_stats
 from .export import bibtex_rows
@@ -39,6 +39,7 @@ class PublicationResult:
     stage_seconds: dict[str, float] = field(default_factory=dict)
     root_reviews: list[dict] = field(default_factory=list, init=False)
     bibliography_reconciliation: list[dict] = field(default_factory=list)
+    unresolved_conditionals: dict[int, list[dict[str, str]]] = field(default_factory=dict)
     bibitem_stats: Counter = field(default_factory=Counter)
     publication_diagnostics: dict = field(default_factory=dict)
     bib_review: bool = False
@@ -117,6 +118,8 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
             doc = GatheredDocument(arxiv_id, source.version, None, '', [], {}, 'failed',
                                    [f'{arxiv_id}v{source.version} stage=gather EXCEPTION: {error}'])
         gathered.append(doc)
+        if isinstance(doc, GatheredCompilation) and doc.unresolved_conditionals:
+            result.unresolved_conditionals[doc.version] = doc.unresolved_conditionals
     entries, errors, bib_diagnostics = {}, {}, {}
     for doc in gathered:
         if doc.status in {'ok', 'partial'}:
@@ -182,13 +185,10 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
                     tree_seen.add(message)
                     tree.warnings.append(message)
         if tree.root is not None:
-            resolve_key = build_key_resolver({**{key: key for key in known_keys},
-                                             **bibliography.key_mapping.get(doc.version, {})})
             pending = [tree.root]
             while pending:
                 node = pending.pop()
-                missing.update(key for key in cited_keys(node.content)
-                               if resolve_key(key) not in known_keys)
+                missing.update(cited_keys(node.content) - known_keys)
                 pending.extend(node.children)
             if missing:
                 tree.warnings.append(f'{arxiv_id}v{doc.version} stage=bibliography '

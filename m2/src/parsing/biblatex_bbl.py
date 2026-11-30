@@ -134,7 +134,9 @@ def _names(payload: str) -> list[str]:
         suffix = parts.get("suffix", "")
         if family:
             full_family = " ".join(v for v in (prefix, family) if v)
-            human = ", ".join(v for v in (full_family, given, suffix) if v)
+            human = ", ".join((full_family, suffix, given or "{}")) if suffix else (
+                ", ".join(v for v in (full_family, given) if v)
+            )
             human = re.sub(r"\\bibinitperiod\b", ".", human)
             human = re.sub(r"\\bibnamedelim[a-z]*\b", " ", human)
             authors.append(human)

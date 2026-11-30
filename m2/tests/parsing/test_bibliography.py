@@ -751,6 +751,21 @@ def test_biber_bbl_structured_fields_and_names_normalize():
     assert normalized[0].fields["url"] == "https://example.org/abc%20def"
 
 
+def test_biber_author_suffix_survives_bibtex_conversion():
+    from m2.src.parsing.biblatex_bbl import biblatex_bbl_to_bibtex
+
+    bbl = (r"\entry{x}{article}{}"
+           r"\name{author}{2}{}{{{hash=abc}{family={Doe},given={Jane},suffix={Jr.}}}"
+           r"{{hash=def}{family={Smith},suffix={III}}}}"
+           r"\field{title}{A study}\endentry")
+    bib, warnings = biblatex_bbl_to_bibtex(bbl)
+    assert not warnings
+    entries, warnings = parse_bib(bib)
+    assert not warnings
+    assert entries[0].fields["author"] == "Doe, Jr., Jane and Smith, III, {}"
+    assert normalize_entry(entries[0]).fields["authors"] == ["Jane Doe Jr.", "Smith III"]
+
+
 def test_biber_bbl_does_not_override_existing_bib_key():
     doc = GatheredDocument(
         "2507.11662", 1, "main.tex", r"\cite{x}", [],

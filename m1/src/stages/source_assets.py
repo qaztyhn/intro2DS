@@ -7,6 +7,7 @@ archive remains at manifest.archive_path for future retries of unknown formats.
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 from collections import Counter
 from dataclasses import asdict
@@ -31,17 +32,42 @@ def _publish_identical(stage, destination):
         os.replace(stage,destination)
 
 
+def build_m1_corpus(original, derived, records, destination):
+    """Build the submission-style M1 view and leave recovery assets separate."""
+    destination.mkdir()
+    files = {}
+    for record in records:
+        name = record['original']
+        suffix = Path(name).suffix.lower()
+        if suffix in {'.tex', '.bib'}:
+            files[name] = original / name
+        elif suffix == '.bbl':
+            converted = record.get('derived', '')
+            if converted.lower().endswith('.bib'):
+                files[converted] = derived / converted
+            if not converted.lower().endswith('.bib') or record.get('conversion_warnings'):
+                files[name] = original / name
+    size = 0
+    for name, origin in sorted(files.items()):
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(origin, target)
+        size += target.stat().st_size
+    return sorted(files), size
+
+
 def extract_preserved_source(archive, directory, arxiv_id, version, *, limits):
     # Lazy import avoids a module initialization cycle: the standalone recovery
     # tool also uses the low-level extractor. Both entry points share conversion.
     from ..tools.recover_sources import (OPTIONAL_RECOVERY_SUFFIXES, convert_assets, select_extra_assets,
-                                         extra_asset_candidate)
+                                         extra_asset_candidate, optional_text_asset)
     directory=Path(directory)
     with tempfile.TemporaryDirectory(prefix='.preserve-',dir=directory) as temp:
         temp=Path(temp);original=temp/'original_assets';source=temp/'source'
         result=extract_source(archive,original,limits=limits,
             source_names={'00README.json'},optional_suffixes=OPTIONAL_RECOVERY_SUFFIXES,
-            select_extra=select_extra_assets,extra_candidate=extra_asset_candidate)
+            select_extra=select_extra_assets,extra_candidate=extra_asset_candidate,
+            optional_asset_valid=optional_text_asset)
         audit=dict(arxiv_id=arxiv_id,version=version,policy=POLICY,
             archive_scan_complete=result['archive_scan_complete'],
             inventory=result['asset_inventory'],extraction=dict(result),
@@ -51,6 +77,8 @@ def extract_preserved_source(archive, directory, arxiv_id, version, *, limits):
             write_json_atomic(directory/'source_assets_audit.json',audit)
             return result
         records,warnings=convert_assets(original,source)
+        corpus = temp / 'm1_source'
+        m1_files, m1_bytes = build_m1_corpus(original, source, records, corpus)
         readme=original/'00README.json'
         compilation=None
         if readme.is_file():
@@ -66,6 +94,7 @@ def extract_preserved_source(archive, directory, arxiv_id, version, *, limits):
             # text, so do not mix original and derived byte denominators.
             unpacked_total_bytes=None,
             kept_source_bytes=sum((source/name).stat().st_size for name in files),
+            m1_source_files=m1_files, m1_source_bytes=m1_bytes,
             error_code=None if has_tex else NO_TEX_SOURCE,
             recovery_bibliography_warnings=[w for w in warnings if '.bbl:' in w.lower() or 'ambiguous root BBL' in w])
         with Path(archive).open('rb') as handle:
@@ -73,9 +102,10 @@ def extract_preserved_source(archive, directory, arxiv_id, version, *, limits):
         audit.update(archive_sha256=archive_sha,records=records,warnings=warnings,
             filtered_suffix_counts=dict(Counter(r['suffix'] for r in audit['inventory'] if r['disposition']=='filtered')),
             filtered_source_candidates=[r['path'] for r in audit['inventory'] if r['disposition']=='filtered' and r['source_like']],
-            derived_files=files)
+            derived_files=files, m1_source_files=m1_files, m1_source_bytes=m1_bytes)
         write_json_atomic(directory/'source_assets_audit.json',audit)
         _publish_identical(original,directory/'original_assets')
+        _publish_identical(corpus,directory/'m1_source')
         if compilation is not None:
             write_json_atomic(directory/'recovery_compilation.json',compilation)
         write_json_atomic(directory/'recovery_provenance.json',dict(arxiv_id=arxiv_id,version=version,

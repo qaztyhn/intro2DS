@@ -12,13 +12,15 @@ from datetime import date as calendar_date
 from urllib.parse import urlsplit, unquote
 
 from typing import NamedTuple
-from .normalization import build_key_resolver  # re-export for existing callers
-from .contracts import BibEntry, BibliographyResult, GatheredDocument  # noqa: F401
+from .normalization import build_key_resolver as _build_key_resolver
+from .normalization import cited_keys as cited_keys, normalize_formula
+from .contracts import BibEntry, BibliographyResult, GatheredCompilation, GatheredDocument
 from .biblatex_bbl import is_biblatex_bbl, parse_biblatex_bbl, is_empty_bibliography
 from .diagnostics import duplicate_field_warning
 from .amsrefs_bbl import is_amsrefs_bbl, parse_amsrefs_bbl
 
 log = logging.getLogger(__name__)
+build_key_resolver = _build_key_resolver
 
 _ENTRY_START = re.compile(r"@\s*([A-Za-z]+)\s*([{(])")
 _KEY = re.compile(r"[^\s,{}]+")
@@ -1012,7 +1014,8 @@ def parse_bibitems(text: str) -> tuple[list[BibEntry], list[str]]:
     return entries, warnings
 
 
-def _compatible_bbl_authors(previous: BibEntry, fallback: BibEntry) -> bool:
+def _compatible_bbl_authors(previous: BibEntry, fallback: BibEntry, *,
+                            allow_omitted_middle_names: bool = False) -> bool:
     """Accept formatted initials only with independent strong work identity.
 
     This never replaces native authors with abbreviated names. Token count and
@@ -1020,8 +1023,7 @@ def _compatible_bbl_authors(previous: BibEntry, fallback: BibEntry) -> bool:
     """
     left, right = previous.fields, fallback.fields
     same_doi = bool(_identity_doi(left) and _identity_doi(left) == _identity_doi(right))
-    matching_title = bool(left.get('title') and right.get('title')
-                          and _alnum(left['title']) == _alnum(right['title']))
+    matching_title = _same_title(left.get('title'), right.get('title'))
     same_title_year = bool(matching_title and left.get('year') is not None
                            and left.get('year') == right.get('year'))
     long_title_missing_year = bool(matching_title and len(_title_tokens(left['title'])) >= 5
@@ -1037,6 +1039,8 @@ def _compatible_bbl_authors(previous: BibEntry, fallback: BibEntry) -> bool:
         if not right.get('authors_truncated') or len(printed) > len(native):
             return False
     for full, abbreviated in zip(native, printed):
+        if _same_author_names([full], [abbreviated]):
+            continue
         # Apostrophes inside a name are not an extra given-name component:
         # Shin'ichiro -> S., O'Sullivan stays one family-name token.
         token = r"[^\W_]+(?:['\u2019][^\W_]+)*"
@@ -1053,7 +1057,8 @@ def _compatible_bbl_authors(previous: BibEntry, fallback: BibEntry) -> bool:
         for x, y in zip(shorter, longer):
             if x != y and not (len(x) == 1 and y.startswith(x)) and not (len(y) == 1 and x.startswith(y)):
                 return False
-        if any(len(part) != 1 for part in longer[len(shorter):]):
+        if (not allow_omitted_middle_names
+                and any(len(part) != 1 for part in longer[len(shorter):])):
             return False
     return True
 
@@ -1097,6 +1102,19 @@ def _author_key(value: str) -> str:
     return ''.join(c for c in _fold(value) if c.isalnum())
 
 
+_UMLAUT = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"})
+
+
+def _author_forms(name: str) -> set[str]:
+    name = unicodedata.normalize("NFC", name)
+    return {_author_key(name), _author_key(name.translate(_UMLAUT))} - {""}
+
+
+def _same_author_names(left: list[str], right: list[str]) -> bool:
+    return (bool(left) and len(left) == len(right)
+            and all(_author_forms(a) & _author_forms(b) for a, b in zip(left, right)))
+
+
 def _entry_identity(left: BibEntry, right: BibEntry) -> str | None:
     a, b = left.fields, right.fields
     a_doi, b_doi = _identity_doi(a), _identity_doi(b)
@@ -1107,12 +1125,11 @@ def _entry_identity(left: BibEntry, right: BibEntry) -> str | None:
     a_id, b_id = _identity_arxiv(a), _identity_arxiv(b)
     if a_id and b_id:
         return 'arxiv_id' if a_id == b_id else None
-    same_title_year = bool(a.get('title') and b.get('title')
+    same_title_year = bool(_same_title(a.get('title'), b.get('title'))
         and len(_title_tokens(a['title'])) >= 3
-        and _alnum(a['title']) == _alnum(b['title'])
         and a.get('year') is not None and a['year'] == b.get('year'))
-    authors_match = bool(a.get('authors') and b.get('authors') and (
-        [_author_key(x) for x in a['authors']] == [_author_key(x) for x in b['authors']]
+    authors_match = (same_title_year and (
+        _same_author_names(a.get('authors') or [], b.get('authors') or [])
         or _compatible_bbl_authors(left, right)))
     return 'title_year_authors' if same_title_year and authors_match else None
 
@@ -1139,13 +1156,13 @@ def _compare_entries(previous: BibEntry, fallback: BibEntry) -> dict:
         if not left or not right:
             continue
         if name == 'title':
-            same = _alnum(left) == _alnum(right)
+            same = _same_title(left, right)
         elif name == 'journal':
             same = _alnum(left) == _alnum(right)
             if not same and identity:
                 same = _alnum(_journal_core(left)) == _alnum(_journal_core(right))
         elif name == 'authors':
-            same = ([_author_key(x) for x in left] == [_author_key(x) for x in right]
+            same = (_same_author_names(left, right)
                     or _compatible_bbl_authors(previous, fallback))
         elif name == 'url':
             same = left == right
@@ -1171,6 +1188,10 @@ def _compare_entries(previous: BibEntry, fallback: BibEntry) -> dict:
         else:
             same = left == right
         (equivalents if same else conflicts).append(name)
+    # Printed bibitems have a synthetic type. Compare metadata types only
+    # when both records declare one.
+    if 'raw' not in a and 'raw' not in b and previous.entry_type != fallback.entry_type:
+        conflicts.append('entry_type')
     # Conflicting explicit identifiers veto even otherwise plausible enrichment.
     a_doi, b_doi = _identity_doi(a), _identity_doi(b)
     identifiers_conflict = bool(a_doi and b_doi and a_doi != b_doi)
@@ -1210,9 +1231,26 @@ def extract_bibliography_detailed(document: GatheredDocument, *,
         if not parsed and raw.strip() and not warns and not is_empty_bibliography(raw):
             warns.append("BBL_NO_BIBITEM: unsupported or empty bibliography format")
         sources.append((path, parsed, warns))
-    sources.append(("<latex>", *parse_bibitems(document.latex)))
-    if is_amsrefs_bbl(document.latex):
-        sources.append(("<latex>", *parse_amsrefs_bbl(document.latex)))
+    latex = document.latex_for_parsing
+    sources.append(("<latex>", *parse_bibitems(latex)))
+    if is_amsrefs_bbl(latex):
+        sources.append(("<latex>", *parse_amsrefs_bbl(latex)))
+
+    if isinstance(document, GatheredCompilation) and document.supplemental_bib_files:
+        active_keys = {key.casefold() for key in cited_keys(latex)}
+        active_keys.update(entry.original_key.casefold() for path, parsed, _ in sources
+                           if path not in document.supplemental_bib_files for entry in parsed
+                           if entry.original_key)
+        primary = []
+        supplemental = []
+        for path, parsed, warns in sources:
+            if path not in document.supplemental_bib_files:
+                primary.append((path, parsed, warns))
+                continue
+            relevant = [entry for entry in parsed if entry.original_key.casefold() in active_keys]
+            if relevant:
+                supplemental.append((path, relevant, warns))
+        sources = primary + supplemental
 
     entries: list[BibEntry] = []
     diagnostics: list[str] = []
@@ -1233,45 +1271,41 @@ def extract_bibliography_detailed(document: GatheredDocument, *,
                         f'{tag} stage=bib_parse file={path}: BIB_DUPLICATE_ENTRY_IDENTICAL: '
                         f'duplicate key {e.original_key!r} ignored (first kept)')
                     continue
-                conflicts = []
-                decision = None
-                if (path.lower().endswith(('.bbl', '.bbl.bib', '.bbl.tex')) or path == '<latex>'):
-                    previous = normalize_entry(entries[by_key[fold]])
-                    fallback = normalize_entry(e)
-                    decision = _compare_entries(previous, fallback)
-                    conflicts = decision['conflicting_fields']
-                    # Printed bibitems receive a synthetic 'misc' type. Compare only explicit types.
-                    if ('raw' not in fallback.fields and 'raw' not in previous.fields
-                            and previous.entry_type != fallback.entry_type):
-                        conflicts.append('entry_type')
-                    if conflict_sink is not None:
-                        conflict_sink.append(dict(arxiv_id=document.arxiv_id, version=document.version,
-                            citation_key=e.original_key, native_source=origins[fold],
-                            fallback_source=path, **decision,
-                            native={name: previous.fields.get(name) for name in _CANON_FIELDS},
-                            fallback={name: fallback.fields.get(name) for name in _CANON_FIELDS},
-                            fallback_parse_mode=fallback.fields.get('parse_mode'),
-                            fallback_raw=fallback.fields.get('raw')))
-                    if decision['allow_enrichment']:
-                        merged = dict(previous.fields)
-                        for name, value in fallback.fields.items():
-                            # These identify the bibitem parser's input format;
-                            # copying them would reinterpret an existing BibTeX
-                            # author/title during the final normalization pass.
-                            if name in ('raw', 'label', 'parse_mode', 'author'):
-                                continue
-                            if name == 'authors_truncated' and previous.fields.get('authors'):
-                                continue
-                            if not merged.get(name) and value:
-                                merged[name] = value
-                        entries[by_key[fold]] = BibEntry(previous.original_key, previous.entry_type, merged)
-                        if decision['alternative_urls']:
-                            merged['alternative_urls'] = list(dict.fromkeys(
-                                list(previous.fields.get('alternative_urls', [])) + decision['alternative_urls']))
-                        if not conflicts:
+                previous = normalize_entry(prior)
+                fallback = normalize_entry(e)
+                decision = _compare_entries(previous, fallback)
+                conflicts = decision['conflicting_fields']
+                if conflict_sink is not None:
+                    conflict_sink.append(dict(arxiv_id=document.arxiv_id, version=document.version,
+                        citation_key=e.original_key, native_source=origins[fold],
+                        fallback_source=path, **decision,
+                        native={name: previous.fields.get(name) for name in _CANON_FIELDS}
+                               | {'entry_type': previous.entry_type},
+                        fallback={name: fallback.fields.get(name) for name in _CANON_FIELDS}
+                                 | {'entry_type': fallback.entry_type},
+                        fallback_parse_mode=fallback.fields.get('parse_mode'),
+                        fallback_raw=fallback.fields.get('raw')))
+                if decision['allow_enrichment']:
+                    merged = dict(previous.fields)
+                    for name, value in fallback.fields.items():
+                        # Format-specific metadata must not change how
+                        # the first record's author/title gets normalized.
+                        if name in ('raw', 'label', 'parse_mode', 'author'):
                             continue
+                        if name == 'authors_truncated' and previous.fields.get('authors'):
+                            continue
+                        if not merged.get(name) and value:
+                            merged[name] = value
+                    if 'authors' in decision['filled_fields']:
+                        merged.pop('author', None)
+                    if decision['alternative_urls']:
+                        merged['alternative_urls'] = list(dict.fromkeys(
+                            list(previous.fields.get('alternative_urls', [])) + decision['alternative_urls']))
+                    entries[by_key[fold]] = BibEntry(previous.original_key, previous.entry_type, merged)
+                    if not conflicts:
+                        continue
                 action = ('native values kept; missing fields enriched'
-                          if decision and decision['allow_enrichment'] else 'skipped (first kept)')
+                          if decision['allow_enrichment'] else 'skipped (first kept)')
                 log.warning("%s stage=bib_parse file=%s: duplicate key '%s' %s; conflicts=%s",
                             tag, path, e.original_key, action, ','.join(conflicts))
                 code = 'BIB_SOURCE_CONFLICT' if conflicts else 'BIB_DUPLICATE_KEY'
@@ -1295,17 +1329,6 @@ def extract_bibliography(document: GatheredDocument) -> list[BibEntry]:
     return extract_bibliography_detailed(document)[0]
 
 
-_CITED = re.compile(r'\\(?P<command>[A-Za-z]*[Cc]ite[A-Za-z]*)\*?\s*(?:\[[^\]]*\]\s*){0,2}\{(?P<keys>[^{}]*)\}')
-
-
-def cited_keys(text: str) -> set[str]:
-    """Citation keys as written; no guessing or DOI/S2 lookup."""
-    return {key.strip() for match in _CITED.finditer(text)
-            if match['command'].casefold() != 'bstctlcite'
-            for key in match['keys'].split(',') if key.strip()
-            and not (match['command'].casefold() == 'nocite' and key.strip() == '*')}
-
-
 # --------------------------------------------------------------------------
 # Field normalization
 # --------------------------------------------------------------------------
@@ -1325,9 +1348,9 @@ _SPECIAL_RE = re.compile(
 )
 _FMT_CMD = re.compile(
     r"\\(?:emph|textit|textbf|textrm|textsc|textsf|texttt|textsl|mbox|text|"
-    r"url|bf|it|em|sc|rm)(?![A-Za-z])"
+    r"url|bf|it|em|sc|rm|tt)(?![A-Za-z])"
 )
-_MATH_SPLIT = re.compile(r"((?<!\\)\$[^$]*(?<!\\)\$)")
+_MATH_SPLIT = re.compile(r"((?<!\\)\$[^$]*(?<!\\)\$|(?<!\\)\\\(.*?(?<!\\)\\\))", re.S)
 _EMPH = re.compile(r"\\(?:emph|textit|textsl)\s*\{([^{}]*)\}")
 _YEAR_ANY = re.compile(r"(?<!\d)(1[5-9]\d{2}|20\d{2})(?!\d)")
 _AND = re.compile(r"\s+and\s+", re.I)
@@ -1657,22 +1680,19 @@ def normalize_entry(entry: BibEntry) -> BibEntry:
 # --------------------------------------------------------------------------
 # Cross-version unification
 # --------------------------------------------------------------------------
-_ARXIV_URL = re.compile(
-    r"arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Za-z]{2})?/\d{7})",
-    re.I,
-)
 _ARXIV_ID = re.compile(
     r"(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Za-z]{2})?/\d{7})(?:v\d+)?", re.I
 )
 _CANON_FIELDS = ("title", "authors", "year", "doi", "journal", "url")
 _QUIET_FIELDS = {"raw", "label"}
+_UNIFY_ISOTOPE = re.compile(r'\$\s*\^\{(\d{1,3})\}\s*\$(?=[A-Z])')
 
 
 class _Sig(NamedTuple):
     doi: str | None
     eprint: str | None
     title: str
-    author: str
+    isotope_title: str
     year: int | None
     raw: str
     authors: tuple[str, ...]
@@ -1688,37 +1708,47 @@ def _alnum(s: object) -> str:
     return re.sub(r"[^0-9a-z]+", "", _fold(s))
 
 
+def _title_signature(value: object) -> str:
+    """Fold prose while keeping the case, grouping and symbols of formulas."""
+    title = str(value or "")
+    parts = _MATH_SPLIT.split(title)
+    if len(parts) == 1 and ("\\" in title or "$" in title):
+        return title  # Unrecognized notation needs exact evidence.
+    for index, part in enumerate(parts):
+        if index % 2 == 0:
+            parts[index] = _alnum(part)
+        else:
+            width = 1 if part.startswith("$") else 2
+            parts[index] = "$" + normalize_formula(part[width:-width]) + "$"
+    return "".join(parts)
+
+
+def _same_title(left: object, right: object) -> bool:
+    signature = _title_signature(left)
+    return bool(signature and signature == _title_signature(right))
+
+
+def _isotope_title(title: str) -> str:
+    """Alternate signature for a mass number followed by a chemical symbol."""
+    unstyled, count = _UNIFY_ISOTOPE.subn(r'\1', title)
+    return _title_signature(unstyled) if count else ""
+
+
 def _title_tokens(title: object) -> set[str]:
     return set(re.findall(r"[0-9a-z]+", _fold(title)))
 
 
-def _eprint(f: dict) -> str | None:
-    v = re.sub(r"^arxiv\s*:\s*", "", str(f.get("eprint") or "").strip(), flags=re.I)
-    m = _ARXIV_ID.fullmatch(v)
-    if m:
-        return m.group(1).lower()
-    for src in (f.get("url"), f.get("journal")):
-        s = str(src or "")
-        m = _ARXIV_URL.search(s) or _ARXIV.search(s)
-        if m:
-            return m.group(1).lower()
-    return None
-
-
 def _signature(f: dict) -> _Sig:
     authors = f.get("authors") or []
-    last = authors[0].split()[-1] if authors and authors[0].split() else ""
-    doi = f.get("doi") or None
-    if f.get("doi_source") == "note":
-        doi = None  # weak evidence: never a merge key
+    title = f.get("title") or ""
     return _Sig(
-        doi=doi,
-        eprint=_eprint(f),
-        title=_alnum(f.get("title")),
-        author=_alnum(last),
+        doi=_identity_doi(f) or None,
+        eprint=_identity_arxiv(f),
+        title=_title_signature(title),
+        isotope_title=_isotope_title(title),
         year=f.get("year") if isinstance(f.get("year"), int) else None,
-        raw=_alnum(clean_text(_NEWBLOCK.sub(" ", str(f.get("raw") or "")))),
-        authors=tuple(_alnum(a) for a in authors),
+        raw=_title_signature(clean_text(_NEWBLOCK.sub(" ", str(f.get("raw") or "")))),
+        authors=tuple(_author_key(a) for a in authors),
         words=len(_title_tokens(f.get("title"))),
     )
 
@@ -1731,26 +1761,57 @@ def _index_keys(sig: _Sig) -> list[tuple[str, object]]:
         keys.append(("eprint", sig.eprint))
     if sig.title:
         keys.append(("title", sig.title))
+    if sig.isotope_title:
+        keys.append(("title", sig.isotope_title))
     if sig.raw:
         keys.append(("raw", sig.raw))
     return keys
 
 
-def _match(a: _Sig, b: _Sig) -> bool:
+def _same_document_url(left: BibEntry, right: BibEntry) -> bool:
+    url = left.fields.get('url')
+    if not isinstance(url, str) or url != right.fields.get('url'):
+        return False
+    try:
+        parsed = urlsplit(url)
+        return (parsed.scheme in {'http', 'https'} and bool(parsed.hostname)
+                and bool(parsed.path.strip('/') or parsed.query))
+    except ValueError:
+        return False
+
+
+def _match(a: _Sig, b: _Sig, left: BibEntry, right: BibEntry) -> bool:
     if a.doi and b.doi:
         return a.doi == b.doi
     if a.eprint and b.eprint:
         return a.eprint == b.eprint
     if a.title and b.title:
+        same_year = a.year is not None and a.year == b.year
+        detailed_title = min(a.words, b.words) >= 3
+        differing_types = (left.entry_type != right.entry_type
+                           and 'raw' not in left.fields and 'raw' not in right.fields)
         if a.title != b.title:
+            return (not differing_types and bool(a.isotope_title or b.isotope_title)
+                    and (a.isotope_title or a.title) == (b.isotope_title or b.title)
+                    and same_year
+                    and bool(a.authors) and a.authors == b.authors)
+        if a.year is not None and b.year is not None and not same_year:
             return False
-        if a.author and b.author and a.author != b.author:
+        if a.raw and a.raw == b.raw:
+            return True
+        if not a.authors or not b.authors:
+            return detailed_title and _same_document_url(left, right)
+        if differing_types and not (same_year and detailed_title):
             return False
-        if a.year and b.year:
-            return a.year == b.year
-        # A year is missing on one side: the title alone is weak evidence, so
-        # require identical full author lists and a title of >= 3 words.
-        return bool(a.authors) and a.authors == b.authors and min(a.words, b.words) >= 3
+        if not (same_year or detailed_title):
+            return False
+        if a.authors == b.authors or _same_author_names(left.fields['authors'], right.fields['authors']):
+            return True
+        allow_omission = same_year and len(a.authors) > 1 and len(b.authors) > 1
+        return detailed_title and (
+            _compatible_bbl_authors(left, right, allow_omitted_middle_names=allow_omission)
+            or _compatible_bbl_authors(right, left, allow_omitted_middle_names=allow_omission)
+        )
     return bool(a.raw and b.raw and a.raw == b.raw)
 
 
@@ -1769,7 +1830,6 @@ def _fallback_key(fields: dict) -> str:
 _UNIFY_JOURNAL_NAMES = {
     "chinphysc": "chinesephysicsc",
 }
-_UNIFY_ISOTOPE = re.compile(r'\$\s*\^\{(\d{1,3})\}\s*\$')
 
 
 def _unify_equivalent(name: str, old: object, new: object,
@@ -1781,7 +1841,7 @@ def _unify_equivalent(name: str, old: object, new: object,
     if name == "authors":
         if not isinstance(old, list) or not isinstance(new, list):
             return False
-        return ([_author_key(v) for v in old] == [_author_key(v) for v in new]
+        return (_same_author_names(old, new)
                 or _compatible_bbl_authors(old_entry, new_entry)
                 or _compatible_bbl_authors(new_entry, old_entry))
     if name == "journal":
@@ -1791,16 +1851,13 @@ def _unify_equivalent(name: str, old: object, new: object,
         return (bool(_entry_identity(old_entry, new_entry))
                 and _UNIFY_JOURNAL_NAMES.get(a, a) == _UNIFY_JOURNAL_NAMES.get(b, b))
     if name == "title":
-        # Folded plain-text titles may differ in case, punctuation or whitespace;
-        # math-bearing titles need stricter matching to avoid f(R) == f(r).
         a, b = str(old), str(new)
-        plain = lambda value: "$" not in value and "\\" not in value
-        if plain(a) and plain(b) and _alnum(a) and _alnum(a) == _alnum(b):
+        if _same_title(a, b):
             return True
-        if not (_UNIFY_ISOTOPE.search(a) or _UNIFY_ISOTOPE.search(b)):
+        alt_a, alt_b = _isotope_title(a), _isotope_title(b)
+        if not (alt_a or alt_b):
             return False
-        strip_isotope = lambda s: _UNIFY_ISOTOPE.sub(lambda m: m.group(1), s)
-        if _alnum(strip_isotope(a)) != _alnum(strip_isotope(b)):
+        if (alt_a or _title_signature(a)) != (alt_b or _title_signature(b)):
             return False
         same_year = (old_entry.fields.get("year") is not None
                      and old_entry.fields.get("year") == new_entry.fields.get("year"))
@@ -1992,7 +2049,8 @@ def unify_bibliography(
         matches = [
             ci for ci in candidates
             if _compatible_with_cluster(sig, clusters[ci])
-            and any(_match(sig, member_sig) for _, _, member_sig in clusters[ci])
+            and any(_match(sig, member_sig, entry, member)
+                    for _, member, member_sig in clusters[ci])
         ]
         if len(matches) > 1:
             # An exact normalized signature is stronger evidence than shared

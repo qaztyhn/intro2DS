@@ -153,10 +153,31 @@ def test_equation_star_remains_unnumbered():
 def test_unified_unnumbered_forms_are_exactly_equal():
     sources = [
         r"$$ x+y $$", r"\[ x+y \]",
+        r"\[ x + y \]",
         r"\begin{displaymath} x+y \end{displaymath}",
         r"\begin{equation*} x+y \end{equation*}",
+        r"\begin{align*} x+y \end{align*}",
+        r"\begin{gather*} x+y \end{gather*}",
     ]
     assert len({normalize_content(source) for source in sources}) == 1
+
+
+def test_unaligned_numbered_single_rows_share_the_equation_format():
+    body = r"x+y \label{eq:sum}\tag{S}"
+    sources = [rf"\begin{{{env}}} {body} \end{{{env}}}"
+               for env in ("equation", "align", "gather")]
+    assert {normalize_block_math(source) for source in sources} == {
+        r"\begin{equation}x + y \label{eq:sum}\tag{S}\end{equation}"
+    }
+    aligned = r"\begin{align}x &= y\end{align}"
+    assert normalize_block_math(aligned) == aligned
+
+
+def test_math_spacing_preserves_macro_argument_text_and_labels():
+    original = r"\[x+y=\text{add a+b} \tag{word  word}\label{a+b}\]"
+    assert normalize_block_math(original) == (
+        r"\begin{equation*}x + y = \text{add a+b} \tag{word  word}\label{a+b}\end{equation*}"
+    )
 
 
 def test_math_text_whitespace_not_destroyed_by_parent_cleanup():

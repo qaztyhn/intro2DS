@@ -42,7 +42,9 @@ def audit_run(run_dir, *, member_id=None):
                     audit=record
                     if audit.get('arxiv_id')!=identity or audit.get('version')!=version or audit.get('policy')!=POLICY:
                         raise ValueError('source audit identity/policy mismatch')
-                    if not audit.get('archive_scan_complete'):reasons.append('archive_scan_incomplete')
+                    measurement_limited = (audit.get('extraction') or {}).get('size_measurement_limited')
+                    if not audit.get('archive_scan_complete') and not measurement_limited:
+                        reasons.append('archive_scan_incomplete')
                     if audit.get('filtered_source_candidates'):reasons.append('filtered_source_candidates')
                     for record in audit.get('records',[]):
                         if record.get('error') and (record['error']!='plain txt not identified as TeX source'

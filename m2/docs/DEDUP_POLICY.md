@@ -27,7 +27,7 @@ different children. Collapsing both to one ID in that version would attach both
 sets of children to both headings, since the official hierarchy has no occurrence
 ID. Nested empty list wrappers could even form a self-loop.
 
-For structural kinds, use a pool of representatives under the same content key.
+For every non-root kind, use a pool of representatives under the same content key.
 Each representative can be used at most once in one version. Reuse available
 representatives from earlier versions in deterministic first-encounter order,
 regardless of their old parent or position. Allocate another only when the pool
@@ -37,19 +37,16 @@ warnings. Repeated equal content with indistinguishable labels has no guaranteed
 semantic occurrence correspondence across versions; edges still preserve each
 version's own structure and order.
 
-Sentence, equation, figure and paragraph contents can also share within a version,
-subject to cycle safety, retaining the existing repeated-edge/position convention.
-Structural multiplicity is a representational exception, not a claim that duplicate
-rows meet unrestricted content uniqueness. It is necessary to preserve the source
-hierarchy under the fixed schema; the tests make this boundary explicit.
+This preserves repeated sentences, equations, figures and paragraphs as distinct
+nodes in their own version. Later versions reuse the representatives in
+occurrence order. The pool can contain equal text when a version needs multiple
+nodes for that text.
 
 ## Safety and export
 
-Before reusing an ID, reject it if the proposed edge would create a cycle in the
-current version's graph (including paths outside the current ancestor stack).
-Try another representative; allocate and warn if none is safe. Validate the final
-graph again. Do not silently drop an edge or let one unsafe merge fail the whole
-publication. Actual cyclic input node objects are still rejected as malformed.
+The occurrence pool assigns an identifier once per version, leaving each
+non-root node with a single parent. A final graph check rejects cycles, and a
+cycle in the input node objects is rejected during traversal.
 Opposite edges in different versions are allowed; versions are not one graph.
 
 Root IDs remain version-specific as in the official example. No-TeX versions

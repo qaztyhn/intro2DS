@@ -1,9 +1,15 @@
 from pathlib import Path
 from collections import Counter
+from argparse import ArgumentParser
 import re,json,csv,posixpath
 from m2.src.parsing.gathering import strip_comments
-root=Path(__file__).parent; hits=[]; other=[]; graphics=[]; commands=Counter()
-for a in sorted((root/'preserve').glob('papers/*/versions/*/source_assets_audit.json')):
+parser = ArgumentParser(description='Inspect filtered references in a Pilot20 preserve run.')
+parser.add_argument('--run-dir', type=Path, required=True)
+parser.add_argument('--output', type=Path, required=True)
+args = parser.parse_args()
+args.output.mkdir(parents=True, exist_ok=True)
+hits=[]; other=[]; graphics=[]; commands=Counter()
+for a in sorted(args.run_dir.glob('papers/*/versions/*/source_assets_audit.json')):
  d=json.loads(a.read_text());files={i['path'] for i in d['inventory'] if i['disposition']=='filtered'}; ver=(d['arxiv_id'],d['version'])
  for f in (a.parent/'original_assets').rglob('*'):
   if f.suffix.lower()!='.tex':continue
@@ -25,4 +31,4 @@ for a in sorted((root/'preserve').glob('papers/*/versions/*/source_assets_audit.
     if re.search(r'(?<![\w.-])'+re.escape(Path(n).name)+r'(?![\w.-])',line):other.append((*ver,fn,i,n,line.strip()[:200]))
 print('scan',commands,'hits',hits,'other',other[:45],len(other),'graphics',len(graphics),len({(r[0],r[1],r[-1]) for r in graphics}))
 for name,rows in [('graphics',graphics),('filtered',hits),('mentions',other)]:
- with (root/(name+'.tsv')).open('w') as f:csv.writer(f,delimiter='\t').writerows(rows)
+ with (args.output/(name+'.tsv')).open('w') as f:csv.writer(f,delimiter='\t').writerows(rows)

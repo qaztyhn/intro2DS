@@ -16,7 +16,8 @@ The crawler supports:
 
 - Discovering papers and their versions
 - Downloading LaTeX sources
-- Preserving original text assets and deriving `.tex`/`.bib` inputs, with filtering/conversion audits
+- Publishing the M1 corpus in `m1_source/`, keeping recovery assets in `original_assets/`,
+  and deriving `.tex`/`.bib` inputs for M2 in `source/`
 - Collecting references from Semantic Scholar
 - Recording errors and performance metrics
 

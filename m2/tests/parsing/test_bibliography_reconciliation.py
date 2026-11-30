@@ -1,4 +1,7 @@
-from m2.src.parsing.bibliography import clean_text, extract_bibliography_detailed, parse_bibitems, normalize_entry
+from m2.src.parsing.bibliography import (
+    clean_text, extract_bibliography_detailed, normalize_entry, parse_bib, parse_bibitems,
+    unify_bibliography,
+)
 from m2.src.parsing.contracts import GatheredDocument
 
 
@@ -63,6 +66,100 @@ def test_shared_key_without_identity_cannot_mix_conflicting_records():
         '@article{x,title={Other work},year={2020},journal={Wrong Journal}}')
     assert warnings and not entries[0].fields['journal']
     assert not rows[0]['allow_enrichment']
+
+
+def test_formula_case_difference_blocks_doi_transfer_in_and_across_versions():
+    native = '@article{x,title={A detailed study of $f(R)$ gravity},author={Doe, Jane},year={2020}}'
+    fallback = '@article{x,title={A detailed study of $f(r)$ gravity},author={Doe, Jane},year={2020},doi={10.1000/abc}}'
+    entries, _, rows = reconcile(native, fallback)
+    assert entries[0].fields["doi"] is None
+    assert rows[0]["identity"] is None and not rows[0]["allow_enrichment"]
+    assert rows[0]["conflicting_fields"] == ["title"]
+    unified = unify_bibliography("2507.00001", {1: parse_bib(native)[0], 2: parse_bib(fallback)[0]})
+    assert [entry.fields["doi"] for entry in unified.entries] == [None, "10.1000/abc"]
+    assert unified.key_mapping[1]["x"] != unified.key_mapping[2]["x"]
+
+
+def test_type_conflict_is_checked_before_enrichment():
+    entries, _, rows = reconcile(
+        '@article{x,title={Study}}',
+        '@book{x,title={Study},doi={10.1000/abc}}')
+    assert entries[0].fields["doi"] is None
+    assert rows[0]["conflicting_fields"] == ["entry_type"]
+    assert rows[0]["identity"] is None and not rows[0]["allow_enrichment"]
+
+
+def test_equivalent_formula_title_still_unions_complementary_fields():
+    entries, warnings, rows = reconcile(
+        '@article{x,title={A detailed study of $f(R)$ gravity},author={Doe, Jane},year={2020}}',
+        r'@article{x,title={A detailed study of \(f(R)\) gravity},author={Doe, Jane},year={2020},doi={10.1000/abc}}')
+    assert not warnings
+    assert entries[0].fields["doi"] == "10.1000/abc"
+    assert rows[0]["identity"] == "title_year_authors"
+
+
+def test_native_duplicates_union_missing_doi_and_journal():
+    native = ('@article{x,title={A detailed study of gravity},author={Doe, Jane},year={2020}}\n'
+              '@article{x,title={A detailed study of gravity},author={Doe, Jane},year={2020},'
+              'doi={10.1000/abc},journal={New Journal}}')
+    entries, warnings, decisions = reconcile(native, "")
+    assert not warnings
+    assert len(entries) == 1
+    assert entries[0].fields["doi"] == "10.1000/abc"
+    assert entries[0].fields["journal"] == "New Journal"
+    assert decisions[0]["filled_fields"] == ["doi", "journal"]
+
+
+def test_cross_version_identity_does_not_use_same_surname_or_unrelated_domain():
+    rows = [
+        ('@article{x,title={Introduction},author={Smith, Jane},year={2020}}',
+         '@article{y,title={Introduction},author={Smith, John},year={2020},doi={10.1000/abc}}'),
+        ('@article{x,title={A first work},url={https://notarxiv.org/abs/2301.00001}}',
+         '@article{y,title={An unrelated work},eprint={2301.00001},doi={10.1000/abc}}'),
+    ]
+    for first, second in rows:
+        result = unify_bibliography("2507.00001", {1: parse_bib(first)[0], 2: parse_bib(second)[0]})
+        assert [(entry.original_key, entry.fields["doi"]) for entry in result.entries] == [
+            ("x", None), ("y", "10.1000/abc"),
+        ]
+
+
+def test_preprint_and_proceedings_still_merge_with_a_corroborating_author_list():
+    first = parse_bib('@article{pre,title={A detailed study of language models},'
+                      'author={Wang, Mingyang and Schütze, Hinrich},year={2025},eprint={2504.04264}}')[0]
+    second = parse_bib('@inproceedings{conf,title={A detailed study of language models},'
+                       'author={Wang, Mingyang and Schuetze, Hinrich},year={2025},doi={10.1000/abc}}')[0]
+    result = unify_bibliography("2507.00001", {1: first, 2: second})
+    assert len(result.entries) == 1
+    assert result.key_mapping[2]["conf"] == "pre"
+    assert result.entries[0].fields["doi"] == "10.1000/abc"
+
+
+def test_detailed_title_and_same_document_url_corroborate_a_reference_without_authors():
+    left = parse_bib('@misc{x,title={Digital Library of Mathematical Functions},'
+                     'url={https://example.org/handbook/5}}')[0]
+    right = parse_bib('@misc{y,title={Digital Library of Mathematical Functions},'
+                      'url={https://example.org/handbook/5},year={2025}}')[0]
+    result = unify_bibliography("2507.00001", {1: left, 2: right})
+    assert len(result.entries) == 1
+    assert result.entries[0].fields["year"] == 2025
+
+
+def test_cross_version_math_title_unions_only_ignorable_operator_spacing():
+    left = parse_bib('@article{x,title={Study of $x+y$ gravity},author={Doe, Jane},year={2020}}')[0]
+    right = parse_bib('@article{y,title={Study of $x + y$ gravity},author={Doe, Jane},year={2020},doi={10.1000/abc}}')[0]
+    result = unify_bibliography("2507.00001", {1: left, 2: right})
+    assert len(result.entries) == 1
+    assert result.entries[0].fields["doi"] == "10.1000/abc"
+
+
+def test_typewriter_font_switch_keeps_plain_title_punctuation_tolerant():
+    entries, warnings, rows = reconcile(
+        r'@misc{x,title={Open data in the \tt arXiv version.}}',
+        r'@misc{x,title={Open data in the \tt arXiv version},url={https://example.org/data}}')
+    assert not warnings
+    assert entries[0].fields["url"] == "https://example.org/data"
+    assert rows[0]["conflicting_fields"] == []
 
 
 def test_arxiv_substring_on_unrelated_host_cannot_establish_identity():

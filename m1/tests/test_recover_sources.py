@@ -53,8 +53,8 @@ def test_actual_bib_is_not_replaced_by_bbl(tmp_path):
     source, _, _ = convert(tmp_path, {'main.tex':tex,
         'refs.bib':'@article{x,title={Actual}}', 'main.bbl':r'\bibitem{x} Generated'})
     main = (source/'main.tex').read_text()
-    assert tex in main
-    assert r'\input{main.bbl.tex}' in main
+    assert tex == main
+    assert (source/'main.bbl.tex').is_file()
 
 
 def test_identical_root_bbl_copies_are_not_a_resource_conflict(tmp_path):

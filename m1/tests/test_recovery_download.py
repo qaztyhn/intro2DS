@@ -46,6 +46,19 @@ def test_permanent_http_failure_does_not_retry(tmp_path,monkeypatch):
     assert len(calls)==1 and not (tmp_path/'source.archive').exists()
 
 
+def test_http_error_retry_after_is_honored_before_success(tmp_path, monkeypatch):
+    url = "https://example.org/source"
+    error = urllib.error.HTTPError(url, 503, "busy", {"Retry-After": "42"}, None)
+    calls = setup_network(monkeypatch, [error, Response(b"complete")])
+    delays = []
+    monkeypatch.setattr(module.time, "sleep", delays.append)
+    destination = tmp_path / "source.archive"
+    record = module.download_original_archive(url, destination)
+    assert calls == [url, url]
+    assert delays == [42] and record["attempts"] == 2
+    assert destination.read_bytes() == b"complete"
+
+
 def test_oversized_response_is_not_published(tmp_path,monkeypatch):
     setup_network(monkeypatch,[Response(b'x',257*1024*1024)])
     with pytest.raises(ValueError,match='256 MiB'):

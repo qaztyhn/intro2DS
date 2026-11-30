@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 from .errors import (
+    CrawlError,
+    SOURCE_ARCHIVE_TOO_LARGE,
     ClientError,
     InvalidResponseError,
     NetworkError,
@@ -63,8 +65,9 @@ def get_retry_delay(response, attempt, base_delay=1.0):
     Retry-After dates in the past produce no delay.
     """
     if response is not None:
-        retry_after = (response.headers.get("Retry-After") or "").strip()
-        retry_cap = MAX_LONG_RETRY_AFTER if response.status_code in (429, 503) else MAX_DELAY
+        retry_after = ((response.headers or {}).get("Retry-After") or "").strip()
+        status = getattr(response, "status_code", getattr(response, "code", None))
+        retry_cap = MAX_LONG_RETRY_AFTER if status in (429, 503) else MAX_DELAY
 
         if retry_after:
             # Retry-After accepts integer seconds or a timezone-aware HTTP date.
@@ -283,6 +286,7 @@ def download_file(
     throttle=None,
     on_attempt=None,
     chunk_size=65536,
+    max_bytes=None,
 ):
     """Download a file in chunks, retrying transient HTTP and stream failures.
 
@@ -320,6 +324,8 @@ def download_file(
 
     if type(chunk_size) is not int or chunk_size <= 0:
         raise ValueError("chunk_size must be a positive integer")
+    if max_bytes is not None and (type(max_bytes) is not int or max_bytes <= 0):
+        raise ValueError("max_bytes must be a positive integer or None")
 
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -395,6 +401,7 @@ def download_file(
                 raise error
 
             # Keep the temporary file on the same filesystem for atomic replacement.
+            received = 0
             with tempfile.NamedTemporaryFile(
                 mode="wb",
                 dir=destination.parent,
@@ -407,6 +414,12 @@ def download_file(
                 # Ignore empty chunks yielded by the response iterator.
                 for chunk in response.iter_content(chunk_size=chunk_size):
                     if chunk:
+                        received += len(chunk)
+                        if max_bytes is not None and received > max_bytes:
+                            _emit(on_attempt, attempt, started, status=status,
+                                  error_code=SOURCE_ARCHIVE_TOO_LARGE)
+                            raise CrawlError("download exceeds archive byte limit",
+                                             SOURCE_ARCHIVE_TOO_LARGE)
                         file.write(chunk)
 
             # Atomically replace the destination after the temporary file is closed.

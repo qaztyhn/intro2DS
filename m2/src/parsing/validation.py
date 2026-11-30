@@ -30,6 +30,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from m1.src.utils.common import paper_key
+from .normalization import cited_keys
 
 MAX_EXAMPLES = 50
 BATCH_ROWS = 65536
@@ -78,7 +79,6 @@ HEADING_KINDS = ("part", "chapter", "section", "subsection", "subsubsection",
                  "paragraph_heading", "subparagraph_heading", "heading")
 ROOT_KIND = "document"
 
-_CITE = re.compile(r"\\[A-Za-z]*[Cc]ite[A-Za-z]*\*?\s*(?:\[[^\]]*\]\s*){0,2}\{([^{}]*)\}")
 _REFERENCE_HEADING = re.compile(
     r"^\s*(?:[0-9]+(?:\.[0-9]+)*\.?|[ivxlcIVXLC]+\.)?\s*"
     r"(?:references?|bibliography|works\s+cited|literature\s+cited)\s*[.:]?\s*$", re.IGNORECASE)
@@ -387,10 +387,8 @@ def _check_content(report: _Report, output_dir: Path, bibtex: pa.Table,
         kind = pc.cast(table["kind"], pa.string())
         has_cite = pc.match_substring_regex(pc.fill_null(table["content"], ""), r"[Cc]ite")
         for row in table.filter(has_cite).to_pylist():
-            for group in _CITE.findall(row["content"] or ""):
-                for key in (k.strip() for k in group.split(",")):
-                    if key and key != "*":
-                        cited.setdefault((row["arxiv_id"], key), row["element_id"])
+            for key in cited_keys(row["content"] or ""):
+                cited.setdefault((row["arxiv_id"], key), row["element_id"])
         is_heading = pc.is_in(kind, value_set=pa.array(HEADING_KINDS, pa.string()))
         for row in table.filter(is_heading).to_pylist():
             if _REFERENCE_HEADING.match(row["content"] or ""):

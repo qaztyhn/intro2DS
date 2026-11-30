@@ -177,10 +177,15 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
   the number/rate of processed publications with at least one such event.
   Retain this conservative policy until full-corpus counts and downstream
   key comparisons justify an alternative.
-- Citation normalization and missing-key validation share the same exact-first,
-  casefold-if-unique resolver. This prevents silent dangling references in
-  `elements` when the source writes `\\cite{OLD}` but the canonical key is
-  `new`. Optional citation arguments are preserved; mappings are applied once.
+- Citation normalization uses the version's exact-first, casefold-if-unique
+  resolver and preserves optional citation arguments. Pipeline QA and table
+  validation both check the written keys against the exact canonical keys
+  exported to `bibtex`. A case variant without a version-local mapping can
+  produce a missing-key diagnostic.
+- Citation mappings are applied once to raw content. The shared citation
+  reader handles BibLaTeX multicite groups and excludes verbatim examples.
+  CLI runs save unresolved conditional fragments under `conditional_review/`
+  and link them from `processing_report.json`.
 - Bibliography-merge diagnostics use explicit reason precedence:
   KEY_MAPPING_CONFLICT > MISSING_KEY > AMBIGUOUS_MATCH. A `partial` version
   without a more specific stage/reason falls back to `stage=parse` and the
@@ -255,13 +260,10 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
   download attempts. Valid HTTP 429 Retry-After is honored up to a documented
   300-second ceiling; other exponential backoff remains capped at 30 seconds.
   This is a bounded policy, **not** a guarantee against further rate limits.
-- Display math deliberately preserves numbered `equation` versus unnumbered
-  `equation*` and the multi-row semantics of `align`/`gather`, even though
-  the milestone's example suggests one uniform block format. Consequently
-  semantically identical mathematical expressions with distinct numbering
-  wrappers may still have different normalized strings and not deduplicate.
-  Do not erase numbering, labels, tags, or alignment for cosmetic uniformity;
-  report this trade-off in the Jupyter Book.
+- Display-math delimiters and equivalent single-row, unaligned
+  `align`/`gather` blocks normalize to `equation` or `equation*` according to
+  their original numbering policy. Structured displays keep their alignment,
+  row boundaries, number policy, labels and tags for Book and downstream export.
 - The hierarchy parser skips in-body `\\title{...}` metadata when forming
   paragraphs/sentences, while retaining the title in the document root.
 - Do not freeze M3 citation keys or training labels until the lineage patch

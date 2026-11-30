@@ -6,7 +6,7 @@ import re
 from .utils.common import EMPTY, FAILED, OK, PENDING, RUNNING, SKIPPED, paper_key
 
 STATUSES = {PENDING, RUNNING, OK, EMPTY, FAILED, SKIPPED}
-SOURCE_FORMATS = {"tar", "tar.gz", "gz", "tex", "pdf", "unknown"}
+SOURCE_FORMATS = {"tar", "tar.gz", "gz", "tex", "pdf", "docx", "unknown"}
 MANIFEST_FIELDS = {
     "arxiv_id", "version", "versioned_id", "download_status", "extract_status",
     "parse_status", "source_format", "source_files", "archive_path",

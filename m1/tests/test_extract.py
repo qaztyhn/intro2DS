@@ -4,6 +4,7 @@ import gzip
 import io
 import random
 import tarfile
+import zipfile
 
 import pytest
 
@@ -165,16 +166,47 @@ def test_pdf_over_every_limit_is_empty_not_failed(tmp_path, compressed):
     assert result["error_code"] == "NO_TEX_SOURCE"
     assert result["source_format"] == ("gz" if compressed else "pdf")
     assert result["source_files"] == []
-    assert result["unpacked_total_bytes"] == len(BIG_PDF)
+    if compressed:
+        assert result["unpacked_total_bytes"] is None
+        assert not result["archive_scan_complete"]
+        assert result["asset_inventory"][0]["reason"] == "pdf_measurement_limit"
+    else:
+        assert result["unpacked_total_bytes"] == len(BIG_PDF)
     assert result["kept_source_bytes"] == 0
     assert output.is_dir() and not any(output.iterdir())
 
 
 def test_truncated_gzip_pdf_still_fails(tmp_path):
-    result, output = extract(tmp_path, gzip.compress(BIG_PDF)[:-5], limits=TINY_LIMITS)
+    result, output = extract(tmp_path, gzip.compress(BIG_PDF)[:-5])
     assert result["extract_status"] == "failed"
+    assert result["archive_integrity_failed"]
     assert result["error_code"] == "CORRUPT_SOURCE"
     assert not output.exists()
+
+
+def test_recognized_docx_has_an_empty_record(tmp_path):
+    stream = io.BytesIO()
+    content_types = (b'<Types><Override PartName="/word/document.xml" ContentType='
+                     b'"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                     b'</Types>')
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("[Content_Types].xml", content_types)
+        for name in ("_rels/.rels", "word/document.xml"):
+            archive.writestr(name, "<doc/>")
+    result, output = extract(tmp_path, stream.getvalue())
+    assert (result["extract_status"], result["source_format"]) == ("empty", "docx")
+    assert result["error_code"] == "NO_TEX_SOURCE"
+    assert result["unpacked_total_bytes"] == len(content_types) + 12
+    assert output.is_dir() and not list(output.iterdir())
+
+
+def test_corrupt_tar_header_marks_cached_archive_for_redownload(tmp_path):
+    contents = bytearray(tar_bytes({"main.tex": TEX}))
+    contents[0] ^= 1  # Keep the format marker and invalidate the header checksum.
+    cfg, _, _ = seed_version(tmp_path, content=bytes(contents))
+    manifest = extract_version(cfg, "2507.01659", 1)
+    assert manifest["error_code"] == "CORRUPT_SOURCE"
+    assert manifest["archive_integrity_failed"]
 
 
 def test_gzip_expansion_limit(tmp_path):
