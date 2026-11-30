@@ -241,3 +241,56 @@ resource. Increase batch size only after the newly observed syntax and control
 regressions have been reviewed. No model or GPU is needed for this workflow.
 
 Unknown or extensionless archive members are staged within existing archive limits and selected by content or literal dependencies before publishing original assets. Unreferenced source-like fragments are retained for audit, not promoted into document roots. The parser uses recorded original-to-derived aliases for renamed inputs and verified README root names. Dynamic paths and unsupported TeX execution remain out of scope. Use a new run or recover from the original archive for existing completed caches.
+
+## Archive filtering and extraction resource limits (M1 follow-up)
+
+Selected source assets are retained; unrelated figures and binary assets are filtered.
+Directories are not source files, even when named `sub.tex/` or `figs.bib/`.
+Unsafe non-source links, special entries, traversal paths, and duplicate paths are
+skipped with inventory `reason=unsafe_entry_skipped`, without publishing their bytes.
+Unsafe *selected* source assets still fail closed, including configured source suffixes
+and source names. Duplicate optional preserve candidates cannot reach the selector.
+
+| Resource | Default | Enforcement |
+| --- | ---: | --- |
+| Downloaded archive | 1 GiB | Non-PDF source archive |
+| Sum of member bytes | 2 GiB | All members, including filtered figures |
+| Each retained/staged file | 64 MiB | Only selected/staged assets |
+| Aggregate staging | 512 MiB | Selected and provisional staged assets |
+| Archive members | 10,000 | All members |
+
+The decompressed stream is bounded including tar headers and padding, and gzip
+is read without materializing an expanded archive. These are safety limits,
+not guarantees that arbitrary archives are accepted.
+
+### Jupyter Book reporting
+
+Report the **observed**, not estimated, number of `unsafe_entry_skipped`
+inventory rows across fully scanned `source_assets_audit.json` files, alongside
+the number of audited versions, versions affected, and successful affected
+versions. Existing cached audits from before the policy need a deliberate
+re-extraction before comparing counts. Example aggregation:
+
+```python
+import json
+from pathlib import Path
+
+audits = list(Path('experiments').rglob('source_assets_audit.json'))
+complete = skipped = affected = successful_affected = 0
+for path in audits:
+    audit = json.loads(path.read_text(encoding='utf-8'))
+    if not audit.get('archive_scan_complete'):
+        continue
+    complete += 1
+    n = sum(row.get('reason') == 'unsafe_entry_skipped'
+            for row in audit.get('inventory', []))
+    skipped += n
+    affected += int(n > 0)
+    successful_affected += int(n > 0 and
+        audit.get('extraction', {}).get('extract_status') in {'ok', 'empty'})
+print(dict(complete_audits=complete, unsafe_entry_skipped=skipped,
+           affected_versions=affected, successful_affected_versions=successful_affected))
+```
+
+Replace `experiments` with the run's configured output root, and do not
+treat a missing/partial audit as a zero-incident version.
