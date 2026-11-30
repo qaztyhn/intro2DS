@@ -22,6 +22,7 @@ _IMPACT = {
     "DEDUP_STRUCTURAL_OCCURRENCE": "info",
     "DEDUP_CYCLE_AVOIDED": "info",
     "DEDUP_UNKNOWN_KIND": "affects_output",
+    "DEDUP_INVALID_ROOT": "affects_output",
 }
 
 # Includes BibTeX inputs from which normalization derives an exported value.
@@ -68,7 +69,9 @@ def classify(message, *, missing_keys=False):
             code = "BIB_UNIFY_MISSING_KEY"
         else:
             code = fallback
-    elif re.match(r"^v\d+: DEDUP_(?:STRUCTURAL_OCCURRENCE|CYCLE_AVOIDED|UNKNOWN_KIND): ", message):
+    elif re.match(r"^v\d+: (?:status .* but root is None|status 'no_tex' but a root was given|root kind is )", message):
+        code = "DEDUP_INVALID_ROOT"
+    elif re.match(r"^v\d+: DEDUP_(?:STRUCTURAL_OCCURRENCE|CYCLE_AVOIDED|UNKNOWN_KIND|INVALID_ROOT): ", message):
         code = re.search(r"DEDUP_[A-Z_]+", message).group(0)
     elif re.match(r"^v\d+: .* distinct structural occurrence in this version; created a separate element$", message):
         code = "DEDUP_STRUCTURAL_OCCURRENCE"
