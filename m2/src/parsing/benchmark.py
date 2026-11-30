@@ -38,7 +38,7 @@ import time
 from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
 
 from m1.src.utils.common import load_ids
 from . import export, validation
