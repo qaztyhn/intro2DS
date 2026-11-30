@@ -173,10 +173,9 @@ def test_eprint_bridge_never_merges_conflicting_identifiers():
     d = item("D", title="Same Study of Particle Decays", authors=["Jane Doe"],
              year=2020, eprint="9999.99999")
     result = unify_bibliography("x", {1: [a, c, d]})
-    assert len(result.entries) == 2
+    assert len(result.entries) == 3
     assert result.key_mapping[1]["A"] != result.key_mapping[1]["C"]
     assert result.key_mapping[1]["A"] != result.key_mapping[1]["D"]
-    assert len(result.entries) == 3
     assert any("BIB_UNIFY_AMBIGUOUS_MATCH" in w for w in result.warnings)
     assert {entry.fields.get("eprint") for entry in result.entries} == {
         "1512.03385", "9999.99999", None,
@@ -191,7 +190,7 @@ def test_distinct_dois_never_join_even_via_identifierless_bridge():
     d = item("D", title="Same Study of Particle Decays", authors=["Jane Doe"],
              year=2020, doi="10.1000/second")
     result = unify_bibliography("x", {1: [a, c, d]})
-    assert len(result.entries) == 2
+    assert len(result.entries) == 3
     assert result.key_mapping[1]["A"] != result.key_mapping[1]["D"]
 
 
