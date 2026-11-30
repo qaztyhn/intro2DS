@@ -258,3 +258,24 @@ def test_math_texttt_command_not_removed_from_parenthesis_formula():
     source = r"We use \(\texttt{a   b}  + x\)."
     result = normalize_content(source)
     assert r"$\texttt{a   b} + x$" in result
+
+
+def test_citation_mapping_follows_casefold_unique_resolver():
+    source = r"See \cite{OLD} and \cite[p.~3]{OLD,other}."
+    result = normalize_citations(source, {"old": "new", "other": "known"})
+    assert result == r"See \cite{new} and \cite[p.~3]{new,known}."
+
+
+def test_citation_mapping_prefers_exact_then_casefold_unique_without_chaining():
+    source = r"\cite[p.~3]{a,b,OLD}"
+    result = normalize_citations(source, {
+        "a": "b", "b": "c", "old": "new"
+    })
+    assert result == r"\cite[p.~3]{b,c,new}"
+
+
+def test_citation_casefold_ambiguous_retains_source_key():
+    mapping = {"old": "first", "OLD": "second"}
+    assert normalize_citations(r"\cite{OlD,old,OLD}", mapping) == (
+        r"\cite{OlD,first,second}"
+    )
