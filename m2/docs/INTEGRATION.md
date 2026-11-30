@@ -153,11 +153,12 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
   full test suite and a fresh, separately labeled corpus snapshot before accepting
   this revision for downstream M3.
 
-- Unanchored bibliography records (no DOI/eprint) are assigned **after** the
-  identifier-anchored records. When one reference matches multiple compatible
-  clusters, `BIB_UNIFY_AMBIGUOUS_MATCH` identifies its source version; a
-  stable citation-key tie-break selects one cluster and that version is marked
-  `partial`. An ambiguity does not license merging conflicting eprints.
+- Unanchored bibliography records (no DOI/eprint) are considered **after** the
+  identifier-anchored records. When a reference matches multiple compatible
+  clusters, `BIB_UNIFY_AMBIGUOUS_MATCH` identifies its source version, and
+  the entry is **kept separate** rather than arbitrarily rewriting its citation.
+  The affected version is marked `partial`. This may increase BibTeX row counts
+  and change the M3 (arxiv_id, citation_key) registry, so compare snapshots.
 - `DEDUP_UNKNOWN_KIND` is detected at deduplication time, after hierarchy
   parsing. The final `version_status` is therefore changed to `partial`
   while the intermediate `ParsedDocument.status` object may remain `ok`.
@@ -171,9 +172,29 @@ per-version completeness diagnostics, see [recovery behavior](RECOVERY.md).
   `BIB_UNIFY_MISSING_KEY` or `BIB_UNIFY_AMBIGUOUS_MATCH` records
   `stage=bibliography_merge` and the specific warning code in `reason`,
   unless a more specific failure is already recorded.
-- `BIB_UNIFY_AMBIGUOUS_MATCH` uses a deterministic citation-key tie-break,
-  not semantic evidence that the chosen work is correct. It is deliberately
-  retained for the snapshot comparison. QA reports both the number of
-  ambiguous-match events and the number/rate of processed publications with
-  at least one such event. Reconsider "leave unmerged" only after reviewing
-  full-corpus counts and downstream key changes.
+- `BIB_UNIFY_AMBIGUOUS_MATCH` does **not** choose a cluster without a
+  unique match. QA reports both the number of ambiguous-match events and
+  the number/rate of processed publications with at least one such event.
+  Retain this conservative policy until full-corpus counts and downstream
+  key comparisons justify an alternative.
+- Citation normalization and missing-key validation share the same exact-first,
+  casefold-if-unique resolver. This prevents silent dangling references in
+  `elements` when the source writes `\\cite{OLD}` but the canonical key is
+  `new`. Optional citation arguments are preserved; mappings are applied once.
+- Bibliography-merge diagnostics use explicit reason precedence:
+  KEY_MAPPING_CONFLICT > MISSING_KEY > AMBIGUOUS_MATCH. A `partial` version
+  without a more specific stage/reason falls back to `stage=parse` and the
+  first diagnostic code. Hierarchy-originated warnings carry a
+  `<arxiv_id>v<version> stage=hierarchy` prefix.
+- The corpus `processing_report.json` keeps exact per-warning-code occurrence
+  counts but only up to 20 sample messages per code per paper and 20
+  bibliography reconciliation samples. `PublicationResult.warnings` remains
+  complete in memory. `warning_total`, `warning_counts`, and
+  `bibliography_reconciliation_count` are authoritative over sampled arrays.
+  A peak-RSS benchmark is still necessary before a 20,000-paper CPU run.
+- M1's preserve/convert branch keeps additional source assets (including
+  style/class/bibliography/text files) and both original and converted assets.
+  Figure binaries remain excluded. For file-size plots in the book, state
+  whether the figure excludes binary figures, whether the numerator includes
+  `original_assets` plus converted `source`, and whether unpacked sizes
+  were measured; do **not** treat `unpacked_total_bytes=None` as zero.
