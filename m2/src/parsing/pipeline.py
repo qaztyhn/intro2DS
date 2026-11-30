@@ -251,7 +251,8 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
     # A cycle avoidance creates a fresh representative without data loss and is
     # therefore informational at publication scope.
     for message in stats['warnings']:
-        if "DEDUP_UNKNOWN_KIND" not in message:
+        code, impact = classify(message)
+        if code not in {"DEDUP_UNKNOWN_KIND", "DEDUP_INVALID_ROOT"}:
             continue
         version = _message_version(message)
         if version is None:
@@ -260,10 +261,10 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
             if row["version"] != version:
                 continue
             reasons = set(row.get("partial_reasons", []))
-            reasons.add("DEDUP_UNKNOWN_KIND")
+            reasons.add(code)
             row["partial_reasons"] = sorted(reasons)
             if row["status"] == "ok":
-                row.update(status="partial", stage="deduplication", reason="DEDUP_UNKNOWN_KIND")
+                row.update(status="partial", stage="deduplication", reason=code)
             break
     bib_reasons, bib_info = diagnostic_codes(bibliography.warnings)
     reasons, info = diagnostic_codes(bibliography.warnings + stats["warnings"])
