@@ -11,7 +11,7 @@ Unsupported macros/environments are deliberately preserved rather than erased.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 # Cosmetic macros with one mandatory argument that can be unwrapped without
 # discarding their visible text. Do not put semantic commands here.
@@ -184,7 +184,12 @@ def strip_latex_comments(content: str) -> str:
     return "".join(output)
 
 
-def normalize_citations(content: str, citation_mapping: Mapping[str, str] | None = None) -> str:
+def normalize_citations(
+    content: str,
+    citation_mapping: Mapping[str, str] | None = None,
+    *,
+    citation_resolver: Callable[[str], str | None] | None = None,
+) -> str:
     """Map cite keys to canonical keys, preserving command/options/order.
 
     Supports optional square-bracket arguments and simple multi-key commands.
@@ -196,7 +201,7 @@ def normalize_citations(content: str, citation_mapping: Mapping[str, str] | None
     # Build a resolver only when a valid citation command is encountered.
     # Most hierarchy nodes have no citations, so the common path must not
     # rebuild a folded index for every sentence/paragraph.
-    resolve = None
+    resolve = citation_resolver
     result: list[str] = []
     pos = 0
     for match in _CITATION.finditer(content):
@@ -472,6 +477,8 @@ def normalize_whitespace(content: str) -> str:
 def normalize_content(
     content: str,
     citation_mapping: Mapping[str, str] | None = None,
+    *,
+    citation_resolver: Callable[[str], str | None] | None = None,
 ) -> str:
     """Normalize a semantic node's LaTeX content deterministically.
 
@@ -484,7 +491,7 @@ def normalize_content(
         raise TypeError("citation_mapping must be a mapping or None")
     content, verbatim = _protect_verbatim(content)
     content = strip_latex_comments(content)
-    content = normalize_citations(content, citation_mapping)
+    content = normalize_citations(content, citation_mapping, citation_resolver=citation_resolver)
     # Formatting macros inside math may be semantic (e.g. \texttt{...});
     # do not remove them as though they were ordinary paragraph markup.
     content, original_math = _protect_math_spans(content)
