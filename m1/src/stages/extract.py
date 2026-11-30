@@ -1,7 +1,8 @@
 """Offline, bounded source extraction and the driver's per-paper hook.
 
 Only regular .tex/.bib/.bbl files enter source/. Bytes and relative paths are kept.
-No tarfile.extract/all calls: links, special entries and unsafe names fail closed.
+No tarfile.extract/all calls: unsafe selected assets fail closed; unsafe filtered
+members are audited and never extracted.
 """
 
 import contextlib
@@ -103,28 +104,64 @@ def _members(archive, reader):
 def _extract_tar(payload, stage, limits, source_suffixes=None, source_names=(), inventory=None, select_extra=None, extra_candidate=None):
     total, kept, files, seen = 0, 0, [], set()
     candidates = set()
+    selected_suffixes = source_suffixes if source_suffixes is not None else {".tex", ".bib", ".bbl"}
+
+    def required(name):
+        # Inspect the lexical name only; never resolve or open an unsafe path.
+        portable = name.replace("\\", "/")
+        return (portable in source_names
+                or pathlib.PurePosixPath(portable).name in source_names
+                or pathlib.PurePosixPath(portable).suffix.lower() in selected_suffixes)
+
+    def skip(member, name):
+        if inventory is not None:
+            inventory.append(dict(path=name, bytes=member.size,
+                suffix=pathlib.PurePosixPath(name.replace("\\", "/")).suffix.lower() or '<none>',
+                disposition='filtered', reason='unsafe_entry_skipped', source_like=False))
+
     with payload.open("rb") as handle, tarfile.open(fileobj=(reader := _TarReader(handle)), mode="r:") as archive:
         for count, member in enumerate(_members(archive, reader), 1):
             if count > limits.max_members:
                 raise CrawlError("too many archive members", CORRUPT_SOURCE)
-            # A conventional top-level './' directory contains no data.
-            if member.isdir() and member.name in {".", "./"}:
-                continue
-            name = relative_path(member.name)
-            if name in seen:
-                raise CrawlError(f"duplicate archive path: {name}", CORRUPT_SOURCE)
-            seen.add(name)
-            if not (member.isfile() or member.isdir()) or member.sparse is not None:
-                raise CrawlError(f"unsafe archive entry: {name}", CORRUPT_SOURCE)
-            if member.isdir():
-                continue
+            # Count even discarded members against the existing resource limits.
             if member.size < 0 or member.size > limits.max_file_bytes:
-                raise CrawlError(f"file exceeds size limit: {name}", CORRUPT_SOURCE)
+                raise CrawlError(f"file exceeds size limit: {member.name}", CORRUPT_SOURCE)
             total += member.size
             if total > limits.max_unpacked_bytes:
                 raise CrawlError("archive exceeds unpacked size limit", CORRUPT_SOURCE)
-            keep = (name in source_names or pathlib.PurePosixPath(name).suffix.lower()
-                    in (source_suffixes if source_suffixes is not None else {".tex", ".bib", ".bbl"}))
+            if member.isdir() and member.name in {".", "./"}:
+                continue
+            try:
+                name = relative_path(member.name)
+            except ValueError:
+                if required(member.name):
+                    raise
+                skip(member, member.name)
+                continue
+            keep = (name in source_names or pathlib.PurePosixPath(name).suffix.lower() in selected_suffixes)
+            if name in seen:
+                if keep or name in files:
+                    raise CrawlError(f"duplicate archive path: {name}", CORRUPT_SOURCE)
+                # An ambiguous optional asset must never reach the selector.
+                if name in candidates:
+                    safe_path(stage, name).unlink()
+                    candidates.remove(name)
+                if inventory is not None:
+                    for row in inventory:
+                        if row['path'] == name:
+                            row.update(disposition='filtered', reason='unsafe_entry_skipped', source_like=False)
+                skip(member, name)
+                continue
+            seen.add(name)
+            if not (member.isfile() or member.isdir()) or member.sparse is not None:
+                if keep:
+                    raise CrawlError(f"unsafe archive entry: {name}", CORRUPT_SOURCE)
+                skip(member, name)
+                continue
+            if member.isdir():
+                if keep:
+                    raise CrawlError(f"unsafe archive entry: {name}", CORRUPT_SOURCE)
+                continue
             # Stage unknown regular files only for the optional preservation
             # selector. The existing archive/member limits also bound this staging.
             with archive.extractfile(member) as source:
