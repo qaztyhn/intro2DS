@@ -193,6 +193,10 @@ def normalize_citations(content: str, citation_mapping: Mapping[str, str] | None
     collision resolution belong to TV3, not to this function.
     """
     mapping = citation_mapping or {}
+    # Share the exact/casefold-unique lookup policy with the missing-key
+    # validator. Import lazily to keep the independent normalizer lightweight.
+    from .bibliography import build_key_resolver
+    resolve = build_key_resolver(dict(mapping))
     result: list[str] = []
     pos = 0
     for match in _CITATION.finditer(content):
@@ -220,7 +224,7 @@ def normalize_citations(content: str, citation_mapping: Mapping[str, str] | None
             clean_key = key.strip()
             if not clean_key:
                 continue
-            mapped = mapping.get(clean_key, clean_key)
+            mapped = resolve(clean_key) or clean_key
             if mapped not in seen:
                 canonical.append(mapped)
                 seen.add(mapped)
