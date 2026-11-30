@@ -590,3 +590,56 @@ def test_qa_counts_repeated_dedup_events_and_ambiguous_bibliography(tmp_path):
     dedup = report["publication_deduplication"]["warning_occurrences"]
     assert dedup["DEDUP_STRUCTURAL_OCCURRENCE"] == 9
     assert dedup["DEDUP_CYCLE_AVOIDED"] == 3
+
+
+def test_merge_reason_priority_when_multiple_codes_coexist(multiversion, monkeypatch):
+    original = pipeline.unify_bibliography
+
+    def unify(*args):
+        result = original(*args)
+        for code in ("BIB_UNIFY_AMBIGUOUS_MATCH",
+                     "BIB_UNIFY_MISSING_KEY",
+                     "BIB_UNIFY_KEY_MAPPING_CONFLICT"):
+            result.warnings.append(f"[{ID}] stage=bib_unify v2: {code}: probe")
+        return result
+
+    monkeypatch.setattr(pipeline, "unify_bibliography", unify)
+    result = pipeline.process_publication_detailed(multiversion, ID)
+    row = result.version_status[1]
+    assert row["status"] == "partial"
+    assert row["stage"] == "bibliography_merge"
+    assert row["reason"] == "BIB_UNIFY_KEY_MAPPING_CONFLICT"
+    assert set(pipeline.MERGE_PRIORITY) <= set(row["partial_reasons"])
+
+
+def test_hierarchy_partial_has_reason_and_version_scoped_warnings(multiversion):
+    for version in (1, 2):
+        base = (multiversion / "papers" / ID.replace(".", "-")
+                / f"versions/v{version}/source/article.tex")
+        base.write_text(
+            r"\documentclass{article}\begin{document}"
+            r"\section{Methods}\begin{itemize}\end{itemize}"
+            r"\end{document}", encoding="utf-8"
+        )
+    result = pipeline.process_publication_detailed(multiversion, ID)
+    for version in (1, 2):
+        row = result.version_status[version - 1]
+        assert row["status"] == "partial"
+        assert row["reason"] == "LIST_WITHOUT_ITEMS"
+        assert row["stage"] == "parse"
+        assert "LIST_WITHOUT_ITEMS" in row["partial_reasons"]
+        assert any(f"{ID}v{version} stage=hierarchy LIST_WITHOUT_ITEMS" == w
+                   for w in result.warnings)
+    assert sum("LIST_WITHOUT_ITEMS" in w for w in result.warnings) == 2
+
+
+def test_bounded_report_warning_samples_keep_event_counts():
+    from m2.src.parsing.cli import _warning_audit
+    repeated = "v1: DEDUP_STRUCTURAL_OCCURRENCE: same text"
+    events = [repeated] * 31 + ["v2: DEDUP_CYCLE_AVOIDED: same text"] * 4
+    audit = _warning_audit(events, samples_per_code=20)
+    assert audit["warning_total"] == 35
+    assert audit["warning_counts"]["DEDUP_STRUCTURAL_OCCURRENCE"] == 31
+    assert audit["warning_counts"]["DEDUP_CYCLE_AVOIDED"] == 4
+    assert len(audit["warning_samples"]["DEDUP_STRUCTURAL_OCCURRENCE"]) == 20
+    assert audit["warning_samples"]["DEDUP_STRUCTURAL_OCCURRENCE"].count(repeated) == 20
