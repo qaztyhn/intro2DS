@@ -626,7 +626,7 @@ def test_hierarchy_partial_has_reason_and_version_scoped_warnings(multiversion):
         row = result.version_status[version - 1]
         assert row["status"] == "partial"
         assert row["reason"] == "LIST_WITHOUT_ITEMS"
-        assert row["stage"] == "parse"
+        assert row["stage"] == "hierarchy"
         assert "LIST_WITHOUT_ITEMS" in row["partial_reasons"]
         assert any(f"{ID}v{version} stage=hierarchy LIST_WITHOUT_ITEMS" == w
                    for w in result.warnings)
