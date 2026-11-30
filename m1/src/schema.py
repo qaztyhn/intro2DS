@@ -6,6 +6,9 @@ import re
 from .utils.common import EMPTY, FAILED, OK, PENDING, RUNNING, SKIPPED, paper_key
 
 STATUSES = {PENDING, RUNNING, OK, EMPTY, FAILED, SKIPPED}
+PARTIAL_EXTRACTION = "partial"
+EXTRACTION_STATUSES = STATUSES | {PARTIAL_EXTRACTION}
+PUBLISHED_EXTRACTION_STATUSES = {OK, EMPTY, PARTIAL_EXTRACTION}
 SOURCE_FORMATS = {"tar", "tar.gz", "gz", "tex", "pdf", "docx", "unknown"}
 MANIFEST_FIELDS = {
     "arxiv_id", "version", "versioned_id", "download_status", "extract_status",
@@ -17,6 +20,7 @@ REFERENCE_FIELDS = {
     "ref_submission_date", "ref_s2_id",
 }
 NO_TEX_SOURCE = "NO_TEX_SOURCE"
+CORE_ASSETS_SKIPPED = "CORE_ASSETS_SKIPPED"
 SOURCE_ASSET_POLICY = "preserve-convert-v1"
 RECOVERED_VERSION_SCOPE = "recovered_subset"
 # Syntax check only; existence must be established by discovery.
@@ -38,6 +42,26 @@ def require_version(value):
     if type(value) is not int or value < 1:
         raise ValueError("version must be a positive integer")
     return value
+
+
+def skipped_core_assets(inventory):
+    """Unsafe regular core paths flagged by the current or legacy extractor."""
+    if not isinstance(inventory, list):
+        return []
+    return sorted({
+        row["path"] for row in inventory
+        if isinstance(row, dict) and isinstance(row.get("path"), str)
+        and row.get("reason") == "unsafe_entry_skipped"
+        and row.get("source_like") is True
+    })
+
+
+def extraction_outcome(files, skipped):
+    if skipped:
+        return PARTIAL_EXTRACTION, CORE_ASSETS_SKIPPED
+    if any(pathlib.PurePosixPath(name).suffix.lower() == ".tex" for name in files):
+        return OK, None
+    return EMPTY, NO_TEX_SOURCE
 
 
 def relative_path(value):

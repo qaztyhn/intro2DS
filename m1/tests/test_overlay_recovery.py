@@ -4,6 +4,9 @@ import pytest
 
 from m1.src.downloader.http import make_manifest
 from m1.src.tools.overlay_recovery import build_overlay
+from m1.src.tools.recover_sources import recover_version
+from m1.tests.test_extract import tar_bytes
+from m2.src.parsing.pipeline import process_publication_detailed
 
 
 def fixture(tmp_path):
@@ -53,3 +56,41 @@ def test_overlay_rejects_duplicates_and_existing_destination(tmp_path):
         build_overlay(plan*2,tmp_path/'overlay')
     with pytest.raises(FileExistsError):
         build_overlay(plan,tmp_path/'original')
+
+
+def test_overlay_accepts_recovery_warning_and_preserves_bbl_and_dependencies(tmp_path):
+    original, plan = fixture(tmp_path)
+    identity = plan[0]["arxiv_id"]
+    output = tmp_path / "new-recovery"
+    archive = tmp_path / "source.archive"
+    bbl = (br"\entry{x}{article}{}\field{title}{A Recovered Reference}"
+           br"\field{year}{2025}\endentry")
+    child = b"A retained dependency."
+    archive.write_bytes(tar_bytes({
+        "main.tex": (br"\documentclass{article}\begin{document}\input{section.inc}"
+                     br"See \cite{x}.\bibliography{absent}\end{document}"),
+        "section.inc": child,
+        "main.bbl": bbl,
+        "../unsafe.bib": b"@article{unsafe,title={Excluded}}",
+    }))
+    item = {"arxiv_id": identity, "version": 1, "archive": str(archive), "paper_dir": str(original)}
+    recovered = recover_version(item, output)
+    assert recovered["status"] == "recovered_with_diagnostics"
+    assert [(issue["severity"], issue["code"]) for issue in recovered["validation"]] == [
+        ("warning", "CORE_ASSETS_SKIPPED"),
+    ]
+
+    overlay = tmp_path / "overlay"
+    build_overlay([dict(plan[0], recovered_run=str(output))], overlay)
+    version = overlay / "papers/2507-00001/versions/v1"
+    assert (version / "original_assets/main.bbl").read_bytes() == bbl
+    assert (version / "original_assets/section.inc").read_bytes() == child
+    assert (version / "recovery_provenance.json").read_bytes() == (
+        output / "papers/2507-00001/versions/v1/recovery_provenance.json"
+    ).read_bytes()
+    assert (version.parent.parent / "metadata.json").read_bytes() == (original / "metadata.json").read_bytes()
+    result = process_publication_detailed(overlay, identity)
+    assert result.version_status[0]["status"] == "partial"
+    assert [row["version"] for row in result.version_status] == [1, 2, 3]
+    assert any("A retained dependency" in row["content"] for row in result.elements)
+    assert [(row["citation_key"], row["title"]) for row in result.bibtex] == [("x", "A Recovered Reference")]

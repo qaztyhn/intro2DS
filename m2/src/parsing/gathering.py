@@ -10,7 +10,10 @@ import re
 import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from m1.src.schema import no_symlinks, relative_path, require_arxiv_id, require_version
+from m1.src.schema import (
+    CORE_ASSETS_SKIPPED, PARTIAL_EXTRACTION, no_symlinks, relative_path,
+    require_arxiv_id, require_version,
+)
 from m1.src.schema import SOURCE_ASSET_POLICY as PRESERVE_POLICY
 from m1.src.compilation import MAX_COMPILATION_BYTES, compilation_record
 from .contracts import GatheredCompilation, GatheredDocument, SourceVersion
@@ -917,8 +920,14 @@ def _gather_source(source: SourceVersion, selected_root=None, root_reviews=None)
                 raise GatheringError('INCONSISTENT_NO_TEX', 'empty manifest lists TeX')
             result.status = 'no_tex'
             return result
-        if source.extract_status != 'ok': raise GatheringError('SOURCE_NOT_EXTRACTED', source.error_code or source.extract_status)
+        if source.extract_status not in ('ok', PARTIAL_EXTRACTION):
+            raise GatheringError('SOURCE_NOT_EXTRACTED', source.error_code or source.extract_status)
         context = Context(source)
+        if source.extract_status == PARTIAL_EXTRACTION:
+            detail = 'unsafe core paths excluded from M1 extraction'
+            if not any(name.lower().endswith('.tex') for name in source.source_files):
+                raise GatheringError(CORE_ASSETS_SKIPPED, detail)
+            context.warn(CORE_ASSETS_SKIPPED, detail=detail)
         documents = _load_document_assets(context)
         compilation_hint = _compilation_hint(context)
         if compilation_hint:

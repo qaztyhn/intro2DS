@@ -1,10 +1,12 @@
 import io
 import json
 import tarfile
+from pathlib import Path
 
 import pytest
 
 from m1.src.stages.validation import validate_metadata, validate_paper
+from m1.src.tools import recover_sources
 from m1.src.tools.recover_sources import convert_assets, recover_version
 
 
@@ -222,6 +224,40 @@ def test_selective_recovery_metadata_tracks_recovered_versions(tmp_path):
     report = validate_paper({'output_root': tmp_path, 'run_id': output.name}, identity)
     assert report['status'] == 'pending'
     assert not [issue for issue in report['issues'] if issue['severity'] == 'error']
+
+
+@pytest.mark.parametrize("has_prior", [False, True])
+def test_manifest_validation_error_keeps_attempt_and_metadata_unchanged(tmp_path, monkeypatch, has_prior):
+    identity = "2507.01659"
+    archive = tmp_path / "input.archive"
+    archive.write_bytes(br"\documentclass{article}\begin{document}A sentence.\end{document}")
+    output = tmp_path / "recovery"
+    paper = output / "papers/2507-01659"
+    metadata = paper / "metadata.json"
+    item = {"arxiv_id": identity, "archive": str(archive)}
+    if has_prior:
+        assert recover_version(dict(item, version=1), output)["status"] == "recovered"
+    saved = metadata.read_bytes() if has_prior else None
+
+    validate = recover_sources.validate_manifest
+
+    def validate_with_unlisted_file(manifest, *, arxiv_id, version, source_dir):
+        (source_dir / "unlisted.tex").write_bytes(b"fault-injected file")
+        return validate(manifest, arxiv_id=arxiv_id, version=version, source_dir=source_dir)
+
+    monkeypatch.setattr(recover_sources, "validate_manifest", validate_with_unlisted_file)
+    row = recover_version(dict(item, version=2), output)
+    attempt = paper / "recovery_attempts/v2"
+    assert row["status"] == "validation_failed"
+    assert (attempt / "source/main.tex").is_file()
+    assert (attempt / "manifest.json").is_file()
+    provenance = json.loads((attempt / "recovery_provenance.json").read_text())
+    assert provenance["validation"] == row["validation"]
+    assert any(issue["code"] == "UNDECLARED_SOURCE" and issue["severity"] == "error"
+               for issue in row["validation"])
+    assert (attempt / "original_assets").resolve() == Path(provenance["extraction"]["output_path"]).resolve()
+    assert not (paper / "versions/v2").exists()
+    assert (metadata.read_bytes() if metadata.is_file() else None) == saved
 
 
 def test_explicit_package_input_is_derived_but_unused_package_is_not(tmp_path):

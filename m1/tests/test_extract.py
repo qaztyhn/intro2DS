@@ -113,7 +113,9 @@ def test_bad_input_never_publishes_partial_source(tmp_path, content, code):
                                  "C:/x.tex", "a\\..\\x.tex", "\\x.tex", "../x.tex\t"])
 def test_skips_unsafe_regular_core_paths(tmp_path, name):
     result, output = extract(tmp_path, tar_bytes({"main.tex": TEX, name: b"bad"}))
-    assert result["extract_status"] == "ok"
+    assert result["extract_status"] == "partial"
+    assert result["error_code"] == "CORE_ASSETS_SKIPPED"
+    assert result["skipped_core_assets"] == [name]
     assert result["source_files"] == ["main.tex"]
     assert [path.name for path in output.iterdir()] == ["main.tex"]
     row = next(r for r in result["asset_inventory"] if r["path"] == name)
@@ -124,7 +126,7 @@ def test_skips_unsafe_regular_core_paths(tmp_path, name):
 @pytest.mark.parametrize("name", ["a\\b.tex", "x\r.tex", "notes.txt\t"])
 def test_nonportable_regular_name_is_audited_without_rewriting(tmp_path, name):
     result, output = extract(tmp_path, tar_bytes({"main.tex": TEX, name: b"bad"}))
-    assert result["extract_status"] == "ok", result
+    assert result["extract_status"] == ("partial" if name.endswith(".tex") else "ok"), result
     assert result["source_files"] == ["main.tex"]
     assert [path.name for path in output.iterdir()] == ["main.tex"]
     row = next(r for r in result["asset_inventory"] if r["path"] == name)

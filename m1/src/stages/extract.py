@@ -16,8 +16,9 @@ from dataclasses import dataclass
 
 from ..utils.common import (EMPTY, FAILED, OK, SKIPPED, Stopwatch, read_json, write_json_atomic)
 from ..schema import (
-    NO_TEX_SOURCE, SOURCE_ASSET_POLICY, no_symlinks, paper_directory,
-    relative_path, require_version, safe_path,
+    PARTIAL_EXTRACTION, PUBLISHED_EXTRACTION_STATUSES, SOURCE_ASSET_POLICY,
+    extraction_outcome, no_symlinks, paper_directory, relative_path,
+    require_version, safe_path, skipped_core_assets,
 )
 from ..utils.errors import (
     CORE_FILE_TOO_LARGE, CORRUPT_SOURCE, INVALID_RESPONSE, NOT_FOUND,
@@ -575,16 +576,17 @@ def extract_source(archive_path, output_dir, *, limits=None, reuse_existing=Fals
                             pass
 
             result['archive_scan_complete'] = total is not None
-            has_tex = any(pathlib.PurePosixPath(f).suffix.lower() == ".tex" for f in files)
+            skipped = skipped_core_assets(result['asset_inventory'])
+            status, code = extraction_outcome(files, skipped)
             if output_dir.exists() and any(output_dir.iterdir()):
                 if not _same_output(output_dir, stage, files):
                     raise CrawlError("existing source differs from re-extracted source; inspect before retrying",
                                      INVALID_RESPONSE)
             else:
                 os.replace(stage, output_dir)
-            result.update(extract_status=OK if has_tex else EMPTY, source_files=files,
+            result.update(extract_status=status, source_files=files, skipped_core_assets=skipped,
                           unpacked_total_bytes=total, kept_source_bytes=kept,
-                          error_code=None if has_tex else NO_TEX_SOURCE)
+                          error_code=code)
     except (OSError, EOFError, tarfile.TarError, ValueError, RecursionError, CrawlError) as exc:
         mark_inventory_aborted(result['asset_inventory'])
         result["error_code"] = (exc.error_code if isinstance(exc, CrawlError)
@@ -617,10 +619,8 @@ def _completed_source(manifest, source_dir):
         paths = [safe_path(source_dir, f) for f in files]
         if any(not p.is_file() or p.suffix.lower() not in {".tex", ".bib", ".bbl"} for p in paths):
             return False
-        has_tex = any(p.suffix.lower() == ".tex" for p in paths)
-        if (manifest["extract_status"] == OK) != has_tex:
-            return False
-        if manifest["extract_status"] == EMPTY and manifest.get("error_code") != NO_TEX_SOURCE:
+        status, code = extraction_outcome(files, manifest.get("skipped_core_assets"))
+        if (manifest["extract_status"], manifest.get("error_code")) != (status, code):
             return False
         if 'm1_source_files' in manifest:
             m1_dir = safe_path(source_dir.parent, 'm1_source')
@@ -667,9 +667,11 @@ def extract_version(cfg, arxiv_id, version):
     if any(issue["severity"] == "error" for issue in validate_manifest(manifest)):
         raise CrawlError("download manifest violates the shared schema", INVALID_RESPONSE)
     source = safe_path(directory, "source")
-    if manifest.get("extract_status") in {OK, EMPTY}:
+    if manifest.get("extract_status") in PUBLISHED_EXTRACTION_STATUSES:
         if not _completed_source(manifest, source):
             raise CrawlError("cached source is inconsistent; inspect before retrying", CORRUPT_SOURCE)
+        from .validation import extraction_with_audit
+        manifest = extraction_with_audit(directory, manifest)
         return manifest
     if manifest.get("download_status") != OK:
         return manifest
@@ -706,7 +708,7 @@ def extract_version(cfg, arxiv_id, version):
         if key not in {"source_format", "archive_bytes"} or result[key] is not None:
             manifest[key] = result[key]
     for key in ('source_asset_policy', 'source_asset_audit', 'recovery_bibliography_warnings',
-                'archive_integrity_failed', 'm1_source_files', 'm1_source_bytes'):
+                'archive_integrity_failed', 'm1_source_files', 'm1_source_bytes', 'skipped_core_assets'):
         if key in result:
             manifest[key] = result[key]
     write_json_atomic(path, manifest)
@@ -729,7 +731,7 @@ def extract_paper(cfg, arxiv_id, logger, metrics_logger=None):
             require_version(version)
             previous = read_json(safe_path(paper, f"versions/v{version}/manifest.json"))
             cached = (isinstance(previous, dict)
-                      and previous.get("extract_status") in (OK, EMPTY))
+                      and previous.get("extract_status") in PUBLISHED_EXTRACTION_STATUSES)
             timing = (measure_stage(metrics_logger, "extract", arxiv_id=arxiv_id, version=version)
                     if metrics_logger is not None else contextlib.nullcontext())
             with timing:
@@ -738,9 +740,9 @@ def extract_paper(cfg, arxiv_id, logger, metrics_logger=None):
             status = result["extract_status"]
             if result["download_status"] != OK:
                 status = SKIPPED
-            if status == FAILED:
+            if status in {FAILED, PARTIAL_EXTRACTION}:
                 errors.append(result.get("error_code"))
-            if cached:
+            if cached and status != PARTIAL_EXTRACTION:
                 status = SKIPPED
             logger.log("extract", status, arxiv_id=arxiv_id, version=version,
                        error_code=result.get("error_code"), elapsed_seconds=watch.elapsed,
@@ -755,5 +757,5 @@ def extract_paper(cfg, arxiv_id, logger, metrics_logger=None):
             logger.log("extract", FAILED, arxiv_id=arxiv_id, version=version,
                        error_code=code, message=str(exc)[:300], elapsed_seconds=watch.elapsed)
     if errors:
-        raise CrawlError("one or more versions failed extraction", errors[0])
+        raise CrawlError("one or more versions have incomplete extraction", errors[0])
     return results

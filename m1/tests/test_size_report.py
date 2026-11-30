@@ -1,6 +1,7 @@
 import json
 
 from m1.src.schema import SOURCE_ASSET_POLICY
+from m1.src.tools.recover_sources import recover_version
 from m1.src.tools.size_report import summarize
 
 
@@ -74,3 +75,32 @@ def test_expected_versions_and_assigned_papers_without_directories_are_unmeasure
     assert result["papers_without_version_inventory"] == 1
     assert result["archive_scan_versions"]["missing_version_directory"] == 1
     assert result["archive_scan_versions"]["excluded"] == 1
+
+
+def test_size_report_separates_recovered_subset_from_full_publication(tmp_path):
+    identity = "2501.00001"
+    old = tmp_path / "original"
+    old.mkdir()
+    (old / "metadata.json").write_text(json.dumps({"arxiv_id": identity, "versions": [1, 2, 3]}))
+    archive = tmp_path / "source.archive"
+    payload = br"\documentclass{article}\begin{document}A sentence.\end{document}"
+    archive.write_bytes(payload)
+    run = tmp_path / "mixed"
+    for version in (1, 3):
+        row = recover_version({"arxiv_id": identity, "version": version,
+                               "archive": str(archive), "paper_dir": str(old)}, run)
+        assert row["status"] == "recovered"
+    _version(run, "2501-00002", 1, 100, 10, [_item("main.tex", 10, ".tex")], 20)
+
+    report = summarize(run)
+    assert report["papers_measured"] == 1
+    assert report["mean_bytes_per_paper"]["before"] == 100
+    assert report["archive_scan_versions"]["complete"] == 1
+    subset = report["recovery_subset"]
+    assert subset["papers_measured"] == 1
+    assert subset["mean_bytes_per_paper"]["before"] == len(payload) * 2
+    assert subset["archive_scan_versions"]["complete"] == 2
+    assert subset["coverage"] == {
+        "papers": 1, "papers_with_known_source_versions": 1, "source_versions": 3,
+        "recovered_versions": 2, "missing_source_versions": 1,
+    }

@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ..compilation import MAX_COMPILATION_BYTES, compilation_record
-from ..schema import NO_TEX_SOURCE, no_symlinks
+from ..schema import extraction_outcome, no_symlinks
 from ..schema import SOURCE_ASSET_POLICY as POLICY
 from ..utils.common import EMPTY, FAILED, OK, SKIPPED, read_json, write_json_atomic
 from ..utils.errors import CrawlError, INVALID_RESPONSE
@@ -87,7 +87,7 @@ def build_m1_corpus(original, derived, records, destination):
     return sorted(files), size
 
 
-def derive_source_assets(directory: Path, arxiv_id: str, version: int) -> DerivedSourceAssets:
+def derive_source_assets(directory: Path, arxiv_id: str, version: int, *, skipped_core=()) -> DerivedSourceAssets:
     """Build both corpus views and their shared manifest fields in a fresh directory."""
     original = directory / 'original_assets'
     source = directory / 'source'
@@ -103,16 +103,17 @@ def derive_source_assets(directory: Path, arxiv_id: str, version: int) -> Derive
             warnings.append(f'00README.json: unusable compilation metadata: {exc}')
 
     files = sorted(path.relative_to(source).as_posix() for path in source.rglob('*') if path.is_file())
-    has_tex = any(name.lower().endswith('.tex') for name in files)
+    status, code = extraction_outcome(files, skipped_core)
     fields = dict(
-        extract_status=OK if has_tex else EMPTY,
+        extract_status=status,
         source_files=files,
         # The original unpacked size belongs to the archive audit.
         unpacked_total_bytes=None,
         kept_source_bytes=sum((source / name).stat().st_size for name in files),
         m1_source_files=m1_files,
         m1_source_bytes=m1_bytes,
-        error_code=None if has_tex else NO_TEX_SOURCE,
+        error_code=code,
+        skipped_core_assets=list(skipped_core),
         recovery_bibliography_warnings=[
             warning for warning in warnings if '.bbl:' in warning.lower() or 'ambiguous root BBL' in warning
         ],
@@ -140,7 +141,7 @@ def extract_preserved_source(archive, directory, arxiv_id, version, *, limits):
             return result
 
         try:
-            assets = derive_source_assets(stage, arxiv_id, version)
+            assets = derive_source_assets(stage, arxiv_id, version, skipped_core=result['skipped_core_assets'])
             archive_sha = archive_sha256(archive)
         except (CrawlError, OSError, ValueError):
             # Let the driver mark this attempt aborted using its own inventory.
@@ -189,7 +190,7 @@ def log_asset_summary(result, *, directory, arxiv_id, version, logger, cached):
     message=json.dumps(dict(filtered_suffixes=counts,filtered_source_candidates=candidates,
         unconverted_source_assets=unconverted,warnings=len(audit.get('warnings',[])),
         audit='source_assets_audit.json',cached=cached),ensure_ascii=True)
-    logger.log('source_assets',FAILED if result['extract_status']==FAILED else OK,
+    logger.log('source_assets',OK if result['extract_status'] == EMPTY else result['extract_status'],
         arxiv_id=arxiv_id,version=version,error_code='SOURCE_ASSETS_REVIEW' if candidates or unconverted else None,
         message=message)
     print(f'[{arxiv_id}v{version}] source_assets: {message}',flush=True)

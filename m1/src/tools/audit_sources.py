@@ -4,22 +4,34 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from m1.src.schema import no_symlinks,require_arxiv_id,require_version,safe_path
+from m1.src.schema import PARTIAL_EXTRACTION, no_symlinks, require_arxiv_id, require_version, safe_path, skipped_core_assets
 from m1.src.schema import SOURCE_ASSET_POLICY as POLICY
 from m1.src.stages.source_assets import archive_sha256
 from m1.src.tools.source_audit import load_source_audit
 
 
-def _retry_archive(run, version_dir, manifest, audit):
-    if manifest.get('archive_path'):
-        candidate = safe_path(run, manifest['archive_path'])
-        if candidate.is_file():
+def _retry_archive(run, version_dir, manifest, audit, reasons):
+    expected = audit.get('archive_sha256')
+    if isinstance(expected, str):
+        expected = expected.lower()
+    candidates = []
+    if manifest.get('archive_path') is not None:
+        candidates.append((run, manifest['archive_path']))
+    if isinstance(audit.get('archive'), str) and expected is not None:
+        candidates.extend(((version_dir, 'source.archive'), (None, audit['archive'])))
+    seen = set()
+    for root, path in candidates:
+        try:
+            candidate = (safe_path(root, path) if root is not None else no_symlinks(path)).resolve()
+            if candidate in seen or not candidate.is_file():
+                continue
+            seen.add(candidate)
+            if expected is not None and archive_sha256(candidate) != expected:
+                reasons.append('archive_hash_mismatch')
+                continue
             return str(candidate)
-    if isinstance(audit.get('archive'), str) and isinstance(audit.get('archive_sha256'), str):
-        local = safe_path(version_dir, 'source.archive')
-        candidate = local if local.is_file() else no_symlinks(audit['archive'])
-        if candidate.is_file() and archive_sha256(candidate) == audit['archive_sha256']:
-            return str(candidate)
+        except (OSError, ValueError):
+            reasons.append('unsafe_archive_path')
     return None
 
 
@@ -71,19 +83,19 @@ def audit_run(run_dir, *, member_id=None):
             else:
                 audit_error=None
             filtered = [row for row in audit.get('inventory', []) if row['disposition'] == 'filtered']
+            status = manifest.get('extract_status')
+            if status in ('ok', 'empty') and skipped_core_assets(filtered):
+                status = PARTIAL_EXTRACTION
+                reasons.append('extract_not_complete')
             candidates = [row['path'] for row in filtered if row.get('source_like')]
             if candidates:
                 reasons.append('filtered_source_candidates')
             counts = dict(Counter(row['suffix'] for row in filtered))
             suffixes.update(counts)
-            archive=None
-            try:
-                if directory is not None:
-                    archive = _retry_archive(run, directory, manifest, audit)
-            except (ValueError, OSError):
-                reasons.append('unsafe_archive_path')
+            archive = (_retry_archive(run, directory, manifest, audit, reasons)
+                       if directory is not None and audit_error is None else None)
             reasons=sorted(set(reasons))
-            row=dict(arxiv_id=identity,version=version,extract_status=manifest.get('extract_status'),
+            row=dict(arxiv_id=identity,version=version,extract_status=status,
                 policy=audit.get('policy', manifest.get('source_asset_policy')),archive_available=archive is not None,
                 filtered_suffix_counts=counts,filtered_source_candidates=candidates,
                 unconverted_assets=[r for r in audit.get('records',[]) if r.get('error')],

@@ -56,7 +56,7 @@ def build_overlay(plan, output):
             raise ValueError(f'replacement not declared in original metadata: {identity}v{number}')
         manifest=_read(recovered/'manifest.json')
         issues=validate_manifest(manifest,arxiv_id=identity,version=number,source_dir=recovered/'source')
-        if issues:
+        if any(issue['severity'] == 'error' for issue in issues):
             raise ValueError(f'invalid recovered manifest: {identity}v{number}: {issues}')
         _hashes(original);_hashes(recovered)
         originals[identity]=original;groups[identity][number]=recovered

@@ -95,3 +95,32 @@ def test_recovery_provenance_uses_published_download_path(tmp_path, monkeypatch)
     assert report['versions'][0]['archive_available']
     assert report['versions'][0]['policy'] == module.SOURCE_ASSET_POLICY
     assert report['retry_plan'] == []
+
+
+@pytest.mark.parametrize("location", ["manifest_path", "recovery_local", "provenance_path"])
+def test_changed_recovery_archive_is_never_in_retry_plan(tmp_path, monkeypatch, location):
+    payload = br'\documentclass{article}\begin{document}Example.\end{document}'
+    output = tmp_path / 'recovered'
+    version = output / 'papers/2507-00001/versions/v1'
+    item = {'arxiv_id': '2507.00001', 'version': 1}
+    if location == 'provenance_path':
+        archive = tmp_path / 'original.archive'
+        archive.write_bytes(payload)
+        item['archive'] = str(archive)
+    else:
+        setup_network(monkeypatch, [Response(payload)])
+        archive = version / 'source.archive'
+    row = module.recover_version(item, output, download=location != 'provenance_path')
+    assert row['status'] == 'recovered'
+    if location == 'recovery_local':
+        path = version / 'manifest.json'
+        manifest = json.loads(path.read_text())
+        manifest['archive_path'] = None
+        path.write_text(json.dumps(manifest))
+    assert audit_run(output)['versions'][0]['archive_available']
+
+    archive.write_bytes(payload.replace(b'Example.', b'Changed.'))
+    report = audit_run(output)
+    assert report['versions'][0]['review_reasons'] == ['archive_hash_mismatch']
+    assert not report['versions'][0]['archive_available']
+    assert 'archive' not in report['retry_plan'][0]

@@ -1,3 +1,4 @@
+import gzip
 import io
 import tarfile
 
@@ -131,7 +132,7 @@ def test_source_audit_partial_scan_marks_staged_sources_aborted(tmp_path):
 def test_conversion_failure_is_audited_as_unpublished(tmp_path, monkeypatch):
     cfg, paper, _ = setup(tmp_path, {"main.tex": MAIN.encode()})
 
-    def fail_conversion(*_args):
+    def fail_conversion(*_args, **_kwargs):
         raise ValueError("conversion failed")
 
     monkeypatch.setattr("m1.src.stages.source_assets.derive_source_assets", fail_conversion)
@@ -143,6 +144,69 @@ def test_conversion_failure_is_audited_as_unpublished(tmp_path, monkeypatch):
     assert audit["extraction"]["extract_status"] == "failed"
     assert audit["inventory"][0]["disposition"] == "aborted"
     assert not (version / "source").exists()
+
+
+@pytest.mark.parametrize("compressed", [False, True], ids=["tar", "tar.gz"])
+@pytest.mark.parametrize("case", ["safe_and_unsafe_tex", "only_unsafe_tex", "unsafe_bib_and_bbl", "no_tex"])
+def test_preservation_and_m2_distinguish_skipped_core_from_no_tex(tmp_path, compressed, case):
+    main = br"\documentclass{article}\begin{document}A sentence.\end{document}"
+    files = {"figure.png": b"figure"}
+    if case in {"safe_and_unsafe_tex", "unsafe_bib_and_bbl"}:
+        files["main.tex"] = main
+    if case in {"safe_and_unsafe_tex", "only_unsafe_tex"}:
+        files["../lost.tex"] = main
+    if case == "unsafe_bib_and_bbl":
+        files.update({"../lost.bib": b"@article{x,title={A title}}", "/lost.bbl": BBL.encode()})
+    cfg, paper, archive = setup(tmp_path, files)
+    if compressed:
+        archive.write_bytes(gzip.compress(archive.read_bytes()))
+    manifest = extract_version(cfg, IDENTITY, 1)
+    version = paper / "versions/v1"
+    audit = read_json(version / "source_assets_audit.json")
+    skipped = sorted(name for name in files if name.startswith(("../", "/")))
+    assert manifest["skipped_core_assets"] == skipped
+    assert manifest["extract_status"] == ("partial" if skipped else "empty")
+    assert manifest["error_code"] == ("CORE_ASSETS_SKIPPED" if skipped else "NO_TEX_SOURCE")
+    for view in ["original_assets", "m1_source", "source"]:
+        assert [path.name for path in (version / view).iterdir()] == (
+            ["main.tex"] if "main.tex" in files else []
+        )
+    assert sorted(row["path"] for row in audit["inventory"] if row["source_like"]
+                  and row["reason"] == "unsafe_entry_skipped") == skipped
+    assert extract_version(cfg, IDENTITY, 1) == manifest
+    qa = process_publication_detailed(tmp_path / "offline", IDENTITY).version_status[0]
+    if skipped:
+        assert qa["status"] == ("partial" if "main.tex" in files else "failed")
+        assert qa["reason"] == "CORE_ASSETS_SKIPPED"
+    else:
+        assert qa["status"] == "no_tex"
+
+
+def test_old_completed_manifest_uses_audit_without_mutating_crawl(tmp_path):
+    main = br"\documentclass{article}\begin{document}A sentence.\end{document}"
+    cfg, paper, _ = setup(tmp_path, {"main.tex": main, "../refs.bib": b"@article{x,title={A title}}"})
+    manifest = extract_version(cfg, IDENTITY, 1)
+    path = paper / "versions/v1/manifest.json"
+    manifest.pop("skipped_core_assets")
+    manifest.update(extract_status="ok", error_code=None)
+    write_json_atomic(path, manifest)
+    saved = path.read_bytes()
+    assert extract_version(cfg, IDENTITY, 1)["extract_status"] == "partial"
+    qa = process_publication_detailed(tmp_path / "offline", IDENTITY).version_status[0]
+    assert qa["status"] == "partial" and qa["reason"] == "CORE_ASSETS_SKIPPED"
+    assert path.read_bytes() == saved
+
+
+def test_audit_rejects_manifest_archive_changed_since_extraction(tmp_path):
+    cfg, _, archive = setup(tmp_path, {"main.tex": MAIN.encode()})
+    extract_version(cfg, IDENTITY, 1)
+    assert audit_run(tmp_path / "offline")["versions"][0]["archive_available"]
+    original = archive.read_bytes()
+    archive.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+    report = audit_run(tmp_path / "offline")
+    assert not report["versions"][0]["archive_available"]
+    assert "archive_hash_mismatch" in report["versions"][0]["review_reasons"]
+    assert "archive" not in report["retry_plan"][0]
 
 
 @pytest.mark.parametrize("bbl,derived", [

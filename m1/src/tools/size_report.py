@@ -11,7 +11,8 @@ import pathlib
 import sys
 from collections import Counter, defaultdict
 
-from ..schema import safe_path, valid_arxiv_id
+from ..schema import RECOVERED_VERSION_SCOPE, safe_path, skipped_core_assets, valid_arxiv_id
+from ..stages.storage import load_recovery_source_versions
 from ..utils.common import paper_key
 from .source_audit import load_source_audit
 
@@ -44,35 +45,12 @@ def version_sizes(audit):
     return {"before": before, "rule": rule, "preserve": preserve}
 
 
-def summarize(run_dir):
-    run = pathlib.Path(run_dir)
-    papers_dir = run / "papers"
-    totals, unmeasured, m1_totals = {}, set(), {}
-    unknown_versions = 0
+def _summarize_versions(version_dirs, unknown):
+    totals, unmeasured, m1_totals = {}, set(unknown), {}
     scans = Counter(complete=0, incomplete=0, missing_or_invalid_audit=0,
                     missing_version_directory=0)
     skips = {reason: dict(inventory_rows=0, unique_paths=0, affected_versions=0,
                           successful_affected_versions=0) for reason in SKIP_REASONS}
-    run_record = _read(run / "run.json") or {}
-    recorded_ids = run_record.get("input_ids")
-    if isinstance(recorded_ids, list):
-        papers = {paper_key(identity) for identity in recorded_ids if valid_arxiv_id(identity)}
-    else:
-        papers = {p.name for p in papers_dir.glob("*") if p.is_dir()}
-    version_dirs = []
-    for key in sorted(papers):
-        paper = papers_dir / key
-        metadata = _read(paper / "metadata.json") or {}
-        expected = metadata.get("versions")
-        expected = {f"v{v}" for v in expected if type(v) is int and v > 0} if isinstance(expected, list) else set()
-        versions = paper / "versions"
-        observed = {p.name for p in versions.glob("v*") if p.is_dir()
-                    and p.name[1:].isascii() and p.name[1:].isdigit()
-                    and not p.name[1:].startswith("0")}
-        if not (expected or observed):
-            unknown_versions += 1
-            unmeasured.add(key)
-        version_dirs.extend((key, versions / name) for name in sorted(expected | observed))
     for key, vdir in version_dirs:
         if not vdir.is_dir():
             scans["missing_version_directory"] += 1
@@ -89,6 +67,8 @@ def summarize(run_dir):
         except (OSError, ValueError):
             audit = None
             manifest = {}
+        complete = (manifest.get("extract_status") in ("ok", "empty")
+                    and not skipped_core_assets(audit.get("inventory", []) if audit else []))
         if audit is None:
             scans["missing_or_invalid_audit"] += 1
         elif audit.get("archive_scan_complete") is not True:
@@ -104,11 +84,10 @@ def summarize(run_dir):
                 counts["inventory_rows"] += len(names)
                 counts["unique_paths"] += len(set(names))
                 counts["affected_versions"] += 1
-                counts["successful_affected_versions"] += manifest.get("extract_status") in {"ok", "empty"}
-        sizes = version_sizes(audit) if audit else None
+                counts["successful_affected_versions"] += complete
+        sizes = version_sizes(audit) if audit and complete else None
         m2_input = manifest.get("kept_source_bytes")
-        if (sizes is None or type(m2_input) is not int or m2_input < 0
-                or manifest.get("extract_status") not in ("ok", "empty")):
+        if sizes is None or type(m2_input) is not int or m2_input < 0:
             unmeasured.add(key)
             continue
         paper = totals.setdefault(key, dict.fromkeys(FIELDS, 0))
@@ -125,10 +104,9 @@ def summarize(run_dir):
     mean = {f: (sum(p[f] for p in measured.values()) / n if n else None) for f in FIELDS}
     strict = [m1_totals[k] for k in measured if m1_totals.get(k) is not None]
     return {
-        "run_id": run_record.get("run_id") or run.name,
         "papers_measured": n,
         "papers_unmeasured": len(unmeasured),
-        "papers_without_version_inventory": unknown_versions,
+        "papers_without_version_inventory": len(unknown),
         "mean_bytes_per_paper": mean,
         "m1_corpus_papers_measured": len(strict),
         "mean_m1_corpus_bytes_per_paper": sum(strict) / len(strict) if strict else None,
@@ -140,6 +118,59 @@ def summarize(run_dir):
         },
         "archive_skips": skips,
     }
+
+
+def summarize(run_dir):
+    run = pathlib.Path(run_dir)
+    papers_dir = run / "papers"
+    run_record = _read(run / "run.json") or {}
+    recorded_ids = run_record.get("input_ids")
+    if isinstance(recorded_ids, list):
+        papers = {paper_key(identity) for identity in recorded_ids if valid_arxiv_id(identity)}
+    else:
+        papers = {p.name for p in papers_dir.glob("*") if p.is_dir()}
+
+    full, subsets = [], []
+    unknown_full, unknown_subsets = set(), set()
+    coverage = dict(papers=0, papers_with_known_source_versions=0,
+                    source_versions=0, recovered_versions=0, missing_source_versions=0)
+    for key in sorted(papers):
+        paper = papers_dir / key
+        metadata = _read(paper / "metadata.json") or {}
+        declaration = metadata.get("versions")
+        expected = {v for v in declaration if type(v) is int and v > 0} if isinstance(declaration, list) else set()
+        versions_dir = paper / "versions"
+        observed = {int(p.name[1:]) for p in versions_dir.glob("v*") if p.is_dir()
+                    and p.name[1:].isascii() and p.name[1:].isdigit()
+                    and not p.name[1:].startswith("0")}
+        version_dirs = [(key, versions_dir / f"v{v}") for v in sorted(expected | observed)]
+        if (metadata.get("version_scope") == RECOVERED_VERSION_SCOPE
+                or not metadata and (paper / "recovery_attempts").is_dir()):
+            subsets.extend(version_dirs)
+            if not version_dirs:
+                unknown_subsets.add(key)
+            recovered = expected & observed
+            coverage["papers"] += 1
+            coverage["recovered_versions"] += len(recovered)
+            original = load_recovery_source_versions(paper, metadata.get("arxiv_id"))
+            if original is not None:
+                coverage["papers_with_known_source_versions"] += 1
+                coverage["source_versions"] += len(original)
+                coverage["missing_source_versions"] += len(set(original) - recovered)
+        else:
+            full.extend(version_dirs)
+            if not version_dirs:
+                unknown_full.add(key)
+
+    result = {"run_id": run_record.get("run_id") or run.name,
+              **_summarize_versions(full, unknown_full)}
+    if not coverage["papers_with_known_source_versions"]:
+        coverage.update(source_versions=None, missing_source_versions=None)
+    result["recovery_subset"] = {
+        **_summarize_versions(subsets, unknown_subsets),
+        "coverage": coverage,
+    }
+    return result
 
 
 if __name__ == "__main__":

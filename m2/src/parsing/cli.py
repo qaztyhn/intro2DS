@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from m1.src.schema import RECOVERED_VERSION_SCOPE, no_symlinks, paper_directory, require_arxiv_id, safe_path
-from m1.src.stages.storage import load_metadata
+from m1.src.stages.storage import load_metadata, load_recovery_source_versions
 from m1.src.tools.plan_recovery import categories as recovery_categories
 from m1.src.utils.common import paper_key, read_json, write_json_atomic
 from .benchmark import run_benchmark
@@ -77,15 +77,13 @@ def _recovered_scope(run_dir, identity, attempts):
     if not attempts and metadata.get('version_scope') != RECOVERED_VERSION_SCOPE:
         return None
     paper = paper_directory(cfg, identity)
-    original = read_json(safe_path(paper, 'recovery_source_metadata.json'))
-    versions = original.get('versions') if isinstance(original, dict) and original.get('arxiv_id') == identity else None
-    known = isinstance(versions, list) and all(type(v) is int and v > 0 for v in versions)
+    versions = load_recovery_source_versions(paper, identity)
     recovered = metadata.get('versions') or []
     return {
         'arxiv_id': identity,
         'recovered_versions': recovered,
-        'source_versions': sorted(versions) if known else None,
-        'missing_source_versions': sorted(set(versions) - set(recovered)) if known else None,
+        'source_versions': versions,
+        'missing_source_versions': sorted(set(versions) - set(recovered)) if versions is not None else None,
         'attempt_status_by_version': {str(v): attempts[v] for v in sorted(attempts)},
     }
 

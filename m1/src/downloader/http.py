@@ -29,7 +29,7 @@ from ..utils.common import (
     write_json_atomic,
 )
 from ..config import http_options, load_config
-from ..schema import safe_path
+from ..schema import PUBLISHED_EXTRACTION_STATUSES, safe_path
 from ..stages.extract import ExtractionLimits
 from ..utils.errors import CORRUPT_SOURCE, INVALID_RESPONSE, CrawlError
 from ..utils.http import Throttle, download_file
@@ -114,7 +114,7 @@ def download_version(
 
 
 def _download_cache_usable(manifest, run_dir):
-    if manifest.get("extract_status") in {"ok", "empty"}:
+    if manifest.get("extract_status") in PUBLISHED_EXTRACTION_STATUSES:
         return True  # Completed source is verified by the extraction stage.
     if manifest.get("archive_integrity_failed"):
         return False

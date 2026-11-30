@@ -108,6 +108,10 @@ with the original paper to process the full publication. To parse a recovery
 subset directly as a pilot, pass `--allow-recovered-subset` to the M2 CLI. The
 QA report records recovered versions, known original versions and recovery
 attempt statuses when available. Recovery copies reference metadata when available.
+Manifest errors leave the attempted manifest, files and validation diagnostics
+in `recovery_attempts/`. The paper's published recovery version list is updated
+only after successful validation. Warnings remain in the provenance of published
+versions and travel with them into an overlay.
 
 ```json
 [
@@ -312,7 +316,12 @@ Unsafe optional links, special entries, traversal paths and duplicate paths use
 `unsafe_entry_skipped`. Unsafe directory names use `unsafe_directory_skipped`.
 Regular files with traversal, absolute paths or other nonportable names are
 skipped under their original spelling. Skipped core names are flagged as
-`source_like` for review. Links, sparse or special entries claiming core names,
+`source_like` for review. A scan that skips a core path records
+`extract_status=partial`, `CORE_ASSETS_SKIPPED` and the skipped paths in
+`skipped_core_assets`. Safe files remain available. M2 reports a partial version
+when it can parse the remaining TeX and a failure with that code when none
+remains. A genuine no-TeX scan still records `empty` with `NO_TEX_SOURCE`.
+Links, sparse or special entries claiming core names,
 and core path collisions, fail the version. Case-distinct core paths coexist on
 case-sensitive filesystems. On case-insensitive filesystems a collision fails
 before publication. Oversized core files report `CORE_FILE_TOO_LARGE`. Staged
@@ -365,7 +374,14 @@ because of an incomplete scan, missing/unreadable audit or missing version
 directory. The denominator uses the union of discovered and observed versions.
 Invalid audit identities and malformed inventories are excluded. Recovery
 provenance supplies the same inventory fields for recovered versions, and the
-retry plan can reuse a verified local archive from that provenance.
+retry plan can reuse an archive from that provenance. Every candidate is
+compared with the recorded SHA-256 when available. A mismatch is recorded as
+`archive_hash_mismatch` and that file is excluded from the plan.
+Top-level size statistics cover the full-publication cohort. The
+`recovery_subset` section reports measurements for recovered versions only.
+Its `coverage` counts original and missing versions for publications with a
+usable `recovery_source_metadata.json`. Those counts are null when the original
+version lists are unavailable.
 Assigned papers with no version inventory are counted separately.
 `archive_skips` reports inventory rows and unique
 paths for each reason, counting a path once per version. It also gives affected

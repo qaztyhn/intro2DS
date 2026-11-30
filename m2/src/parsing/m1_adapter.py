@@ -5,7 +5,7 @@ from pathlib import Path
 
 from m1.src.schema import no_symlinks, paper_directory, require_arxiv_id, safe_path
 from m1.src.stages.storage import load_metadata, load_manifest
-from m1.src.stages.validation import validate_manifest
+from m1.src.stages.validation import extraction_with_audit, validate_manifest
 from .contracts import SourceVersion
 
 LOGGER = logging.getLogger(__name__)
@@ -89,8 +89,10 @@ def load_versions(run_dir: Path, arxiv_id: str) -> list[SourceVersion]:
             manifest = load_manifest(cfg, arxiv_id, number)
             if manifest is None:
                 code = 'MISSING_MANIFEST'
-            elif any(i['severity'] == 'error' for i in validate_manifest(manifest, arxiv_id=arxiv_id, version=number)):
-                code = 'INVALID_MANIFEST'
+            else:
+                manifest = extraction_with_audit(source.parent, manifest)
+                if any(i['severity'] == 'error' for i in validate_manifest(manifest, arxiv_id=arxiv_id, version=number)):
+                    code = 'INVALID_MANIFEST'
         except (OSError, ValueError) as exc:
             code = 'UNREADABLE_OR_UNSAFE_MANIFEST'
             LOGGER.warning('%sv%d stage=m1_adapter %s: %s', arxiv_id, number, code, exc)

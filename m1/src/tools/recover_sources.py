@@ -168,7 +168,7 @@ def recover_version(item, output, *, download=False):
     if result['extract_status'] == 'failed':
         return dict(arxiv_id=identity, version=version, member_id=item.get('member_id'),
                     status='extract_failed', extraction=result)
-    assets = derive_source_assets(attempt, identity, version)
+    assets = derive_source_assets(attempt, identity, version, skipped_core=result['skipped_core_assets'])
     if assets.compilation is not None:
         write_json(attempt / 'recovery_compilation.json', assets.compilation)
     manifest = make_manifest(identity, version)
@@ -182,13 +182,19 @@ def recover_version(item, output, *, download=False):
     issues = metadata_issues + validate_manifest(
         manifest, arxiv_id=identity, version=version, source_dir=attempt / 'source',
     )
-    published_archive = directory / 'source.archive' if needs_download else archive
-    result['output_path'] = str(directory / 'original_assets')
+    valid = not any(issue['severity'] == 'error' for issue in issues)
+    archive_location = directory / 'source.archive' if valid and needs_download else archive
+    if valid:
+        result['output_path'] = str(directory / 'original_assets')
     provenance = dict(arxiv_id=identity, version=version, member_id=item.get('member_id'),
-                      archive=str(published_archive.resolve()), archive_sha256=archive_sha256(archive),
+                      archive=str(archive_location.resolve()), archive_sha256=archive_sha256(archive),
                       policy=SOURCE_ASSET_POLICY, download=download_info, extraction=result,
                       records=assets.records, warnings=assets.warnings, validation=issues)
     write_json(attempt / 'recovery_provenance.json', provenance)
+    if not valid:
+        return dict(arxiv_id=identity, version=version, member_id=item.get('member_id'),
+                    status='validation_failed', attempt_dir=str(attempt),
+                    warnings=assets.warnings, validation=issues)
     if original is not None and not snapshot_path.exists():
         write_json_atomic(snapshot_path, original)
     references = paper / 'references.json'

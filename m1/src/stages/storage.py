@@ -7,8 +7,8 @@ downloader's manifest and discovery's metadata remain the canonical records.
 import json
 
 from ..utils.common import EMPTY, OK, Stopwatch, write_json_atomic
-from ..schema import (MANIFEST_FIELDS, REFERENCE_FIELDS, STATUSES, paper_directory,
-                     require_version, safe_path)
+from ..schema import (EXTRACTION_STATUSES, MANIFEST_FIELDS, REFERENCE_FIELDS, STATUSES, paper_directory,
+                     require_version, safe_path, valid_arxiv_id)
 
 
 def _read(path):
@@ -27,6 +27,24 @@ def load_metadata(cfg, arxiv_id):
     return _read(safe_path(paper_directory(cfg, arxiv_id), "metadata.json"))
 
 
+def load_recovery_source_versions(paper, arxiv_id):
+    """Return the original discovery inventory recorded by selective recovery."""
+    if not valid_arxiv_id(arxiv_id):
+        return None
+    try:
+        original = _read(safe_path(paper, "recovery_source_metadata.json"))
+    except (OSError, ValueError):
+        return None
+    if not original or original.get("arxiv_id") != arxiv_id:
+        return None
+    versions = original.get("versions")
+    if (not isinstance(versions, list) or not versions
+            or any(type(v) is not int or v < 1 for v in versions)
+            or len(versions) != len(set(versions))):
+        return None
+    return sorted(versions)
+
+
 def load_references(cfg, arxiv_id):
     return _read(safe_path(paper_directory(cfg, arxiv_id), "references.json"))
 
@@ -37,11 +55,11 @@ def load_manifest(cfg, arxiv_id, version):
                            f"versions/v{version}/manifest.json"))
 
 
-def _identity(record, arxiv_id, status_key):
+def _identity(record, arxiv_id, status_key, allowed=STATUSES):
     if not isinstance(record, dict) or record.get("arxiv_id") != arxiv_id:
         raise ValueError("record arxiv_id does not match its paper directory")
     status = record.get(status_key)
-    if not isinstance(status, str) or status not in STATUSES:
+    if not isinstance(status, str) or status not in allowed:
         raise ValueError(f"invalid {status_key}")
 
 
@@ -161,7 +179,7 @@ def save_references(cfg, arxiv_id, record):
 
 def save_manifest(cfg, arxiv_id, version, record):
     require_version(version)
-    _identity(record, arxiv_id, "extract_status")
+    _identity(record, arxiv_id, "extract_status", EXTRACTION_STATUSES)
     if (not MANIFEST_FIELDS <= record.keys() or record["version"] != version
             or type(record["version"]) is not int
             or record["versioned_id"] != f"{arxiv_id}v{version}"):
