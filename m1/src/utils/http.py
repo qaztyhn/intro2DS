@@ -464,9 +464,12 @@ def download_file(
             raise RequestError(str(e)) from e
 
         finally:
-            # Release resources on success, failure, and before the next attempt.
+            # Release resources first; the next request's spacing starts after
+            # this attempt finishes rather than when it started.
             if response is not None:
                 response.close()
+            if throttle is not None:
+                throttle.mark()
 
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
