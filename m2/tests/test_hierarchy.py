@@ -677,7 +677,7 @@ def test_unresolved_include_is_preserved_but_marks_partial():
     )
 
     assert result.status == "partial"
-    assert "UNRESOLVED_INCLUDE" in result.warnings
+    assert any(w.endswith("UNRESOLVED_INCLUDE") for w in result.warnings)
 
     assert r"\input{sections/missing}" in [
         n.content
