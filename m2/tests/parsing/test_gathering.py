@@ -223,7 +223,7 @@ def test_no_tex_and_source_failure_states(tmp_path):
     assert module.gather_source(no_tex).status == 'no_tex'
     missing = SourceVersion('2507.01659', 3, tmp_path, (), 'failed', 'pending', 'NOT_FOUND')
     result = module.gather_source(missing)
-    assert result.status == 'no_tex' and any('NOT_FOUND' in w for w in result.warnings)
+    assert result.status == 'no_tex' and any('SOURCE_404' in w for w in result.warnings)
 
     failed = SourceVersion('2507.01659', 4, tmp_path, (), 'failed', 'pending', 'HTTP_403')
     result = module.gather_source(failed)
