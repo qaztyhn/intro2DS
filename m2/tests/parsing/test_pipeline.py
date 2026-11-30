@@ -643,3 +643,17 @@ def test_bounded_report_warning_samples_keep_event_counts():
     assert audit["warning_counts"]["DEDUP_CYCLE_AVOIDED"] == 4
     assert len(audit["warning_samples"]["DEDUP_STRUCTURAL_OCCURRENCE"]) == 20
     assert audit["warning_samples"]["DEDUP_STRUCTURAL_OCCURRENCE"].count(repeated) == 20
+
+
+def test_pipeline_rewrites_case_variant_citation_to_canonical_bibtex_key(multiversion):
+    source = (multiversion / "papers" / ID.replace(".", "-")
+              / "versions/v2/source/body.tex")
+    source.write_text(
+        r"See \cite[p.~3]{RENAMED}.", encoding="utf-8"
+    )
+    parsed = pipeline.process_publication_detailed(multiversion, ID)
+    assert [row["citation_key"] for row in parsed.bibtex] == ["first"]
+    contents = " ".join(row["content"] for row in parsed.elements)
+    assert r"\cite[p.~3]{first}" in contents
+    assert r"\cite[p.~3]{RENAMED}" not in contents
+    assert not parsed.version_status[1]["missing_citation_keys"]
