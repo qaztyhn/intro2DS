@@ -11,7 +11,7 @@ from time import perf_counter
 from m1.src.schema import relative_path
 from .bibliography import build_key_resolver, cited_keys, extract_bibliography_detailed, unify_bibliography
 from .contracts import GatheredDocument, ParsedDocument
-from .diagnostics import diagnostic_codes
+from .diagnostics import classify, diagnostic_codes
 from .deduplication import deduplicate_with_stats
 from .export import bibtex_rows
 from .gathering import gather_source_for_review, gather_source_with_root
@@ -140,6 +140,9 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
                 result.bibitem_stats['with_eprint_or_doi'] += 1
     bibliography = measured('bibliography_merge', unify_bibliography, arxiv_id, entries)
     result.warnings.extend(bibliography.warnings)
+    # Track only messages already routed through the publication and version
+    # paths. Do not deduplicate the later deduplication event stream.
+    seen_version_messages = set(result.warnings)
     known_keys = {entry.original_key for entry in bibliography.entries}
     parsed = []
     for source, doc in zip(versions, gathered):
@@ -157,7 +160,11 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
                                   list(doc.warnings) + [f'{arxiv_id}v{doc.version} stage={error[0]} EXCEPTION: {error[1]}'])
         missing = set()
         diagnostics = bib_diagnostics.get(doc.version, recovery_diagnostics.get(doc.version, []))
-        tree.warnings.extend(w for w in diagnostics if w not in tree.warnings)
+        tree_seen = set(tree.warnings)
+        for warning in diagnostics:
+            if warning not in tree_seen:
+                tree_seen.add(warning)
+                tree.warnings.append(warning)
         # Only key-mapping failures belong to the named version. Field conflicts
         # describe the shared publication bibliography, not one parsed version.
         for message in bibliography.warnings:
@@ -165,7 +172,8 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
                     or "BIB_UNIFY_MISSING_KEY" in message
                     or "BIB_UNIFY_AMBIGUOUS_MATCH" in message):
                 owner = _message_version(message)
-                if owner == doc.version and message not in tree.warnings:
+                if owner == doc.version and message not in tree_seen:
+                    tree_seen.add(message)
                     tree.warnings.append(message)
         if tree.root is not None:
             resolve_key = build_key_resolver({**{key: key for key in known_keys},
@@ -192,12 +200,28 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
                    missing_bibliography_resources=[w for w in doc.warnings if ' MISSING_BIB_RESOURCE:' in w])
         if row['status'] == 'partial' and (diagnostics or missing):
             row.update(stage='bibliography', reason='MISSING_CITATION_KEYS' if missing else 'BIBLIOGRAPHY_WARNINGS')
+        # Shared bibliography merge findings affect only their owning version
+        # when the canonical citation mapping may be wrong. Keep more specific
+        # gathering/missing-citation causes if already available.
+        merge_codes = sorted(set(reasons) & {
+            'BIB_UNIFY_KEY_MAPPING_CONFLICT',
+            'BIB_UNIFY_MISSING_KEY',
+            'BIB_UNIFY_AMBIGUOUS_MATCH',
+        })
+        if (row['status'] == 'partial' and merge_codes
+                and row.get('reason') in (None, 'BIBLIOGRAPHY_WARNINGS')):
+            row.update(stage='bibliography_merge', reason=merge_codes[0])
         result.version_status.append(row)
-        result.warnings.extend(w for w in tree.warnings if w not in result.warnings)
+        for warning in tree.warnings:
+            if warning not in seen_version_messages:
+                seen_version_messages.add(warning)
+                result.warnings.append(warning)
         LOGGER.info('%s v%s stage=pipeline status=%s warnings=%s',
                     arxiv_id, doc.version, tree.status, tree.warnings)
     result.elements, result.hierarchy, stats = measured('deduplicate', deduplicate_with_stats, parsed)
-    result.warnings.extend(w for w in stats['warnings'] if w not in result.warnings)
+    # These are individual deduplication *events*: identical messages can
+    # represent different nodes. Preserve repetitions for correct audit counts.
+    result.warnings.extend(stats['warnings'])
     # Dedup is performed after the per-version tree has been parsed. Route
     # version-scoped unknown-kind warnings into version status, not just logs.
     # A cycle avoidance creates a fresh representative without data loss and is
@@ -219,9 +243,13 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
             break
     bib_reasons, bib_info = diagnostic_codes(bibliography.warnings)
     reasons, info = diagnostic_codes(bibliography.warnings + stats["warnings"])
+    bibliography_counts = Counter(classify(w)[0] for w in bibliography.warnings)
+    dedup_counts = Counter(classify(w)[0] for w in stats["warnings"])
     result.publication_diagnostics = {
         "reasons": reasons, "info": info,
         "bibliography_reasons": bib_reasons, "bibliography_info": bib_info,
+        "bibliography_warning_counts": dict(sorted(bibliography_counts.items())),
+        "dedup_warning_counts": dict(sorted(dedup_counts.items())),
     }
     # Only bibliography findings trigger bibliography review; dedup diagnostics
     # are reported alongside them but do not imply a citation-related problem.
