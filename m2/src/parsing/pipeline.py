@@ -232,6 +232,17 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
         LOGGER.info('%s v%s stage=pipeline status=%s warnings=%s',
                     arxiv_id, doc.version, tree.status, tree.warnings)
     result.elements, result.hierarchy, stats = measured('deduplicate', deduplicate_with_stats, parsed)
+    # The dedup stage may independently reject a version whose ParsedDocument
+    # looked usable. Propagate the authoritative final dedup status into QA.
+    dedup_statuses = stats.get("version_status", {})
+    for row in result.version_status:
+        final = dedup_statuses.get(row["version"])
+        if final == "failed" and row["status"] != "failed":
+            row.update(status="failed", stage="deduplication",
+                       reason="DEDUP_INVALID_ROOT")
+            row["partial_reasons"] = sorted(
+                set(row.get("partial_reasons", [])) | {"DEDUP_INVALID_ROOT"}
+            )
     # These are individual deduplication *events*: identical messages can
     # represent different nodes. Preserve repetitions for correct audit counts.
     result.warnings.extend(stats['warnings'])
