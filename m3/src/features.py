@@ -9,6 +9,7 @@ import math
 import re
 import tempfile
 import unicodedata
+from functools import lru_cache
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,8 +35,12 @@ EXTRA_FEATURES = [
     pa.field('author_missing', pa.bool_(), nullable=False),
     pa.field('year_missing', pa.bool_(), nullable=False),
 ]
-PAIR_SCHEMA = pa.schema(list(SCHEMAS['pairs']) + EXTRA_FEATURES)
-FEATURE_NAMES = PAIR_SCHEMA.names[3:]
+RULE_FEATURES = [pa.field('auto_author_signal', pa.string()),
+                 pa.field('auto_id_conflict', pa.bool_()),
+                 pa.field('auto_multiple_ids', pa.bool_())]
+PAIR_SCHEMA = pa.schema(list(SCHEMAS['pairs']) + EXTRA_FEATURES + RULE_FEATURES)
+# Rule diagnostics are categorical and must not enter the numeric ranker.
+FEATURE_NAMES = [field.name for field in list(SCHEMAS['pairs'])[3:] + EXTRA_FEATURES]
 
 
 @dataclass(frozen=True)
@@ -53,6 +58,8 @@ _ACCENT_RE = re.compile(r"\\(['`\"^~=.]|[cvuHrkbd](?![A-Za-z]))\s*\{?([A-Za-z])\
 _LATEX_LETTERS = {'ae': 'ae', 'AE': 'AE', 'oe': 'oe', 'OE': 'OE', 'ss': 'ss',
                   'o': 'o', 'O': 'O', 'l': 'l', 'L': 'L', 'i': 'i', 'j': 'j'}
 _FORMAT_RE = re.compile(r'\\(?:textbf|textit|texttt|textsc|emph|mathrm|mathbf|mathit|operatorname|protect|bfseries|itshape)\b')
+_GREEK = {'delta': 'delta', 'lambda': 'lambda', 'alpha': 'alpha',
+          'beta': 'beta', 'gamma': 'gamma', 'theta': 'theta', 'mu': 'mu'}
 
 
 def _plain(value: str | None) -> str:
@@ -68,7 +75,16 @@ def _plain(value: str | None) -> str:
 
 
 def normalize_title(title: str | None) -> str:
-    s = _plain(title)
+    s = title or ''
+    s = re.sub(r'\\ensuremath\s*\{?\s*\\([A-Za-z]+)\}?',
+               lambda m: _GREEK.get(m[1].lower(), m[0]), s)
+    s = re.sub(r'\\([A-Za-z]+)\b',
+               lambda m: _GREEK.get(m[1].lower(), m[0]), s)
+    s = s.translate(str.maketrans({'δ': 'delta', 'Δ': 'delta',
+                                   'λ': 'lambda', 'Λ': 'lambda',
+                                   'α': 'alpha', 'β': 'beta', 'γ': 'gamma',
+                                   'θ': 'theta', 'μ': 'mu'}))
+    s = _plain(s)
     # Braces group text; removing them preserves a word split by TeX grouping.
     s = s.replace('{', '').replace('}', '')
     return ' '.join(''.join(c if c.isalnum() else ' ' for c in s).split())
@@ -76,6 +92,66 @@ def normalize_title(title: str | None) -> str:
 
 def normalize_author(name: str | None) -> str:
     return normalize_title(name)
+
+
+@lru_cache(maxsize=16384)
+def _person_parts(name):
+    """Return surname and available given-name tokens; never infer a full name from a surname."""
+    raw = re.sub(r'\bet\s*al\.?\b|\betal\.?\b', '', name or '', flags=re.I).strip(' ,.')
+    shortened = bool(re.search(r'\bet\s*al\b|\betal\b', name or '', re.I))
+    if ',' in raw:
+        family, given = raw.split(',', 1)
+        surname = normalize_author(family).split()
+        given = normalize_author(given).split()
+    else:
+        tokens = normalize_author(raw).split()
+        if not tokens:
+            return None
+        if shortened and len(tokens) == 1:
+            return tokens[0], (), True
+        # Support both "First Last" and "Last First" only when the full
+        # candidate name disambiguates the orientation.
+        surname, given = [tokens[-1]], tokens[:-1]
+    return (surname[-1], tuple(given), shortened) if surname else None
+
+
+@lru_cache(maxsize=65536)
+def _person_compatible(left, right):
+    a, b = _person_parts(left), _person_parts(right)
+    if not a or not b:
+        return False
+    for surname, given, _ in (a, (a[1][0], (a[0], *a[1][1:]), a[2]) if a[1] else a):
+        if surname != b[0]:
+            continue
+        if not given:
+            return a[2]  # surname alone is evidence only with explicit et al.
+        if not b[1]:
+            return b[2]
+        if given[0] == b[1][0] or (given[0][0] == b[1][0][0]
+                                    and (len(given[0]) == 1 or len(b[1][0]) == 1)):
+            return True
+    return False
+
+
+def _auto_author_signal(left, right):
+    left, right = left or [], right or []
+    if not left or not right:
+        return None
+    if any(re.search(r'\b(?:collaboration|consortium|team|working group)\b',
+                     name, re.I) for name in left[:2]):
+        return 'organization'
+    if _person_compatible(left[0], right[0]):
+        return 'first'
+    if any(re.search(r'\bet\s*al\b', name, re.I) for name in left):
+        if any(_person_compatible(name, ref) for name in left for ref in right):
+            return 'etal'
+    matched = set()
+    for name in left:
+        for i, ref in enumerate(right):
+            if i not in matched and _person_compatible(name, ref):
+                matched.add(i)
+                break
+    return 'coauthors' if len(matched) >= 2 else None
 
 
 def _surname(name: str | None) -> str | None:
@@ -172,13 +248,13 @@ def _same(a, b):
 def _prepared(title, authors, year):
     t = normalize_title(title)
     names = [_surname(a) for a in (authors or [])]
-    return {'title': t, 'tokens': frozenset(t.split()), 'grams': _trigrams(t),
+    return {'title': t, 'raw_authors': authors or [], 'tokens': frozenset(t.split()), 'grams': _trigrams(t),
             'first': names[0] if names else None, 'last': names[-1] if names else None,
             'authors': frozenset(n for n in names if n),
             'count': len(names) if names and all(names) else None, 'year': year}
 
 
-def _features(e, r, ids, ref_id):
+def _features(e, r, ids, ref_id, rule_ids=None):
     a, b = e['title'], r['title']
     ya, yb = e['year'], r['year']
     ca, cb = e['count'], r['count']
@@ -197,6 +273,11 @@ def _features(e, r, ids, ref_id):
         'title_missing': not (a and b),
         'author_missing': not (e['authors'] and r['authors']),
         'year_missing': ya is None or yb is None,
+        'auto_author_signal': _auto_author_signal(e['raw_authors'], r['raw_authors'])
+                              if a and a == b and (ya is None or yb is None or abs(ya-yb) <= 1)
+                              else None,
+        'auto_id_conflict': bool(rule_ids and ref_id not in rule_ids),
+        'auto_multiple_ids': len(rule_ids or ()) > 1,
     }
 
 
@@ -267,10 +348,11 @@ def build_pair_batch(*, arxiv_id, bibtex, references, mask: MaskConfig | None = 
     for e in entries:
         blocked = mask.fields if is_masked(paper, e['citation_key'], mask) else ()
         ids = extract_entry_arxiv_ids(e, masked_fields=blocked)
+        rule_ids = extract_entry_arxiv_ids(e)
         prepared = _prepared(e['title'], e['authors'], _valid_year(e['year']))
         for ref_id, r in prepared_refs:
             rows.append({'arxiv_id': paper, 'citation_key': e['citation_key'], 'ref_arxiv_id': ref_id,
-                         **_features(prepared, r, ids, ref_id)})
+                         **_features(prepared, r, ids, ref_id, rule_ids)})
     pairs = pa.Table.from_pylist(rows, schema=PAIR_SCHEMA) if rows else PAIR_SCHEMA.empty_table()
     validate_pairs(queries, refs_table, pairs)
     return PairBatch(queries, pairs)

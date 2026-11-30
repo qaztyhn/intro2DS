@@ -167,6 +167,41 @@ def test_rule_fallback_and_manual_guard():
         label_automatically(**args)
 
 
+def test_auto_rule_v2_title_author_year_and_id_guard():
+    from m3.src.features import build_pair_batch, normalize_title
+
+    assert normalize_title(r'KIC: \ensuremath\delta Sct') == normalize_title('KIC: \u03b4 Sct')
+
+    def predict(entry, references):
+        bib = make_table('bibtex', [dict(arxiv_id=P, citation_key='k',
+            entry_type='article', title=entry['title'], authors=entry['authors'],
+            year=entry['year'], url=entry.get('url'))])
+        refs = make_table('references', [dict(arxiv_id=P, ref_arxiv_id=rid,
+            ref_title=title, ref_authors=authors,
+            ref_submission_date=f'{year}-01-01')
+            for rid, title, authors, year in references])
+        batch = build_pair_batch(arxiv_id=P, bibtex=bib, references=refs)
+        args = auto_args()
+        args['queries'], args['pairs'] = batch.queries, batch.pairs
+        return [r['groundtruth_arxiv_id'] for r in label_automatically(**args).to_pylist()]
+
+    title = 'A distinct paper title'
+    ref = (R, title, ['John Chuang', 'Jane Doe'], 2023)
+    assert predict(dict(title=title, authors=['John Chuang'], year=2024), [ref]) == [R]
+    assert predict(dict(title=title, authors=['David Chuang'], year=2024), [ref]) == []
+    assert predict(dict(title=title, authors=['Chuang et al.'], year=2024), [ref]) == [R]
+    assert predict(dict(title=title, authors=['Jane Doe', 'John Chuang'], year=2024), [ref]) == [R]
+    assert predict(dict(title=title, authors=['BAAI RoboBrain Team'], year=2023), [ref]) == [R]
+    assert predict(dict(title=title, authors=['BAAI RoboBrain Team'], year=2024), [ref]) == []
+    assert predict(dict(title=title, authors=['John Chuang'], year=2024),
+                   [ref, (S, title, ['John Chuang'], 2023)]) == []
+    assert predict(dict(title=title, authors=['John Chuang'], year=2024),
+                   [(R, 'A distinct paper title extended', ['John Chuang'], 2024),
+                    (S, title, ['David Chuang'], 2024)]) == []
+    assert predict(dict(title=title, authors=['John Chuang'], year=2024,
+                        url='https://arxiv.org/abs/2506.22790'), [ref]) == []
+
+
 def test_splits_and_audit():
     f = toy_design()
     labels = f["labels"].to_pylist()
