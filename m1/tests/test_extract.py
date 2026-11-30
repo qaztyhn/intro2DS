@@ -339,3 +339,242 @@ def test_bbl_only_is_still_no_tex(tmp_path):
     assert result["error_code"] == "NO_TEX_SOURCE"
     assert result["source_files"] == ["refs.bbl"]
     assert (output / "refs.bbl").is_file()
+
+
+# Archive safety regressions: use small, scaled byte budgets so CI never needs
+# to allocate hundreds of megabytes for the 70-MB / 600-MB image scenarios.
+def _tar_entries(entries):
+    """Build a tar with repeated paths, directories and special entries."""
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for name, content, kind in entries:
+            member = tarfile.TarInfo(name)
+            if kind == tarfile.REGTYPE:
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+            else:
+                member.type = kind
+                member.linkname = "../outside"
+                archive.addfile(member)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("directory", ["sub.tex/", "figs.bib/"])
+def test_directory_with_source_suffix_is_not_a_source_file(tmp_path, directory):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        (directory, None, tarfile.DIRTYPE),
+        (directory + "a.png", b"figure", tarfile.REGTYPE),
+    ])
+    result, output = extract(tmp_path, data)
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["main.tex"]
+    assert (output / "main.tex").read_bytes() == TEX
+    assert not (output / directory).exists()
+
+
+@pytest.mark.parametrize("kind", [
+    tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE,
+    tarfile.CHRTYPE, tarfile.BLKTYPE,
+])
+def test_unsafe_non_source_member_is_skipped_with_inventory(tmp_path, kind):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("figure.png", None, kind),
+    ])
+    result, output = extract(tmp_path, data)
+    assert result["extract_status"] == "ok", result
+    assert (output / "main.tex").read_bytes() == TEX
+    assert not (output / "figure.png").exists()
+    assert any(row["path"] == "figure.png" and
+               row["reason"] == "unsafe_entry_skipped"
+               for row in result["asset_inventory"])
+
+
+def test_duplicate_filtered_figure_is_skipped_not_published(tmp_path):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("figure.png", b"first", tarfile.REGTYPE),
+        ("figure.png", b"second", tarfile.REGTYPE),
+    ])
+    result, output = extract(tmp_path, data)
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["main.tex"]
+    assert (output / "main.tex").read_bytes() == TEX
+    assert not (output / "figure.png").exists()
+    rows = [r for r in result["asset_inventory"] if r["path"] == "figure.png"]
+    assert len(rows) == 2
+    assert all(r["reason"] == "unsafe_entry_skipped" for r in rows)
+
+
+def test_traversal_filtered_figure_is_audited_and_never_written(tmp_path):
+    result, output = extract(
+        tmp_path,
+        _tar_entries([
+            ("main.tex", TEX, tarfile.REGTYPE),
+            ("../figure.png", b"do-not-write", tarfile.REGTYPE),
+        ]),
+    )
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["main.tex"]
+    assert not (tmp_path / "figure.png").exists()
+    assert any(row["path"] == "../figure.png" and
+               row["reason"] == "unsafe_entry_skipped"
+               for row in result["asset_inventory"])
+    assert (output / "main.tex").read_bytes() == TEX
+
+
+def test_duplicate_preserve_candidate_is_removed_before_selection(tmp_path):
+    candidates_seen = []
+
+    def select(stage, candidates):
+        candidates_seen.append(set(candidates))
+        return candidates
+
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("unknown.dat", b"first content", tarfile.REGTYPE),
+        ("unknown.dat", b"second content", tarfile.REGTYPE),
+        ("other.dat", b"valid text", tarfile.REGTYPE),
+    ])
+    result, output = extract(
+        tmp_path, data, select_extra=select,
+        extra_candidate=lambda name, head: name.endswith(".dat"),
+    )
+    assert result["extract_status"] == "ok", result
+    assert candidates_seen == [{"other.dat"}]
+    assert result["source_files"] == ["main.tex", "other.dat"]
+    assert not (output / "unknown.dat").exists()
+    assert (output / "other.dat").read_bytes() == b"valid text"
+    rows = [r for r in result["asset_inventory"] if r["path"] == "unknown.dat"]
+    assert len(rows) == 2
+    assert all(r["reason"] == "unsafe_entry_skipped" for r in rows)
+
+
+@pytest.mark.parametrize("entry_type", [
+    tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE,
+])
+def test_unsafe_selected_source_remains_fail_closed(tmp_path, entry_type):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("refs.bib", None, entry_type),
+    ])
+    result, output = extract(tmp_path, data)
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("bad_path", ["../refs.bib", "a/../../oops.tex"])
+def test_traversal_selected_source_remains_fail_closed(tmp_path, bad_path):
+    result, output = extract(tmp_path, _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        (bad_path, b"bad", tarfile.REGTYPE),
+    ]))
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert not output.exists()
+
+
+def test_duplicate_selected_source_remains_fail_closed(tmp_path):
+    result, output = extract(tmp_path, _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("refs.bib", b"@article{first}", tarfile.REGTYPE),
+        ("./refs.bib", b"@article{second}", tarfile.REGTYPE),
+    ]))
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert not output.exists()
+
+
+def _scaled_limits(**overrides):
+    settings = dict(
+        max_archive_bytes=100_000,
+        max_unpacked_bytes=2048,
+        max_file_bytes=128,
+        max_members=32,
+        max_staged_bytes=256,
+    )
+    settings.update(overrides)
+    return ExtractionLimits(**settings)
+
+
+@pytest.mark.parametrize("compressed", [False, True], ids=["tar", "tar-gz"])
+def test_single_filtered_image_over_per_file_limit_is_safe(tmp_path, compressed):
+    # Scaled analogue of 1 x 70 MB image with 64 MB source-file limit.
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("figure.png", b"x" * 150, tarfile.REGTYPE),
+    ])
+    if compressed:
+        data = gzip.compress(data)
+    result, output = extract(tmp_path, data, limits=_scaled_limits())
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["main.tex"]
+    assert result["unpacked_total_bytes"] == len(TEX) + 150
+    assert result["kept_source_bytes"] == len(TEX)
+    assert (output / "main.tex").read_bytes() == TEX
+
+
+@pytest.mark.parametrize("compressed", [False, True], ids=["tar", "tar-gz"])
+def test_many_filtered_figures_over_staging_limit_still_succeed(tmp_path, compressed):
+    # Scaled analogue of 10 x 60 MB figures: aggregate > staging budget,
+    # but filtered image payloads never enter staging.
+    items = [("main.tex", TEX, tarfile.REGTYPE)]
+    items += [(f"fig{i}.png", b"x" * 110, tarfile.REGTYPE) for i in range(10)]
+    data = _tar_entries(items)
+    if compressed:
+        data = gzip.compress(data)
+    result, output = extract(tmp_path, data, limits=_scaled_limits())
+    assert result["extract_status"] == "ok", result
+    assert result["unpacked_total_bytes"] == len(TEX) + 1100
+    assert result["kept_source_bytes"] == len(TEX)
+    assert (output / "main.tex").read_bytes() == TEX
+    assert len(result["asset_inventory"]) == 11
+
+
+def test_archive_wide_member_budget_still_rejects_filtered_figures(tmp_path):
+    data = _tar_entries([("main.tex", TEX, tarfile.REGTYPE)] +
+                        [(f"fig{i}.png", b"x" * 110, tarfile.REGTYPE)
+                         for i in range(10)])
+    result, output = extract(tmp_path, data, limits=_scaled_limits(max_unpacked_bytes=400))
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert not output.exists()
+
+
+def test_large_source_file_still_fails_per_file_limit(tmp_path):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("appendix.tex", b"x" * 150, tarfile.REGTYPE),
+    ])
+    result, output = extract(tmp_path, data, limits=_scaled_limits())
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert not output.exists()
+
+
+def test_staging_budget_rejects_selected_sources(tmp_path):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("extra.tex", b"x" * 120, tarfile.REGTYPE),
+    ])
+    result, output = extract(tmp_path, data, limits=_scaled_limits(max_staged_bytes=len(TEX) + 119))
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert not output.exists()
+
+
+def test_preserve_candidate_large_file_still_respects_file_limit(tmp_path):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("unknown.dat", b"candidate" * 20, tarfile.REGTYPE),
+    ])
+    result, output = extract(
+        tmp_path, data, limits=_scaled_limits(),
+        select_extra=lambda stage, candidates: candidates,
+        extra_candidate=lambda name, head: name == "unknown.dat",
+    )
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert not output.exists()
