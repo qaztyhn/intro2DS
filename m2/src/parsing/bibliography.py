@@ -2024,6 +2024,23 @@ def unify_bibliography(
             ]
             if len(twins) == 1:
                 matches = twins
+            elif not twins and not (sig.doi or sig.eprint):
+                # Bibitem text and metadata may change across versions. A
+                # unique identifierless predecessor with the same citation key
+                # supplies conservative cross-version lineage evidence. The
+                # candidate must already satisfy _match and identifier
+                # compatibility; equal keys alone never merge different works.
+                source_key = (entry.original_key or "").casefold()
+                lineage = [
+                    ci for ci in matches if source_key and any(
+                        (prior.original_key or "").casefold() == source_key
+                        and not (prior_sig.doi or prior_sig.eprint)
+                        and prior_version != ver
+                        for prior_version, prior, prior_sig in clusters[ci]
+                    )
+                ]
+                if len(lineage) == 1:
+                    matches = lineage
         if len(matches) > 1:
             # Conservatively retain the original key and metadata. Choosing
             # one of multiple plausible works rewrites the citation without
