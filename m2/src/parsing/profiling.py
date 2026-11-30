@@ -4,7 +4,7 @@ Reads an M1 run directory (read-only) and reports preliminary statistics about
 versions, source files, includes, root candidates and bibliography formats.
 These regex-based counts are profiling only, not parser results.
 
-Usage (from m2/):
+Usage (from the repository root):
     python -m m2.src.parsing.profiling scan --run-dir <run_dir> \
         --ids-file <ids.txt> --label range1 --out profiling_range1.json
 """
@@ -21,10 +21,12 @@ import time
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
+from m1.src.schema import NO_TEX_SOURCE, PARTIAL_EXTRACTION
+from m1.src.stages.validation import extraction_with_audit
+
 log = logging.getLogger(__name__)
 
 MAX_READ_BYTES = 8_000_000
-NO_TEX_SOURCE = "NO_TEX_SOURCE"
 
 _COMMENT = re.compile(r"(?<!\\)%[^\n]*")
 _INCLUDE = re.compile(r"\\(?:input|include|subfile)\s*\{([^{}]*)\}")
@@ -143,6 +145,8 @@ def _category(manifest: dict) -> str:
     status = manifest.get("extract_status")
     if status == "ok":
         return "has_tex"
+    if status == PARTIAL_EXTRACTION:
+        return "extract_partial"
     if status == "empty" and manifest.get("error_code") == NO_TEX_SOURCE:
         return "no_tex"
     return "extract_failed"
@@ -165,6 +169,8 @@ def _count_item_bibliography(text: str) -> int:
 def profile_version(paper_dir: Path, arxiv_id: str, version: int) -> dict:
     vdir = paper_dir / "versions" / f"v{version}"
     manifest = _read_json(vdir / "manifest.json")
+    if manifest is not None:
+        manifest = extraction_with_audit(vdir, manifest)
     return profile_version_data(arxiv_id, version, manifest,
                                 lambda rel: _safe_read(vdir / 'source', rel))
 
@@ -219,7 +225,7 @@ def profile_version_data(arxiv_id: str, version: int, manifest: dict | None,
 
     rec["n_tex"], rec["n_bib"], rec["n_bbl"] = len(tex), len(bib), len(bbl)
     rec["n_bbl_biblatex"] = sum(1 for t in bbl.values() if _BBL_ENTRY.search(t))
-    rec["has_tex"] = rec["category"] == "has_tex" and bool(tex)
+    rec["has_tex"] = rec["category"] in ("has_tex", "extract_partial") and bool(tex)
     if rec["category"] == "has_tex" and not tex:
         rec["notes"].append("extract_status ok but no readable .tex file")
     if rec["listed_files_missing"]:
@@ -344,10 +350,11 @@ def summarize(papers: list[dict], versions: list[dict]) -> dict:
 
     cat = Counter(v["category"] for v in versions)
     rates = {
-        "has_tex": _rate(cat["has_tex"], nv, ALL),
+        "has_tex": _rate(nt, nv, ALL),
         "no_tex": _rate(cat["no_tex"], nv, ALL),
         "download_not_ok": _rate(cat["download_not_ok"], nv, ALL),
         "extract_failed": _rate(cat["extract_failed"], nv, ALL),
+        "extract_partial": _rate(cat["extract_partial"], nv, ALL),
         "no_manifest": _rate(cat["no_manifest"], nv, ALL),
         "multi_file": _rate(cnt(tex, lambda v: v["multi_file"]), nt, TEX),
         "uses_includes": _rate(cnt(tex, lambda v: v["n_include_cmds"] > 0), nt, TEX),
@@ -544,10 +551,11 @@ def merge_scans(scans: list[dict]) -> dict:
 
 
 RATE_LABELS = {
-    "has_tex": "Version có TeX (extract ok)",
+    "has_tex": "Version có TeX đọc được",
     "no_tex": "Version không có TeX (NO_TEX_SOURCE)",
     "download_not_ok": "Version tải không thành công",
     "extract_failed": "Version giải nén lỗi",
+    "extract_partial": "Version giải nén thiếu core asset",
     "no_manifest": "Version thiếu manifest",
     "multi_file": "Nhiều file .tex",
     "uses_includes": "Dùng `\\input`/`\\include`",

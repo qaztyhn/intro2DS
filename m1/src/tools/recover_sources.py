@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import re
 import shutil
 import time
 import urllib.error
@@ -18,7 +19,9 @@ import urllib.request
 from pathlib import Path
 
 from m1.src.downloader.http import make_manifest
-from m1.src.schema import RECOVERED_VERSION_SCOPE, SOURCE_ASSET_POLICY, require_arxiv_id, require_version
+from m1.src.schema import (
+    RECOVERED_VERSION_SCOPE, SOURCE_ASSET_POLICY, no_symlinks, require_arxiv_id, require_version,
+)
 from m1.src.stages.asset_conversion import (
     convert_assets,
     referenced_text_assets,
@@ -29,6 +32,7 @@ from m1.src.stages.source_assets import (
 )
 from m1.src.stages.validation import validate_manifest, validate_metadata
 from m1.src.utils.common import SKIPPED, paper_key, write_json_atomic
+from m1.src.utils.errors import ARCHIVE_HASH_MISMATCH
 from m1.src.utils.http import Throttle, get_retry_delay
 
 __all__ = [
@@ -141,6 +145,16 @@ def recover_version(item, output, *, download=False):
     needs_download = archive is None or not archive.is_file()
     if needs_download and not download:
         return {**item, 'status': 'archive_missing'}
+    expected_hash = item.get('archive_sha256')
+    if expected_hash is not None:
+        if not isinstance(expected_hash, str) or not re.fullmatch(r'[0-9a-fA-F]{64}', expected_hash):
+            raise ValueError('invalid archive_sha256 in recovery plan')
+        expected_hash = expected_hash.lower()
+    if not needs_download:
+        archive = no_symlinks(archive)
+        if expected_hash is not None and archive_sha256(archive) != expected_hash:
+            return dict(arxiv_id=identity, version=version, member_id=item.get('member_id'),
+                        status=ARCHIVE_HASH_MISMATCH, archive=str(archive))
 
     old_paper = Path(item['paper_dir']) if item.get('paper_dir') else None
     metadata_path = paper / 'metadata.json'
@@ -182,12 +196,16 @@ def recover_version(item, output, *, download=False):
     issues = metadata_issues + validate_manifest(
         manifest, arxiv_id=identity, version=version, source_dir=attempt / 'source',
     )
+    archive_hash = archive_sha256(no_symlinks(archive))
+    if not needs_download and expected_hash is not None and archive_hash != expected_hash:
+        issues.append(dict(code=ARCHIVE_HASH_MISMATCH, path=str(archive),
+                           message='archive changed during recovery', severity='error'))
     valid = not any(issue['severity'] == 'error' for issue in issues)
     archive_location = directory / 'source.archive' if valid and needs_download else archive
     if valid:
         result['output_path'] = str(directory / 'original_assets')
     provenance = dict(arxiv_id=identity, version=version, member_id=item.get('member_id'),
-                      archive=str(archive_location.resolve()), archive_sha256=archive_sha256(archive),
+                      archive=str(archive_location.resolve()), archive_sha256=archive_hash,
                       policy=SOURCE_ASSET_POLICY, download=download_info, extraction=result,
                       records=assets.records, warnings=assets.warnings, validation=issues)
     write_json(attempt / 'recovery_provenance.json', provenance)

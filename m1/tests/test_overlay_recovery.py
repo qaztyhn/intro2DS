@@ -1,4 +1,6 @@
 import json
+import shutil
+from pathlib import Path
 
 import pytest
 
@@ -56,6 +58,27 @@ def test_overlay_rejects_duplicates_and_existing_destination(tmp_path):
         build_overlay(plan*2,tmp_path/'overlay')
     with pytest.raises(FileExistsError):
         build_overlay(plan,tmp_path/'original')
+
+
+def test_overlay_detects_same_size_change_in_copied_replacement(tmp_path, monkeypatch):
+    original, plan = fixture(tmp_path)
+    recovered = Path(plan[0]["recovered_run"]) / "papers/2507-00001/versions/v1"
+    copytree = shutil.copytree
+
+    def copy_with_corruption(source, destination, *args, **kwargs):
+        result = copytree(source, destination, *args, **kwargs)
+        if Path(source) == recovered:
+            (Path(destination) / "source/main.tex").write_bytes(b"corrupted body")
+        return result
+
+    monkeypatch.setattr("m1.src.tools.overlay_recovery.shutil.copytree", copy_with_corruption)
+    output = tmp_path / "overlay"
+    with pytest.raises(RuntimeError, match="overlay byte verification failed"):
+        build_overlay(plan, output)
+    assert not output.exists()
+    assert not list(tmp_path.glob(".overlay-*"))
+    assert (recovered / "source/main.tex").read_bytes() == b"recovered body"
+    assert (original / "versions/v1/source/main.tex").read_text() == "old version 1"
 
 
 def test_overlay_accepts_recovery_warning_and_preserves_bbl_and_dependencies(tmp_path):

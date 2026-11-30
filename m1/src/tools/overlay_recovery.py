@@ -12,8 +12,9 @@ import json
 import shutil
 from collections import defaultdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from m1.src.schema import no_symlinks, require_arxiv_id, require_version
+from m1.src.schema import no_symlinks, require_arxiv_id, require_version, safe_path
 from m1.src.utils.common import paper_key
 from m1.src.stages.validation import validate_manifest
 
@@ -23,12 +24,34 @@ def _read(path):
 
 
 def _hashes(directory):
-    result={}
+    result = {}
     for path in sorted(directory.rglob('*')):
         no_symlinks(path)
         if path.is_file():
-            result[path.relative_to(directory).as_posix()]=hashlib.sha256(path.read_bytes()).hexdigest()
+            with path.open('rb') as handle:
+                result[path.relative_to(directory).as_posix()] = hashlib.file_digest(handle, 'sha256').hexdigest()
     return result
+
+
+def _copy_paper(original, paper, replacements):
+    paper.mkdir(parents=True)
+    versions = paper / 'versions'
+    versions.mkdir()
+    replaced_names = {f'v{number}' for number in replacements}
+    for source, destination, excluded in (
+        (original, paper, {'versions'}),
+        (original / 'versions', versions, replaced_names),
+    ):
+        for child in sorted(no_symlinks(source).iterdir()):
+            if child.name in excluded:
+                continue
+            target = destination / child.name
+            if no_symlinks(child).is_dir():
+                shutil.copytree(child, target, symlinks=True)
+            else:
+                shutil.copyfile(child, target)
+    for number, recovered in sorted(replacements.items()):
+        shutil.copytree(no_symlinks(recovered), versions / f'v{number}', symlinks=True)
 
 
 def build_overlay(plan, output):
@@ -37,6 +60,8 @@ def build_overlay(plan, output):
         raise FileExistsError(output)
     groups=defaultdict(dict)
     originals={}
+    original_hashes = {}
+    recovery_hashes = {}
     # Validate the complete plan before copying any inputs.
     for item in plan:
         identity=require_arxiv_id(item['arxiv_id']);number=require_version(item['version'])
@@ -51,51 +76,43 @@ def build_overlay(plan, output):
                 raise FileNotFoundError(source)
             if output.is_relative_to(source) or source.is_relative_to(output):
                 raise ValueError('output and input directories must not overlap')
-        metadata=_read(original/'metadata.json')
+        metadata=_read(safe_path(original, 'metadata.json'))
         if metadata.get('arxiv_id')!=identity or number not in metadata.get('versions',[]):
             raise ValueError(f'replacement not declared in original metadata: {identity}v{number}')
-        manifest=_read(recovered/'manifest.json')
+        manifest=_read(safe_path(recovered, 'manifest.json'))
         issues=validate_manifest(manifest,arxiv_id=identity,version=number,source_dir=recovered/'source')
         if any(issue['severity'] == 'error' for issue in issues):
             raise ValueError(f'invalid recovered manifest: {identity}v{number}: {issues}')
-        _hashes(original);_hashes(recovered)
+        if identity not in original_hashes:
+            original_hashes[identity] = _hashes(original)
+        recovery_hashes[identity, number] = _hashes(recovered)
         originals[identity]=original;groups[identity][number]=recovered
     if not groups:
         raise ValueError('empty overlay plan')
-    output.mkdir(parents=True)
-    provenance=[]
-    for identity,replacements in sorted(groups.items()):
-        original=originals[identity];paper=output/'papers'/paper_key(identity)
-        paper.mkdir(parents=True)
-        for child in original.iterdir():
-            if child.name=='versions':
-                continue
-            if child.is_dir():
-                shutil.copytree(child,paper/child.name)
-            else:
-                shutil.copyfile(child,paper/child.name)
-        versions=paper/'versions';versions.mkdir()
-        for child in sorted((original/'versions').iterdir()):
-            if child.name in {f'v{v}' for v in replacements}:
-                continue
-            if child.is_dir():
-                shutil.copytree(child,versions/child.name)
-            else:
-                shutil.copyfile(child,versions/child.name)
-        for number,recovered in sorted(replacements.items()):
-            shutil.copytree(recovered,versions/f'v{number}')
-        expected=_hashes(original)
-        for number in replacements:
-            prefix=f'versions/v{number}/'
-            expected={k:v for k,v in expected.items() if not k.startswith(prefix)}
-            expected.update({prefix+k:v for k,v in _hashes(versions/f'v{number}').items()})
-        actual=_hashes(paper)
-        if actual!=expected:
-            raise RuntimeError(f'overlay byte verification failed: {identity}')
-        provenance.append(dict(arxiv_id=identity,original_paper=str(original),
-            replacements={str(v):str(p) for v,p in replacements.items()},
-            versions=_read(paper/'metadata.json')['versions'],file_sha256=actual))
-    (output/'overlay_manifest.json').write_text(json.dumps(provenance,indent=2),encoding='utf-8')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    provenance = []
+    with TemporaryDirectory(prefix='.overlay-', dir=output.parent) as temp:
+        stage = Path(temp) / 'snapshot'
+        for identity, replacements in sorted(groups.items()):
+            original = originals[identity]
+            paper = stage / 'papers' / paper_key(identity)
+            _copy_paper(original, paper, replacements)
+            prefixes = tuple(f'versions/v{number}/' for number in replacements)
+            expected = {name: digest for name, digest in original_hashes[identity].items()
+                        if not name.startswith(prefixes)}
+            for number in replacements:
+                expected.update({f'versions/v{number}/{name}': digest
+                                 for name, digest in recovery_hashes[identity, number].items()})
+            actual = _hashes(paper)
+            if actual != expected:
+                raise RuntimeError(f'overlay byte verification failed: {identity}')
+            provenance.append(dict(arxiv_id=identity, original_paper=str(original),
+                replacements={str(v): str(p) for v, p in replacements.items()},
+                versions=_read(paper / 'metadata.json')['versions'], file_sha256=actual))
+        (stage / 'overlay_manifest.json').write_text(json.dumps(provenance, indent=2), encoding='utf-8')
+        if output.exists() or output.is_symlink():
+            raise FileExistsError(output)
+        stage.rename(output)
     return provenance
 
 

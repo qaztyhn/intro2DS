@@ -377,6 +377,11 @@ provenance supplies the same inventory fields for recovered versions, and the
 retry plan can reuse an archive from that provenance. Every candidate is
 compared with the recorded SHA-256 when available. A mismatch is recorded as
 `archive_hash_mismatch` and that file is excluded from the plan.
+The retry plan carries the expected digest with an accepted cached archive.
+Recovery checks it before extraction and checks it again before publishing the
+version. An archive changed during processing leaves the attempt and diagnostics
+under `recovery_attempts/`. Overlay compares staged copies against hashes of
+the original and recovered inputs before publishing the snapshot.
 Top-level size statistics cover the full-publication cohort. The
 `recovery_subset` section reports measurements for recovered versions only.
 Its `coverage` counts original and missing versions for publications with a

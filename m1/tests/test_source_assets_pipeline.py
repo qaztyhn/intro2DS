@@ -8,6 +8,7 @@ from m1.tests.test_extract import seed_version,tar_bytes
 from m1.src.stages.extract import ExtractionLimits,extract_paper,extract_version
 from m1.src.stages.validation import validate_manifest
 from m1.src.tools.audit_sources import audit_run
+from m1.src.tools import recover_sources
 from m1.src.tools.size_report import summarize
 from m1.src.utils.common import EventLogger,read_json,write_json_atomic
 from m2.src.parsing.pipeline import process_publication_detailed
@@ -206,6 +207,51 @@ def test_audit_rejects_manifest_archive_changed_since_extraction(tmp_path):
     report = audit_run(tmp_path / "offline")
     assert not report["versions"][0]["archive_available"]
     assert "archive_hash_mismatch" in report["versions"][0]["review_reasons"]
+    assert "archive" not in report["retry_plan"][0]
+
+
+@pytest.mark.parametrize("when", ["before_recovery", "during_recovery"])
+def test_recovery_rechecks_archive_hash_from_retry_plan(tmp_path, monkeypatch, when):
+    main = br"\documentclass{article}\begin{document}Before.\end{document}"
+    cfg, paper, archive = setup(tmp_path, {"main.tex": main, "../lost.bib": b"@misc{x,title={Lost}}"})
+    extract_version(cfg, IDENTITY, 1)
+    item = audit_run(tmp_path / "offline")["retry_plan"][0]
+    assert item["archive_sha256"] == recover_sources.archive_sha256(archive)
+    changed = tar_bytes({"main.tex": main.replace(b"Before.", b"Edited.")})
+    if when == "before_recovery":
+        archive.write_bytes(changed)
+    else:
+        derive = recover_sources.derive_source_assets
+
+        def change_archive(*args, **kwargs):
+            assets = derive(*args, **kwargs)
+            archive.write_bytes(changed)
+            return assets
+
+        monkeypatch.setattr(recover_sources, "derive_source_assets", change_archive)
+    output = tmp_path / "recovery"
+    result = recover_sources.recover_version(item, output)
+    recovered = output / "papers" / paper.name
+    assert not (recovered / "versions/v1").exists()
+    assert not (recovered / "metadata.json").exists()
+    if when == "before_recovery":
+        assert result["status"] == "archive_hash_mismatch"
+    else:
+        assert result["status"] == "validation_failed"
+        assert any(issue["code"] == "archive_hash_mismatch" for issue in result["validation"])
+        assert (recovered / "recovery_attempts/v1/source/main.tex").is_file()
+
+
+def test_audit_reports_non_string_manifest_status_as_invalid(tmp_path):
+    cfg, paper, _ = setup(tmp_path, {"main.tex": MAIN.encode()})
+    manifest = extract_version(cfg, IDENTITY, 1)
+    manifest["extract_status"] = []
+    write_json_atomic(paper / "versions/v1/manifest.json", manifest)
+    report = audit_run(tmp_path / "offline")
+    row = report["versions"][0]
+    assert row["extract_status"] is None
+    assert row["review_reasons"] == ["missing_or_invalid_source_audit"]
+    assert "invalid manifest extract_status" in row["audit_error"]
     assert "archive" not in report["retry_plan"][0]
 
 

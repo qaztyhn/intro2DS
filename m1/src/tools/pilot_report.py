@@ -15,10 +15,11 @@ from tempfile import TemporaryDirectory
 from m1.src.config import load_config
 from m1.src.downloader.http import make_manifest
 from m1.src.metrics import directory_size_bytes
-from m1.src.schema import no_symlinks, require_arxiv_id, require_version, safe_path
+from m1.src.schema import PARTIAL_EXTRACTION, no_symlinks, require_arxiv_id, require_version, safe_path
 from m1.src.schema import SOURCE_ASSET_POLICY as POLICY
 from m1.src.tools.audit_sources import audit_run
 from m1.src.tools.make_ids import CONFIGS, OWNERS
+from m1.src.tools.source_audit import load_source_audit
 from m1.src.stages.asset_conversion import convert_assets, text_bytes
 from m1.src.utils.common import load_ids, paper_key, write_json_atomic
 from m2.src.parsing import gathering as g
@@ -270,7 +271,7 @@ def version_report(run, version, row, durations):
     result['bytes'] = sizes
     if version.extract_status == 'empty':
         result['root_candidates'] = []
-    if version.extract_status != 'ok':
+    if version.extract_status not in ('ok', PARTIAL_EXTRACTION):
         return result
     context = g.Context(version)
     tex = {n for n in context.names if n.lower().endswith('.tex')}
@@ -280,10 +281,10 @@ def version_report(run, version, row, durations):
     roots = [n for n in sorted(eligible) if g.root_count(context.clean(n))]
     result['root_candidates'] = roots or [n for n in sorted(tex & context.legacy_root_candidates)
                                           if g.root_count(context.clean(n))]
-    audit_path = directory / 'source_assets_audit.json'
-    if not audit_path.is_file():
+    try:
+        audit = load_source_audit(directory, version.arxiv_id, version.version)
+    except FileNotFoundError:
         return result
-    audit = read(audit_path)
     result['bbl_comparison'] = compare_without_bbl(version, doc, choice, audit)
     if doc.root_file and audit.get('archive_scan_complete'):
         filtered = {r['path'] for r in audit['inventory'] if r['disposition'] == 'filtered'}

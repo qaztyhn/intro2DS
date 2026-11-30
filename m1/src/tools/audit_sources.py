@@ -4,10 +4,14 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from m1.src.schema import PARTIAL_EXTRACTION, no_symlinks, require_arxiv_id, require_version, safe_path, skipped_core_assets
+from m1.src.schema import (
+    EXTRACTION_STATUSES, PARTIAL_EXTRACTION, STATUSES, no_symlinks,
+    require_arxiv_id, require_version, safe_path, skipped_core_assets,
+)
 from m1.src.schema import SOURCE_ASSET_POLICY as POLICY
 from m1.src.stages.source_assets import archive_sha256
 from m1.src.tools.source_audit import load_source_audit
+from m1.src.utils.errors import ARCHIVE_HASH_MISMATCH
 
 
 def _retry_archive(run, version_dir, manifest, audit, reasons):
@@ -27,7 +31,7 @@ def _retry_archive(run, version_dir, manifest, audit, reasons):
                 continue
             seen.add(candidate)
             if expected is not None and archive_sha256(candidate) != expected:
-                reasons.append('archive_hash_mismatch')
+                reasons.append(ARCHIVE_HASH_MISMATCH)
                 continue
             return str(candidate)
         except (OSError, ValueError):
@@ -60,6 +64,12 @@ def audit_run(run_dir, *, member_id=None):
                 if (record.get('arxiv_id') != identity or type(record.get('version')) is not int
                         or record['version'] != version):
                     raise ValueError('manifest identity mismatch')
+                for field, allowed in (
+                    ('download_status', STATUSES), ('extract_status', EXTRACTION_STATUSES),
+                ):
+                    status = record.get(field)
+                    if not isinstance(status, str) or status not in allowed:
+                        raise ValueError(f'invalid manifest {field}')
                 manifest=record
                 if manifest.get('download_status')!='ok':reasons.append('download_not_ok')
                 if manifest.get('extract_status') not in {'ok','empty'}:reasons.append('extract_not_complete')
@@ -104,7 +114,10 @@ def audit_run(run_dir, *, member_id=None):
             rows.append(row)
             if reasons:
                 item=dict(arxiv_id=identity,version=version,paper_dir=str(paper.resolve()),review_reasons=reasons)
-                if archive:item['archive']=archive
+                if archive:
+                    item['archive'] = archive
+                    if audit.get('archive_sha256') is not None:
+                        item['archive_sha256'] = audit['archive_sha256'].lower()
                 if member_id:item['member_id']=member_id
                 retry.append(item)
     return dict(summary=dict(publications=len({r['arxiv_id'] for r in rows}),versions=len(rows),

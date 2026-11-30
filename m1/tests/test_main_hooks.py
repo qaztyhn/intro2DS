@@ -1,11 +1,14 @@
 """The driver wires extract, references and storage; none is skipped."""
 
+import json
+
 from m1.src import main
 import pytest
 
 from m1.src import metrics
 from m1.src.utils.common import EventLogger
 from m1.src.utils.errors import CrawlError
+from m1.tests.test_source_assets_pipeline import IDENTITY, MAIN, setup
 
 
 def test_all_paper_stages_are_wired_in_order(tmp_path):
@@ -52,3 +55,18 @@ def test_process_paper_passes_metrics_logger_to_discovery_and_download(tmp_path,
     assert status == "ok"
     assert received["discovery"] is metrics_logger
     assert received["download"] is metrics_logger
+
+
+@pytest.mark.parametrize("mode", ["B", "A_BATCH"])
+def test_process_paper_keeps_the_partial_extraction_error_code(tmp_path, monkeypatch, mode):
+    cfg, _, _ = setup(tmp_path, {"main.tex": MAIN.encode(), "../lost.bib": b"@misc{x,title={Lost}}"})
+    cfg["config_name"] = mode
+    monkeypatch.setattr(main, "download_paper", lambda *_: {"ok": 0, "failed": 0, "skipped": 1})
+    events = tmp_path / "events.jsonl"
+    logger = EventLogger(events, "offline")
+    status = main.process_paper(cfg, IDENTITY, None, {}, None, [("extract", main.extract_paper)],
+                                logger, discovery_status="ok")
+    assert status == "failed"
+    rows = [json.loads(row) for row in events.read_text().splitlines()]
+    assert [row["error_code"] for row in rows if row["stage"] == "paper"] == ["CORE_ASSETS_SKIPPED"]
+    assert {row["error_code"] for row in rows if row["stage"] == "extract"} == {"CORE_ASSETS_SKIPPED"}

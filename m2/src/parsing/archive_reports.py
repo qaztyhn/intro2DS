@@ -445,7 +445,7 @@ def rebuild(output, registry):
         for v in vs: version_groups[v['arxiv_id']].append(v)
         available = [p['arxiv_id'] for p in observed if p.get('metadata_identity_matches')
                      and not p.get('version_mismatch') and version_groups[p['arxiv_id']]
-                     and all(v['category'] in {'has_tex', 'no_tex'} and not v['listed_files_missing']
+                     and all((v['has_tex'] or v['category'] == 'no_tex') and not v['listed_files_missing']
                              and v.get('manifest_identity_matches') is True for v in version_groups[p['arxiv_id']])]
         empty_conflicts = []
         for paper in observed:
@@ -505,6 +505,7 @@ def rebuild(output, registry):
                         'download_ok_versions': summary['version_download_status'].get('ok', 0),
                         'download_failed_versions': summary['version_download_status'].get('failed', 0),
                         'extract_ok_versions': summary['version_extract_status'].get('ok', 0),
+                        'extract_partial_versions': summary['version_extract_status'].get('partial', 0),
                         'extract_empty_versions': summary['version_extract_status'].get('empty', 0),
                         'extract_failed_versions': summary['version_extract_status'].get('failed', 0)}
                     declared_failures = {row['arxiv_id'] for row in claimed.get('failed_paper_details', [])}

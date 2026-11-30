@@ -43,6 +43,25 @@ NO_TEX = {"files": {}, "manifest": {
     "extract_status": "empty", "error_code": "NO_TEX_SOURCE", "source_files": []}}
 
 
+def test_profile_counts_partial_with_tex_separately_from_failed_and_no_tex(tmp_path):
+    identity = "2507.01659"
+    partial = {"extract_status": "partial", "error_code": "CORE_ASSETS_SKIPPED",
+               "skipped_core_assets": ["../missing.tex"]}
+    make_paper(tmp_path, identity, {
+        1: dict(SINGLE, manifest=partial),
+        2: {"manifest": partial},
+        3: NO_TEX,
+    })
+    paper, versions = P.profile_paper(tmp_path, identity)
+    assert [(row["category"], row["has_tex"]) for row in versions] == [
+        ("extract_partial", True), ("extract_partial", False), ("no_tex", False),
+    ]
+    report = P.summarize([paper], versions)
+    assert report["counts"]["versions_with_tex"] == report["rates"]["has_tex"]["count"] == 1
+    assert report["rates"]["extract_partial"]["count"] == 2
+    assert report["rates"]["extract_failed"]["count"] == 0
+
+
 def test_single_file_with_bib(tmp_path):
     make_paper(tmp_path, "2501.00001", {1: SINGLE})
     _, recs = P.profile_paper(tmp_path, "2501.00001")
