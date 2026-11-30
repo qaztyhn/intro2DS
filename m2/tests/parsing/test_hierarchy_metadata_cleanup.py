@@ -52,3 +52,21 @@ def test_resolver_is_built_once_for_multiple_citation_nodes():
     build.assert_called_once()
     contents = [node.content for node in _walk(document.root)]
     assert any(r"\cite{canonical}" in content for content in contents)
+
+
+def test_keywords_environments_and_ieee_command_are_excluded():
+    document = _parse(
+        r"\begin{document}"
+        r"Before metadata."
+        r"\begin{IEEEkeywords}deep learning, graphs\end{IEEEkeywords}"
+        r"\begin{keywords}private keyword list\end{keywords}"
+        r"\IEEEkeywords{another keyword}"
+        r"\section{Introduction}After metadata."
+        r"\end{document}"
+    )
+    assert document.status == "ok"
+    contents = [node.content for node in _walk(document.root)]
+    assert "Before metadata." in contents
+    assert "After metadata." in contents
+    for phrase in ("deep learning", "private keyword", "another keyword"):
+        assert all(phrase not in content for content in contents)
