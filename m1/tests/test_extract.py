@@ -4,6 +4,7 @@ import gzip
 import io
 import random
 import tarfile
+import zipfile
 
 import pytest
 
@@ -109,12 +110,28 @@ def test_bad_input_never_publishes_partial_source(tmp_path, content, code):
 
 
 @pytest.mark.parametrize("name", ["../escape.tex", "/escape.tex", "a/../../x.tex",
-                                 "C:/x.tex", "a\\x.tex"])
-def test_rejects_unsafe_names_even_on_filtered_files(tmp_path, name):
+                                 "C:/x.tex", "a\\..\\x.tex", "\\x.tex", "../x.tex\t"])
+def test_skips_unsafe_regular_core_paths(tmp_path, name):
     result, output = extract(tmp_path, tar_bytes({"main.tex": TEX, name: b"bad"}))
-    assert result["extract_status"] == "failed"
-    assert result["error_code"] == "CORRUPT_SOURCE"
-    assert not output.exists()
+    assert result["extract_status"] == "partial"
+    assert result["error_code"] == "CORE_ASSETS_SKIPPED"
+    assert result["skipped_core_assets"] == [name]
+    assert result["source_files"] == ["main.tex"]
+    assert [path.name for path in output.iterdir()] == ["main.tex"]
+    row = next(r for r in result["asset_inventory"] if r["path"] == name)
+    assert row["disposition"] == "filtered"
+    assert row["reason"] == "unsafe_entry_skipped" and row["source_like"]
+
+
+@pytest.mark.parametrize("name", ["a\\b.tex", "x\r.tex", "notes.txt\t"])
+def test_nonportable_regular_name_is_audited_without_rewriting(tmp_path, name):
+    result, output = extract(tmp_path, tar_bytes({"main.tex": TEX, name: b"bad"}))
+    assert result["extract_status"] == ("partial" if name.endswith(".tex") else "ok"), result
+    assert result["source_files"] == ["main.tex"]
+    assert [path.name for path in output.iterdir()] == ["main.tex"]
+    row = next(r for r in result["asset_inventory"] if r["path"] == name)
+    assert row["reason"] == "unsafe_entry_skipped"
+    assert row["source_like"] == name.endswith(".tex")
 
 
 @pytest.mark.parametrize("entry_type", [tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE,
@@ -136,7 +153,8 @@ def test_rejects_links_and_special_entries(tmp_path, entry_type):
                                    ExtractionLimits(max_members=1)])
 def test_resource_limits(tmp_path, limits):
     result, output = extract(tmp_path, tar_bytes({"main.tex": TEX, "x.bib": b"x"}), limits=limits)
-    assert result["error_code"] == "CORRUPT_SOURCE"
+    expected = "CORE_FILE_TOO_LARGE" if limits.max_file_bytes == 5 else "CORRUPT_SOURCE"
+    assert result["error_code"] == expected
     assert not output.exists()
 
 
@@ -154,16 +172,47 @@ def test_pdf_over_every_limit_is_empty_not_failed(tmp_path, compressed):
     assert result["error_code"] == "NO_TEX_SOURCE"
     assert result["source_format"] == ("gz" if compressed else "pdf")
     assert result["source_files"] == []
-    assert result["unpacked_total_bytes"] == len(BIG_PDF)
+    if compressed:
+        assert result["unpacked_total_bytes"] is None
+        assert not result["archive_scan_complete"]
+        assert result["asset_inventory"][0]["reason"] == "pdf_measurement_limit"
+    else:
+        assert result["unpacked_total_bytes"] == len(BIG_PDF)
     assert result["kept_source_bytes"] == 0
     assert output.is_dir() and not any(output.iterdir())
 
 
 def test_truncated_gzip_pdf_still_fails(tmp_path):
-    result, output = extract(tmp_path, gzip.compress(BIG_PDF)[:-5], limits=TINY_LIMITS)
+    result, output = extract(tmp_path, gzip.compress(BIG_PDF)[:-5])
     assert result["extract_status"] == "failed"
+    assert result["archive_integrity_failed"]
     assert result["error_code"] == "CORRUPT_SOURCE"
     assert not output.exists()
+
+
+def test_recognized_docx_has_an_empty_record(tmp_path):
+    stream = io.BytesIO()
+    content_types = (b'<Types><Override PartName="/word/document.xml" ContentType='
+                     b'"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                     b'</Types>')
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("[Content_Types].xml", content_types)
+        for name in ("_rels/.rels", "word/document.xml"):
+            archive.writestr(name, "<doc/>")
+    result, output = extract(tmp_path, stream.getvalue())
+    assert (result["extract_status"], result["source_format"]) == ("empty", "docx")
+    assert result["error_code"] == "NO_TEX_SOURCE"
+    assert result["unpacked_total_bytes"] == len(content_types) + 12
+    assert output.is_dir() and not list(output.iterdir())
+
+
+def test_corrupt_tar_header_marks_cached_archive_for_redownload(tmp_path):
+    contents = bytearray(tar_bytes({"main.tex": TEX}))
+    contents[0] ^= 1  # Keep the format marker and invalidate the header checksum.
+    cfg, _, _ = seed_version(tmp_path, content=bytes(contents))
+    manifest = extract_version(cfg, "2507.01659", 1)
+    assert manifest["error_code"] == "CORRUPT_SOURCE"
+    assert manifest["archive_integrity_failed"]
 
 
 def test_gzip_expansion_limit(tmp_path):
@@ -314,3 +363,342 @@ def test_header_budget_is_per_member_not_per_archive(tmp_path):
     result, output = extract(tmp_path, stream.getvalue())
     assert result["error_code"] is None
     assert result["extract_status"] == "ok"
+
+def test_bbl_retained_and_validated(tmp_path):
+    from m1.src.stages.validation import validate_manifest
+    bbl = b"\\begin{thebibliography}{1}\n\\bibitem{k} A Author.\n\\end{thebibliography}"
+    data = tar_bytes({"main.tex": TEX, "main.bbl": bbl, "figure.png": b"picture"})
+    result, output = extract(tmp_path, data)
+    assert result["extract_status"] == "ok"
+    assert result["source_files"] == ["main.bbl", "main.tex"]
+    assert (output / "main.bbl").read_bytes() == bbl
+    assert result["kept_source_bytes"] == len(TEX) + len(bbl)
+    manifest = make_manifest("2507.01659", 1)
+    manifest.update(download_status="ok", extract_status="ok", source_format="tar",
+                    source_files=result["source_files"], archive_bytes=len(data),
+                    unpacked_total_bytes=result["unpacked_total_bytes"],
+                    kept_source_bytes=result["kept_source_bytes"], error_code=None)
+    assert not [i for i in validate_manifest(manifest, arxiv_id="2507.01659",
+              version=1, source_dir=output) if i["severity"] == "error"]
+
+
+def test_bbl_only_is_still_no_tex(tmp_path):
+    result, output = extract(tmp_path, tar_bytes({"refs.bbl": b"\\bibitem{k} x"}))
+    assert result["extract_status"] == "empty"
+    assert result["error_code"] == "NO_TEX_SOURCE"
+    assert result["source_files"] == ["refs.bbl"]
+    assert (output / "refs.bbl").is_file()
+
+
+def _tar_entries(entries):
+    """Build a tar with repeated paths, directories and special entries."""
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for name, content, kind in entries:
+            member = tarfile.TarInfo(name)
+            if kind == tarfile.REGTYPE:
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+            else:
+                member.type = kind
+                member.linkname = "../outside"
+                archive.addfile(member)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("directory", ["sub.tex/", "figs.bib/"])
+def test_directory_with_source_suffix_is_not_a_source_file(tmp_path, directory):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        (directory, None, tarfile.DIRTYPE),
+        (directory + "a.png", b"figure", tarfile.REGTYPE),
+    ])
+    result, output = extract(tmp_path, data)
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["main.tex"]
+    assert (output / "main.tex").read_bytes() == TEX
+    assert not (output / directory).exists()
+
+
+def test_unsafe_directory_and_its_file_have_separate_reasons(tmp_path):
+    result, _ = extract(tmp_path, _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("../figs/", None, tarfile.DIRTYPE),
+        ("../figs/figure.png", b"figure", tarfile.REGTYPE),
+    ]))
+    assert result["extract_status"] == "ok", result
+    assert {r["path"]: r["reason"] for r in result["asset_inventory"]} == {
+        "main.tex": "selected_source_asset",
+        "../figs": "unsafe_directory_skipped",
+        "../figs/figure.png": "unsafe_entry_skipped",
+    }
+
+
+@pytest.mark.parametrize("kind", [
+    tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE,
+    tarfile.CHRTYPE, tarfile.BLKTYPE,
+])
+def test_unsafe_non_source_member_is_skipped_with_inventory(tmp_path, kind):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("figure.png", None, kind),
+    ])
+    result, output = extract(tmp_path, data)
+    assert result["extract_status"] == "ok", result
+    assert (output / "main.tex").read_bytes() == TEX
+    assert not (output / "figure.png").exists()
+    assert any(row["path"] == "figure.png" and
+               row["reason"] == "unsafe_entry_skipped"
+               for row in result["asset_inventory"])
+
+
+def test_duplicate_filtered_figure_is_skipped_not_published(tmp_path):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("figure.png", b"first", tarfile.REGTYPE),
+        ("figure.png", b"second", tarfile.REGTYPE),
+    ])
+    result, output = extract(tmp_path, data)
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["main.tex"]
+    assert (output / "main.tex").read_bytes() == TEX
+    assert not (output / "figure.png").exists()
+    rows = [r for r in result["asset_inventory"] if r["path"] == "figure.png"]
+    assert len(rows) == 2
+    assert all(r["reason"] == "unsafe_entry_skipped" for r in rows)
+
+
+def test_traversal_filtered_figure_is_audited_and_never_written(tmp_path):
+    result, output = extract(
+        tmp_path,
+        _tar_entries([
+            ("main.tex", TEX, tarfile.REGTYPE),
+            ("../figure.png", b"do-not-write", tarfile.REGTYPE),
+        ]),
+    )
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["main.tex"]
+    assert not (tmp_path / "figure.png").exists()
+    assert any(row["path"] == "../figure.png" and
+               row["reason"] == "unsafe_entry_skipped"
+               for row in result["asset_inventory"])
+    assert (output / "main.tex").read_bytes() == TEX
+
+
+def test_duplicate_preserve_candidate_is_removed_before_selection(tmp_path):
+    candidates_seen = []
+
+    def select(stage, candidates):
+        candidates_seen.append(set(candidates))
+        return candidates
+
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("unknown.dat", b"first content", tarfile.REGTYPE),
+        ("unknown.dat", b"second content", tarfile.REGTYPE),
+        ("other.dat", b"valid text", tarfile.REGTYPE),
+    ])
+    result, output = extract(
+        tmp_path, data, select_extra=select,
+        extra_candidate=lambda name, head: name.endswith(".dat"),
+    )
+    assert result["extract_status"] == "ok", result
+    assert candidates_seen == [{"other.dat"}]
+    assert result["source_files"] == ["main.tex", "other.dat"]
+    assert not (output / "unknown.dat").exists()
+    assert (output / "other.dat").read_bytes() == b"valid text"
+    rows = [r for r in result["asset_inventory"] if r["path"] == "unknown.dat"]
+    assert len(rows) == 2
+    assert all(r["reason"] == "unsafe_entry_skipped" for r in rows)
+
+
+@pytest.mark.parametrize("entry_type", [
+    tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE,
+])
+def test_unsafe_selected_source_remains_fail_closed(tmp_path, entry_type):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("refs.bib", None, entry_type),
+    ])
+    result, output = extract(tmp_path, data)
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("bad_path", ["../refs.bib", "a/../../oops.tex"])
+def test_traversal_selected_special_source_remains_fail_closed(tmp_path, bad_path):
+    result, output = extract(tmp_path, _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        (bad_path, None, tarfile.SYMTYPE),
+    ]))
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert not output.exists()
+
+
+def test_duplicate_selected_source_remains_fail_closed(tmp_path):
+    result, output = extract(tmp_path, _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("refs.bib", b"@article{first}", tarfile.REGTYPE),
+        ("./refs.bib", b"@article{second}", tarfile.REGTYPE),
+    ]))
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert not output.exists()
+
+
+def _scaled_limits(**overrides):
+    settings = dict(
+        max_archive_bytes=100_000,
+        max_unpacked_bytes=2048,
+        max_file_bytes=128,
+        max_members=32,
+        max_staged_bytes=256,
+    )
+    settings.update(overrides)
+    return ExtractionLimits(**settings)
+
+
+@pytest.mark.parametrize("compressed", [False, True], ids=["tar", "tar-gz"])
+def test_single_filtered_image_over_per_file_limit_is_safe(tmp_path, compressed):
+    # Scaled analogue of 1 x 70 MB image with 64 MB source-file limit.
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("figure.png", b"x" * 150, tarfile.REGTYPE),
+    ])
+    if compressed:
+        data = gzip.compress(data)
+    result, output = extract(tmp_path, data, limits=_scaled_limits())
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["main.tex"]
+    assert result["unpacked_total_bytes"] == len(TEX) + 150
+    assert result["kept_source_bytes"] == len(TEX)
+    assert (output / "main.tex").read_bytes() == TEX
+
+
+@pytest.mark.parametrize("compressed", [False, True], ids=["tar", "tar-gz"])
+def test_many_filtered_figures_over_staging_limit_still_succeed(tmp_path, compressed):
+    # Scaled analogue of 10 x 60 MB figures: aggregate > staging budget,
+    # but filtered image payloads never enter staging.
+    items = [("main.tex", TEX, tarfile.REGTYPE)]
+    items += [(f"fig{i}.png", b"x" * 110, tarfile.REGTYPE) for i in range(10)]
+    data = _tar_entries(items)
+    if compressed:
+        data = gzip.compress(data)
+    result, output = extract(tmp_path, data, limits=_scaled_limits())
+    assert result["extract_status"] == "ok", result
+    assert result["unpacked_total_bytes"] == len(TEX) + 1100
+    assert result["kept_source_bytes"] == len(TEX)
+    assert (output / "main.tex").read_bytes() == TEX
+    assert len(result["asset_inventory"]) == 11
+
+
+def test_archive_wide_member_budget_still_rejects_filtered_figures(tmp_path):
+    data = _tar_entries([("main.tex", TEX, tarfile.REGTYPE)] +
+                        [(f"fig{i}.png", b"x" * 110, tarfile.REGTYPE)
+                         for i in range(10)])
+    result, output = extract(tmp_path, data, limits=_scaled_limits(max_unpacked_bytes=400))
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("name", ["appendix.tex", "refs.bib", "refs.bbl", "00README.json"])
+def test_large_core_file_still_fails_per_file_limit(tmp_path, name):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        (name, b"x" * 150, tarfile.REGTYPE),
+    ])
+    result, output = extract(tmp_path, data, limits=_scaled_limits(),
+                             source_names={"00README.json"})
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORE_FILE_TOO_LARGE"
+    assert [(row["path"], row["disposition"], row["reason"])
+            for row in result["asset_inventory"]] == [
+        ("main.tex", "aborted", "extraction_aborted"),
+        (name, "aborted", "core_file_too_large"),
+    ]
+    assert not output.exists()
+
+
+def test_staging_budget_rejects_selected_sources(tmp_path):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("extra.tex", b"x" * 120, tarfile.REGTYPE),
+    ])
+    result, output = extract(tmp_path, data, limits=_scaled_limits(max_staged_bytes=len(TEX) + 119))
+    assert result["extract_status"] == "failed"
+    assert result["error_code"] == "CORRUPT_SOURCE"
+    assert not output.exists()
+
+
+def test_large_preserve_candidate_is_skipped_with_inventory(tmp_path):
+    data = _tar_entries([
+        ("main.tex", TEX, tarfile.REGTYPE),
+        ("unknown.dat", b"candidate" * 20, tarfile.REGTYPE),
+    ])
+    result, output = extract(
+        tmp_path, data, limits=_scaled_limits(),
+        select_extra=lambda stage, candidates: candidates,
+        extra_candidate=lambda name, head: name == "unknown.dat",
+    )
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["main.tex"]
+    assert result["unpacked_total_bytes"] == len(TEX) + 180
+    assert result["kept_source_bytes"] == len(TEX)
+    assert (output / "main.tex").read_bytes() == TEX
+    candidate = result["asset_inventory"][1]
+    assert candidate["reason"] == "oversize_optional_asset"
+    assert candidate["size_limit"] == "per_file"
+
+
+@pytest.mark.parametrize("core_first", [True, False])
+@pytest.mark.parametrize("overflow_name", ["results.txt", "unknown.dat"])
+@pytest.mark.parametrize("style_first", [True, False])
+@pytest.mark.parametrize("compressed", [True, False])
+def test_optional_staging_overflow_never_blocks_core(tmp_path, core_first, overflow_name,
+                                                    style_first, compressed):
+    core = ("main.tex", TEX, tarfile.REGTYPE)
+    optional = [("local.sty", b"x" * 40, tarfile.REGTYPE),
+                (overflow_name, b"x" * 40, tarfile.REGTYPE)]
+    if not style_first:
+        optional.reverse()
+    data = _tar_entries([core, *optional] if core_first else [*optional, core])
+    if compressed:
+        data = gzip.compress(data)
+    result, output = extract(
+        tmp_path, data, limits=_scaled_limits(max_staged_bytes=len(TEX) + 40),
+        optional_suffixes={".txt", ".sty"}, preferred_optional_suffixes={".sty"},
+        select_extra=lambda stage, candidates: candidates,
+    )
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["local.sty", "main.tex"]
+    assert result["kept_source_bytes"] == len(TEX) + 40
+    assert result["unpacked_total_bytes"] == len(TEX) + 80
+    assert (output / "main.tex").read_bytes() == TEX
+    assert not (output / overflow_name).exists()
+    row = next(r for r in result["asset_inventory"] if r["path"] == overflow_name)
+    assert row["reason"] == "oversize_optional_asset"
+    assert row["size_limit"] == "staging"
+
+
+def test_optional_name_conflict_cannot_block_a_core_path(tmp_path):
+    result, output = extract(tmp_path, tar_bytes({"local.sty": b"style", "local.sty/main.tex": TEX}),
+                             optional_suffixes={".sty"})
+    assert result["extract_status"] == "ok", result
+    assert result["source_files"] == ["local.sty/main.tex"]
+    assert (output / "local.sty/main.tex").read_bytes() == TEX
+    assert result["asset_inventory"][0]["reason"] == "unsafe_entry_skipped"
+
+
+def test_case_distinct_core_files_follow_filesystem_case_sensitivity(tmp_path):
+    (tmp_path / "CaseProbe").touch()
+    ignores_case = (tmp_path / "caseprobe").exists()
+    result, output = extract(tmp_path, tar_bytes({"Main.tex": TEX, "main.tex": TEX}))
+    if ignores_case:
+        assert result["error_code"] == "CORRUPT_SOURCE"
+        assert not output.exists()
+    else:
+        assert result["extract_status"] == "ok", result
+        assert result["source_files"] == ["Main.tex", "main.tex"]

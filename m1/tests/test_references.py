@@ -155,6 +155,15 @@ class FetchReferencesTests(unittest.TestCase):
             self.request_json.call_args.kwargs["headers"], {"x-api-key": "test-key"}
         )
 
+    def test_s2_pacing_changes_with_api_key(self):
+        self.request_json.return_value = {"offset": 0, "data": []}
+        with patch.dict(references.os.environ, {}, clear=True):
+            references.fetch_references(ARXIV_ID)
+            self.assertEqual(references.S2.min_interval, 3.0)
+        with patch.dict(references.os.environ, {"S2_API_KEY": "test-key"}):
+            references.fetch_references(ARXIV_ID)
+            self.assertEqual(references.S2.min_interval, 1.0)
+
     def test_empty_first_page_stops_pagination(self):
         self.request_json.return_value = {"offset": 0, "data": []}
         self.assertEqual(references.fetch_references(ARXIV_ID), [])

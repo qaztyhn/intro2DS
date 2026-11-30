@@ -364,3 +364,37 @@ def test_rows_from_status_row_are_accepted_by_the_report(tmp_path):
     directory = export_fixture(tmp_path / "t", "tv4_single_version")
     rows = [qa_report.status_row(gathered(), SimpleNamespace(status="ok"))]
     assert qa_report.build_qa_report(directory, rows)["versions"]["counts"]["versions"] == 1
+
+
+def test_publication_bibliography_review_rate_excludes_unprocessed_publications(tmp_path):
+    directory = export_fixture(tmp_path / "review", "tv4_three_versions_reordered")
+    records = [
+        {"arxiv_id": "paper-a", "bib_review": True,
+         "reasons": ["BIB_UNIFY_FIELD_CONFLICT"], "info": []},
+        {"arxiv_id": "paper-b", "bib_review": False, "reasons": [],
+         "info": ["DEDUP_STRUCTURAL_OCCURRENCE"]},
+    ]
+    report = qa_report.build_qa_report(
+        directory, [row(1, "ok"), row(2, "ok"), row(3, "ok")],
+        publication_diagnostics=records
+    )
+    review = report["publication_bibliography"]
+    rate = review["rates"]["bib_review_among_processed"]
+    assert rate["numerator"] == 1
+    assert rate["denominator"] == 2
+    assert rate["value"] == 0.5
+    assert "processed" in rate["denominator_definition"]
+    assert [r["arxiv_id"] for r in review["diagnostics"]] == ["paper-a", "paper-b"]
+    assert json.loads((directory / "qa_report.json").read_text()) == report
+
+
+def test_publication_bibliography_review_rejects_duplicate_ids(tmp_path):
+    directory = export_fixture(tmp_path / "review", "tv4_three_versions_reordered")
+    with pytest.raises(ValueError, match="duplicate arxiv_id"):
+        qa_report.build_qa_report(
+            directory, [row(1, "ok"), row(2, "ok"), row(3, "ok")],
+            publication_diagnostics=[
+                {"arxiv_id": "x", "bib_review": False},
+                {"arxiv_id": "x", "bib_review": True},
+            ],
+        )

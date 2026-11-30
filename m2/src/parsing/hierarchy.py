@@ -11,7 +11,10 @@ import re
 from dataclasses import dataclass
 
 from .contracts import GatheredDocument, ParsedDocument, ParsedNode
-from .normalization import normalize_content, strip_latex_comments
+from .normalization import (
+    DISPLAY_MATH_ENVIRONMENTS, VERBATIM_ENVIRONMENTS, _protect_verbatim, _restore_verbatim,
+    build_key_resolver, normalize_content, strip_latex_comments,
+)
 
 # Python's parser sees only known structural commands; other macros are kept.
 _COMMAND = re.compile(r"\\([A-Za-z@]+\*?|.)", re.DOTALL)
@@ -30,17 +33,6 @@ _HEADINGS = {
     "subparagraph": (7, "subparagraph_heading"),
 }
 
-_MATH_ENVS = {
-    "equation", "equation*", "displaymath", "align", "align*",
-    "flalign", "flalign*", "alignat", "alignat*", "gather", "gather*",
-    "multline", "multline*", "eqnarray", "eqnarray*",
-    "math", "aligned", "alignedat", "gathered", "split",
-}
-
-_BLOCK_MATH = _MATH_ENVS - {
-    "math", "aligned", "alignedat", "gathered", "split"
-}
-
 _FIGURE_ENVS = {
     "figure", "figure*", "wrapfigure", "table", "table*", "longtable",
     "tabular", "tabular*", "tabularx", "sidewaystable", "sidewaysfigure",
@@ -48,7 +40,8 @@ _FIGURE_ENVS = {
 
 _LIST_ENVS = {"itemize", "enumerate", "description"}
 
-_BIB_ENVS = {"thebibliography", "thebibliography*"}
+_BIB_ENVS = {"thebibliography", "thebibliography*", "bibdiv", "biblist"}
+_KEYWORD_ENVS = {"keywords", "IEEEkeywords"}
 
 _ACK_ENVS = {
     "acknowledgements", "acknowledgments",
@@ -223,6 +216,7 @@ def _sentence_parts(text: str) -> list[str]:
     abbreviations. Keep the trailing fragment even without punctuation.
     """
 
+    text, verbatim = _protect_verbatim(text)
     result: list[str] = []
     start = 0
     i = 0
@@ -296,16 +290,18 @@ def _sentence_parts(text: str) -> list[str]:
     if tail:
         result.append(tail)
 
-    return result
+    return [_restore_verbatim(fragment, verbatim) for fragment in result]
 
 
 class _Builder:
     def __init__(
         self,
         mapping: dict[str, str],
-        warnings: list[str]
+        warnings: list[str],
+        citation_resolver=None,
     ):
         self.mapping = mapping
+        self.citation_resolver = citation_resolver
         self.warnings = warnings
         self.counter = 0
         self.partial = False
@@ -320,12 +316,16 @@ class _Builder:
         self,
         kind: str,
         content: str,
-        parent: ParsedNode | None = None
+        parent: ParsedNode | None = None,
+        *,
+        normalized: bool = False,
     ) -> ParsedNode:
         node = ParsedNode(
             f"n{self.counter:06d}",
             kind,
-            normalize_content(content, self.mapping)
+            content if normalized else normalize_content(
+                content, self.mapping, citation_resolver=self.citation_resolver
+            )
         )
 
         self.counter += 1
@@ -340,8 +340,10 @@ class _Builder:
         raw: str,
         parent: ParsedNode
     ) -> None:
-        for piece in _PARAGRAPHS.split(raw):
-            cleaned = normalize_content(piece, self.mapping)
+        text, verbatim = _protect_verbatim(raw)
+        for piece in _PARAGRAPHS.split(text):
+            piece = _restore_verbatim(piece, verbatim)
+            cleaned = normalize_content(piece, self.mapping, citation_resolver=self.citation_resolver)
 
             if not cleaned:
                 continue
@@ -349,14 +351,16 @@ class _Builder:
             paragraph = self.node(
                 "paragraph",
                 cleaned,
-                parent
+                parent,
+                normalized=True,
             )
 
             for sentence in _sentence_parts(cleaned):
                 self.node(
                     "sentence",
                     sentence,
-                    paragraph
+                    paragraph,
+                    normalized=True,
                 )
 
     def list(
@@ -391,14 +395,7 @@ class _Builder:
             self.warn("LIST_WITHOUT_ITEMS")
 
         # Compose list content from item contents.
-        lst.content = normalize_content(
-            " ".join(
-                child.content
-                for child in lst.children
-                if child.content
-            ),
-            self.mapping
-        )
+        lst.content = " ".join(child.content for child in lst.children if child.content)
 
     def region(
         self,
@@ -505,11 +502,11 @@ class _Builder:
                     name = env.name
 
                     # Skip bibliography.
-                    if name in _BIB_ENVS:
+                    if name in _BIB_ENVS or name in _KEYWORD_ENVS:
                         flush()
 
                     # Mathematical blocks become equation leaves.
-                    elif name in _BLOCK_MATH:
+                    elif name in DISPLAY_MATH_ENVIRONMENTS:
                         flush()
 
                         if skip_refs is None:
@@ -582,13 +579,7 @@ class _Builder:
                             )
 
                     # Treat inline math and code environments as text.
-                    elif name in {
-                        "math",
-                        "verbatim",
-                        "verbatim*",
-                        "lstlisting",
-                        "minted"
-                    }:
+                    elif name == "math" or name in VERBATIM_ENVIRONMENTS:
                         pending.append(env.whole)
 
                     else:
@@ -626,7 +617,8 @@ class _Builder:
                         title, end = arg
                         normalized = normalize_content(
                             title,
-                            self.mapping
+                            self.mapping,
+                            citation_resolver=self.citation_resolver,
                         )
 
                         lvl, kind = _HEADINGS[name]
@@ -665,8 +657,9 @@ class _Builder:
 
                             active = self.node(
                                 kind,
-                                title,
-                                levels[-1][1]
+                                normalized,
+                                levels[-1][1],
+                                normalized=True,
                             )
 
                             levels.append((lvl, active))
@@ -798,6 +791,35 @@ class _Builder:
 
                     # Keep command and argument for diagnosis.
 
+                # Title metadata belongs in the document root, not in a
+                # duplicate paragraph/sentence when it occurs inside a body
+                # or when the source lacks a document environment.
+                if name == "title":
+                    cursor = _skip_space(text, command.end())
+                    if cursor < len(text) and text[cursor] == "[":
+                        opt = _arg(text, cursor, "[")
+                        if opt:
+                            cursor = _skip_space(text, opt[1])
+                    title_arg = _arg(text, cursor)
+                    if title_arg is not None:
+                        flush()
+                        i = title_arg[1]
+                        continue
+
+                # Metadata keywords are not prose and must not create
+                # paragraph/sentence elements in the hierarchy.
+                if name in {"keywords", "keyword", "IEEEkeywords"}:
+                    cursor = _skip_space(text, command.end())
+                    if cursor < len(text) and text[cursor] == "[":
+                        opt = _arg(text, cursor, "[")
+                        if opt:
+                            cursor = _skip_space(text, opt[1])
+                    keywords_arg = _arg(text, cursor)
+                    if keywords_arg is not None:
+                        flush()
+                        i = keywords_arg[1]
+                        continue
+
                 # Ignore non-content commands.
                 if name in {
                     "maketitle",
@@ -858,14 +880,7 @@ class _Builder:
                     )
 
                     if direct_text:
-                        item.content = normalize_content(
-                            (
-                                item.content
-                                + " "
-                                + direct_text
-                            ).strip(),
-                            self.mapping
-                        )
+                        item.content = (item.content + " " + direct_text).strip()
 
 
 def _document_body(
@@ -898,9 +913,28 @@ def _document_body(
     ]
 
 
+def _clean_document_title(raw: str) -> str:
+    """Drop title footnote markup and convert explicit LaTeX line breaks."""
+    result = []
+    cursor = 0
+    marker = re.compile(r"\\thanks(?![A-Za-z])")
+    for match in marker.finditer(raw):
+        if match.start() < cursor:
+            continue
+        start = _skip_space(raw, match.end())
+        arg = _arg(raw, start)
+        if arg is None:
+            continue
+        result.append(raw[cursor:match.start()])
+        cursor = arg[1]
+    result.append(raw[cursor:])
+    return re.sub(r"\\\\(?:\[[^\]]*\])?", " ", "".join(result))
+
+
 def _document_title(
     latex: str,
-    mapping: dict[str, str]
+    mapping: dict[str, str],
+    citation_resolver=None,
 ) -> str:
     match = _TITLE.search(latex)
 
@@ -911,9 +945,11 @@ def _document_title(
         )
 
         if arg is not None:
+            cleaned_title = _clean_document_title(arg[0])
             title = normalize_content(
-                arg[0],
-                mapping
+                cleaned_title,
+                mapping,
+                citation_resolver=citation_resolver,
             )
 
             if title:
@@ -933,6 +969,7 @@ def parse_hierarchy(
     """
 
     warnings = list(document.warnings)
+    inherited_warning_count = len(warnings)
 
     if document.status not in {"ok", "partial"}:
         return ParsedDocument(
@@ -943,7 +980,8 @@ def parse_hierarchy(
             warnings
         )
 
-    if not document.latex.strip():
+    latex = document.latex_for_parsing
+    if not latex.strip():
         return ParsedDocument(
             document.arxiv_id,
             document.version,
@@ -953,20 +991,23 @@ def parse_hierarchy(
         )
 
     # Remove source comments before structural parsing.
-    source = strip_latex_comments(document.latex)
+    source = strip_latex_comments(latex)
 
     # Extract content inside \begin{document}...\end{document}.
     body = _document_body(source, warnings)
 
+    citation_resolver = build_key_resolver(dict(citation_mapping))
     builder = _Builder(
         citation_mapping,
-        warnings
+        warnings,
+        citation_resolver,
     )
 
     # Create document root.
     root = builder.node(
         "document",
-        _document_title(source, citation_mapping)
+        _document_title(source, citation_mapping, citation_resolver),
+        normalized=True,
     )
 
     # Parse all child nodes.
@@ -988,10 +1029,21 @@ def parse_hierarchy(
         else "ok"
     )
 
+    # Attach provenance to hierarchy-originated warnings, not warnings
+    # inherited from gathering or bibliography recovery. Distinct versions must
+    # never collapse into one warning in the publication audit.
+    hierarchy_prefix = (
+        f"{document.arxiv_id}v{document.version} stage=hierarchy "
+    )
+    scoped_warnings = (
+        warnings[:inherited_warning_count]
+        + [hierarchy_prefix + warning
+           for warning in warnings[inherited_warning_count:]]
+    )
     return ParsedDocument(
         document.arxiv_id,
         document.version,
         root,
         status,
-        warnings
+        scoped_warnings
     )

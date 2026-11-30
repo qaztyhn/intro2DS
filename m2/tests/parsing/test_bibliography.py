@@ -95,7 +95,8 @@ def test_bibitem_newblock_and_label():
     assert e.fields["label"] == "Smith et~al.(2020)"
     assert e.fields["author"] == "J.~Smith and A.~Doe."
     assert e.fields["title"] == "Deep learning for {X}."
-    assert e.fields["journal"].startswith("\\emph{Nature}")
+    assert e.fields["journal"] == "Nature"
+    assert r'\emph{Nature}' in e.fields['raw']
     assert e.fields["doi"] == "10.1000/xyz123"
     assert e.fields["year"] == "2020"
     assert warns == []
@@ -688,3 +689,201 @@ def test_bibitem_without_quotes_stays_raw_only():
 def test_bibitem_parse_mode_newblock():
     e = parse_bibitems("\\bibitem{a} A. B.\n\\newblock A Title Here.\n\\newblock Journal, 2020.")[0][0]
     assert e.fields["parse_mode"] == "newblock"
+
+
+def test_bbl_conversion_yields_normalized_bibtex():
+    bbl = (r"\begin{thebibliography}{1}" "\n"
+           r"\bibitem{x} J.~Smith and A.~Doe." "\n"
+           r"\newblock A Great Paper." "\n"
+           r"\newblock \emph{Nature}, 2020." "\n"
+           r"\end{thebibliography}")
+    doc = GatheredDocument("2507.11662", 1, "main.tex",
+                           r"\cite{x}", [], {"main.bbl": bbl}, "ok")
+    entries = extract_bibliography(doc)
+    assert len(entries) == 1
+    assert entries[0].original_key == "x"
+    assert entries[0].fields["title"] == "A Great Paper"
+    assert entries[0].fields["year"] == 2020
+
+
+def test_bbl_with_no_bibitem_is_reported():
+    from m2.src.parsing.bibliography import extract_bibliography_detailed
+    doc = GatheredDocument("2507.11662", 1, "main.tex", "", [],
+                           {"main.bbl": r"\refsection{0}\entry{x}{article}{}"}, "ok")
+    entries, warnings = extract_bibliography_detailed(doc)
+    assert entries == []
+    assert any("BBL_TRUNCATED_ENTRY" in message for message in warnings)
+
+
+def test_biber_bbl_structured_fields_and_names_normalize():
+    from m2.src.parsing.biblatex_bbl import parse_biblatex_bbl
+
+    bbl = (r"\refsection{0}" "\n"
+           r"\datalist[entry]{nyt/global//global/global}" "\n"
+           r"\entry{smith2020}{article}{}" "\n"
+           r"\name{author}{2}{}{{{hash=abc}{family={Smith},given={John}}}"
+           r"{{hash=def}{family={Doe},given={Jane}}}}" "\n"
+           r"\field{title}{A {Novel} Study}" "\n"
+           r"\field{year}{2020}" "\n"
+           r"\field{journaltitle}{Nature}" "\n"
+           r"\verb{doi}\verb 10.1000/abc \endverb" "\n"
+           r"\verb{url}\verb https://example.org/abc%20def \endverb" "\n"
+           r"\endentry" "\n"
+           r"\enddatalist" "\n"
+           r"\endrefsection")
+    entries, warnings = parse_biblatex_bbl(bbl)
+    assert warnings == [], warnings
+    assert len(entries) == 1
+    assert entries[0].original_key == "smith2020"
+    assert entries[0].fields["author"] == "Smith, John and Doe, Jane"
+    assert entries[0].fields["url"] == "https://example.org/abc%20def"
+
+    document = GatheredDocument(
+        "2507.11662", 1, "main.tex", r"\cite{smith2020}", [],
+        {"main.bbl": bbl}, "ok")
+    normalized = extract_bibliography(document)
+    assert len(normalized) == 1
+    assert normalized[0].fields["title"] == "A Novel Study"
+    assert normalized[0].fields["authors"] == ["John Smith", "Jane Doe"]
+    assert normalized[0].fields["year"] == 2020
+    assert normalized[0].fields["journal"] == "Nature"
+    assert normalized[0].fields["doi"] == "10.1000/abc"
+    assert normalized[0].fields["url"] == "https://example.org/abc%20def"
+
+
+def test_biber_author_suffix_survives_bibtex_conversion():
+    from m2.src.parsing.biblatex_bbl import biblatex_bbl_to_bibtex
+
+    bbl = (r"\entry{x}{article}{}"
+           r"\name{author}{2}{}{{{hash=abc}{family={Doe},given={Jane},suffix={Jr.}}}"
+           r"{{hash=def}{family={Smith},suffix={III}}}}"
+           r"\field{title}{A study}\endentry")
+    bib, warnings = biblatex_bbl_to_bibtex(bbl)
+    assert not warnings
+    entries, warnings = parse_bib(bib)
+    assert not warnings
+    assert entries[0].fields["author"] == "Doe, Jr., Jane and Smith, III, {}"
+    assert normalize_entry(entries[0]).fields["authors"] == ["Jane Doe Jr.", "Smith III"]
+
+
+def test_biber_bbl_does_not_override_existing_bib_key():
+    doc = GatheredDocument(
+        "2507.11662", 1, "main.tex", r"\cite{x}", [],
+        {"refs.bib": "@article{x,title={Original},year={2020}}",
+         "main.bbl": (r"\entry{x}{article}{}" 
+                      r"\field{title}{Different}"
+                      r"\field{year}{2020}"
+                      r"\endentry")}, "ok")
+    from m2.src.parsing.bibliography import extract_bibliography_detailed
+    result, warnings = extract_bibliography_detailed(doc)
+    assert len(result) == 1
+    assert result[0].fields["title"] == "Original"
+    assert any("duplicate key" in warning for warning in warnings)
+
+
+def test_biber_bbl_partial_recovery_reports_truncated_entries():
+    from m2.src.parsing.biblatex_bbl import parse_biblatex_bbl
+    entries, warnings = parse_biblatex_bbl(
+        r"\entry{ok}{article}{}\field{title}{Valid}\endentry"
+        r"\entry{broken}{article}{}\field{title}{Incomplete}")
+    assert [entry.original_key for entry in entries] == ["ok"]
+    assert any("BBL_TRUNCATED_ENTRY" in w for w in warnings)
+
+
+def test_biber_missing_endentry_does_not_swallow_next_entry():
+    from m2.src.parsing.biblatex_bbl import parse_biblatex_bbl
+    text = (
+        r"\entry{broken}{article}{}\field{title}{Broken title}"
+        r"\entry{good}{article}{}\field{title}{Good title}"
+        r"\field{year}{2021}\endentry"
+    )
+    entries, diagnostics = parse_biblatex_bbl(text)
+    assert [entry.original_key for entry in entries] == ["good"]
+    assert entries[0].fields["title"] == "Good title"
+    assert entries[0].fields["year"] == "2021"
+    assert any("BBL_TRUNCATED_ENTRY key=broken" in w for w in diagnostics)
+
+
+def test_biber_missing_endentry_recovers_multiple_following_records():
+    from m2.src.parsing.biblatex_bbl import parse_biblatex_bbl
+    text = (
+        r"\entry{bad}{article}{}\field{title}{Broken}"
+        r"\entry{a}{article}{}\field{title}{{A} Title}\endentry"
+        r"\entry{b}{book}{}\field{title}{B Title}\endentry"
+    )
+    entries, diagnostics = parse_biblatex_bbl(text)
+    assert [entry.original_key for entry in entries] == ["a", "b"]
+    assert len(diagnostics) == 1
+    assert "BBL_TRUNCATED_ENTRY" in diagnostics[0]
+
+
+def test_biber_entry_like_macro_inside_braced_field_does_not_split():
+    from m2.src.parsing.biblatex_bbl import parse_biblatex_bbl
+    text = (
+        r"\entry{real}{article}{}"
+        r"\field{title}{Contains {\entry{not-an-entry}} text}"
+        r"\field{year}{2020}\endentry"
+        r"\entry{other}{article}{}\field{title}{Other}\endentry"
+    )
+    entries, diagnostics = parse_biblatex_bbl(text)
+    assert [entry.original_key for entry in entries] == ["real", "other"]
+    assert diagnostics == []
+
+
+def test_commented_biber_marker_does_not_hide_bibitem_entries():
+    from m2.src.parsing.bibliography import extract_bibliography_detailed
+    bbl = (
+        "% Biber marker is only a comment: \\entry{x}{article}{}\n"
+        "\\begin{thebibliography}{1}\n"
+        "\\bibitem{good} A. Smith.\n"
+        "\\newblock Good Paper.\n"
+        "\\newblock Nature, 2020.\n"
+        "\\end{thebibliography}"
+    )
+    doc = GatheredDocument("2507.11662", 1, "main.tex",
+                           r"\cite{good}", [], {"main.bbl": bbl}, "ok")
+    entries, warnings = extract_bibliography_detailed(doc)
+    assert [entry.original_key for entry in entries] == ["good"]
+    assert entries[0].fields["title"] == "Good Paper"
+    assert warnings == []
+
+
+def test_equivalent_bib_and_biber_bbl_duplicate_is_not_warning():
+    from m2.src.parsing.bibliography import extract_bibliography_detailed
+    doc = GatheredDocument("2507.11662", 1, "main.tex", r"\cite{x}", [],
+        {"refs.bib": "@article{x,title={Shared Title},year={2020},author={Doe, Jane}}",
+         "main.bbl": (r"\entry{x}{article}{}"
+                      r"\field{title}{Shared Title}"
+                      r"\field{year}{2020}"
+                      r"\endentry")}, "ok")
+    entries, diagnostics = extract_bibliography_detailed(doc)
+    assert len(entries) == 1
+    assert entries[0].fields["title"] == "Shared Title"
+    assert entries[0].fields["year"] == 2020
+    assert diagnostics == []
+
+
+def test_complementary_bib_and_bbl_metadata_is_not_warning():
+    from m2.src.parsing.bibliography import extract_bibliography_detailed
+    doc = GatheredDocument("2507.11662", 1, "main.tex", r"\cite{x}", [],
+        {"refs.bib": "@article{x,title={Shared},year={2020}}",
+         "main.bbl": (r"\entry{x}{article}{}"
+                      r"\field{title}{Shared}"
+                      r"\verb{doi}\verb 10.1234/something \endverb"
+                      r"\endentry")}, "ok")
+    entries, diagnostics = extract_bibliography_detailed(doc)
+    assert len(entries) == 1
+    assert diagnostics == []
+
+
+def test_conflicting_bib_and_bbl_duplicate_still_warning():
+    from m2.src.parsing.bibliography import extract_bibliography_detailed
+    doc = GatheredDocument("2507.11662", 1, "main.tex", r"\cite{x}", [],
+        {"refs.bib": "@article{x,title={Original},year={2020}}",
+         "main.bbl": (r"\entry{x}{article}{}"
+                      r"\field{title}{Different}"
+                      r"\field{year}{2020}"
+                      r"\endentry")}, "ok")
+    entries, diagnostics = extract_bibliography_detailed(doc)
+    assert len(entries) == 1 and entries[0].fields["title"] == "Original"
+    assert any("duplicate key" in w and "title" in w for w in diagnostics)

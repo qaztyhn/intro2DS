@@ -7,9 +7,12 @@ from datetime import datetime
 
 from ..utils.common import paper_key
 
-from ..schema import (MANIFEST_FIELDS, NO_TEX_SOURCE, REFERENCE_FIELDS,
-                     SOURCE_FORMATS, STATUSES, paper_directory, relative_path,
-                     safe_path, valid_arxiv_id)
+from ..schema import (
+    CORE_ASSETS_SKIPPED, EXTRACTION_STATUSES, MANIFEST_FIELDS, NO_TEX_SOURCE,
+    PARTIAL_EXTRACTION, PUBLISHED_EXTRACTION_STATUSES, RECOVERED_VERSION_SCOPE,
+    REFERENCE_FIELDS, SOURCE_ASSET_POLICY, SOURCE_FORMATS, STATUSES, paper_directory,
+    relative_path, safe_path, skipped_core_assets, valid_arxiv_id,
+)
 
 
 def _issue(issues, code, path, message, severity="error"):
@@ -21,9 +24,9 @@ def _required(issues, record, fields, path):
         _issue(issues, "MISSING_FIELD", f"{path}.{field}", "required field is missing")
 
 
-def _status(issues, record, field, path):
+def _status(issues, record, field, path, allowed=STATUSES):
     value = record.get(field)
-    if not isinstance(value, str) or value not in STATUSES:
+    if not isinstance(value, str) or value not in allowed:
         _issue(issues, "INVALID_STATUS", f"{path}.{field}", "unknown status")
         return None
     return value
@@ -37,6 +40,33 @@ def _nullable_string(issues, record, field, path):
     value = record.get(field)
     if value is not None and not isinstance(value, str):
         _issue(issues, "INVALID_TYPE", f"{path}.{field}", "expected string or null")
+
+
+def extraction_with_audit(directory, manifest):
+    """Interpret pre-completeness manifests without writing to the input run."""
+    if 'skipped_core_assets' in manifest or manifest.get('extract_status') not in ('ok', 'empty'):
+        return manifest
+    for name in ('source_assets_audit.json', 'recovery_provenance.json'):
+        try:
+            path = safe_path(directory, name)
+            audit = json.loads(path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return manifest
+        if (not isinstance(audit, dict) or audit.get('policy') != SOURCE_ASSET_POLICY
+                or audit.get('arxiv_id') != manifest.get('arxiv_id')
+                or type(audit.get('version')) is not int or audit['version'] != manifest.get('version')):
+            return manifest
+        inventory = audit.get('inventory')
+        if name == 'recovery_provenance.json' and isinstance(audit.get('extraction'), dict):
+            inventory = audit['extraction'].get('asset_inventory')
+        skipped = skipped_core_assets(inventory)
+        if skipped:
+            return dict(manifest, extract_status=PARTIAL_EXTRACTION,
+                        error_code=CORE_ASSETS_SKIPPED, skipped_core_assets=skipped)
+        break
+    return manifest
 
 
 def validate_manifest(record, *, arxiv_id=None, version=None, source_dir=None):
@@ -55,7 +85,7 @@ def validate_manifest(record, *, arxiv_id=None, version=None, source_dir=None):
     if record.get("versioned_id") != f"{identity}v{number}":
         _issue(issues, "IDENTITY_MISMATCH", path + ".versioned_id", "versioned ID mismatch")
     download = _status(issues, record, "download_status", path)
-    status = _status(issues, record, "extract_status", path)
+    status = _status(issues, record, "extract_status", path, EXTRACTION_STATUSES)
     _status(issues, record, "parse_status", path)
     source_format = record.get("source_format")
     if source_format is not None and (not isinstance(source_format, str)
@@ -87,8 +117,8 @@ def validate_manifest(record, *, arxiv_id=None, version=None, source_dir=None):
             if name in names:
                 _issue(issues, "DUPLICATE_SOURCE", field, "duplicate normalized file path")
             names.add(name)
-            if pathlib.PurePosixPath(name).suffix.lower() not in {".tex", ".bib"}:
-                _issue(issues, "INVALID_SOURCE_TYPE", field, "only .tex/.bib files are allowed")
+            if pathlib.PurePosixPath(name).suffix.lower() not in {".tex", ".bib", ".bbl"}:
+                _issue(issues, "INVALID_SOURCE_TYPE", field, "only .tex/.bib/.bbl files are allowed")
             if source_dir is not None:
                 target = safe_path(source_dir, name)
                 if not target.is_file():
@@ -100,7 +130,19 @@ def validate_manifest(record, *, arxiv_id=None, version=None, source_dir=None):
             all_present = False
             _issue(issues, "UNSAFE_PATH", field, str(exc))
     has_tex = any(pathlib.PurePosixPath(name).suffix.lower() == ".tex" for name in names)
-    if status in {"ok", "empty"}:
+    skipped = record.get("skipped_core_assets", [])
+    if (not isinstance(skipped, list) or any(not isinstance(name, str) or not name for name in skipped)
+            or len(skipped) != len(set(skipped))):
+        _issue(issues, "INVALID_TYPE", path + ".skipped_core_assets", "expected distinct archive paths")
+    elif status == PARTIAL_EXTRACTION:
+        if not skipped or record.get("error_code") != CORE_ASSETS_SKIPPED:
+            _issue(issues, "INCONSISTENT_STATUS", path, "partial needs skipped core paths and CORE_ASSETS_SKIPPED")
+        else:
+            _issue(issues, CORE_ASSETS_SKIPPED, path + ".skipped_core_assets",
+                   "unsafe core paths were excluded from extraction", "warning")
+    elif skipped and status in ("ok", "empty"):
+        _issue(issues, "INCONSISTENT_STATUS", path, "skipped core paths require partial extraction")
+    if status in PUBLISHED_EXTRACTION_STATUSES:
         if download != "ok":
             _issue(issues, "INCONSISTENT_STATUS", path, "extraction completed without successful download")
         if source_format is None or source_format == "unknown":
@@ -185,6 +227,10 @@ def validate_metadata(record, *, arxiv_id=None):
             _issue(issues, "MISSING_VERSION", path + ".versions", "discovery list has gaps")
         if status == "ok" and isinstance(revised, list) and len(revised) != max(len(versions) - 1, 0):
             _issue(issues, "DATE_COUNT_MISMATCH", path + ".revised_dates", "revision dates do not match versions")
+        if (status == "skipped" and record.get("version_scope") == RECOVERED_VERSION_SCOPE
+                and isinstance(revised, list) and len(revised) != sum(v > 1 for v in versions)):
+            _issue(issues, "DATE_COUNT_MISMATCH", path + ".revised_dates",
+                   "revision dates do not match recovered versions above v1")
     if status == "ok":
         if not isinstance(versions, list) or not versions:
             _issue(issues, "MISSING_VERSION", path + ".versions", "successful discovery needs versions")
@@ -270,6 +316,8 @@ def _collection_state(issues, status, path, error_code=None):
         _issue(issues, "IN_PROGRESS", path, "stage is in progress", "pending")
     elif status == "failed":
         _issue(issues, "COLLECTION_FAILED", path, f"collection failed: {error_code}")
+    elif status == PARTIAL_EXTRACTION:
+        _issue(issues, CORE_ASSETS_SKIPPED, path, "source extraction is incomplete")
     elif status == "empty":
         _issue(issues, "VALID_EMPTY", path, "confirmed empty result", "info")
 
@@ -337,6 +385,7 @@ def validate_paper(cfg, arxiv_id, *, expected_versions=None):
         if manifest is None:
             continue
         source_dir = paper / "versions" / f"v{number}" / "source"
+        manifest = extraction_with_audit(source_dir.parent, manifest)
         issues.extend(dict(issue, path=f"versions/v{number}/{issue['path']}")
                       for issue in validate_manifest(manifest, arxiv_id=arxiv_id,
                                                      version=number, source_dir=source_dir))

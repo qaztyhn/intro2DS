@@ -85,7 +85,7 @@ def test_each_downloaded_version_is_one_measured_operation(env):
 def test_skipped_version_is_not_measured(env):
     cfg, run, logger, metrics_logger, opts, install, events, received = env
     write_json_atomic(run / "papers" / KEY / "versions" / "v2" / "manifest.json",
-                      {"download_status": "ok"})
+                      {"download_status": "ok", "extract_status": "ok"})
     install({1: [(200, None)], 3: [(200, None)]})
 
     counts = downloader.download_paper(cfg, ARXIV_ID, opts, logger, metrics_logger)
@@ -95,6 +95,24 @@ def test_skipped_version_is_not_measured(env):
     summary = metrics.summarize_stage_times(events(), "offline", "download")
     assert summary["started_operation_count"] == 2
     assert 2 not in {e.get("version") for e in events()}
+
+
+@pytest.mark.parametrize("cache_state", ["missing", "short", "integrity_failed"])
+def test_incomplete_version_with_unusable_archive_is_downloaded_again(env, cache_state):
+    cfg, run, logger, metrics_logger, opts, install, _, received = env
+    relative = "tmp/archive-v2"
+    archive = run / relative
+    manifest = downloader.make_manifest(ARXIV_ID, 2)
+    manifest.update(download_status="ok", archive_path=relative, archive_bytes=20)
+    if cache_state != "missing":
+        archive.parent.mkdir()
+        archive.write_bytes(b"x" * (20 if cache_state == "integrity_failed" else 10))
+    if cache_state == "integrity_failed":
+        manifest["archive_integrity_failed"] = True
+    write_json_atomic(run / "papers" / KEY / "versions/v2/manifest.json", manifest)
+    install({v: [(200, None)] for v in (1, 2, 3)})
+    assert downloader.download_paper(cfg, ARXIV_ID, opts, logger, metrics_logger)["ok"] == 3
+    assert [v for v, _ in received] == [1, 2, 3]
 
 
 def test_failed_version_is_logged_failed_and_the_next_one_still_runs(env):

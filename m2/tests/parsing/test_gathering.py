@@ -194,7 +194,7 @@ def test_includeonly_and_known_conditionals(tmp_path):
 
 def test_unknown_condition_and_macro_directive_not_followed(tmp_path):
     result = module.gather_source(source(tmp_path, {'r.tex': '\\documentclass{article}'
-        '\\newcommand{\\load}{\\input{missing}}\\newif\\iffoo'
+        '\\newcommand{\\load}{\\input{missing}}'
         '\\iffoo\\input{missing}\\else\\input{also_missing}\\fi'}))
     assert result.status == 'partial'
     assert any('DEFERRED_MACRO_DIRECTIVE' in w for w in result.warnings)
@@ -221,9 +221,13 @@ def test_bib_resources_only_from_active_tex_and_preserve_figures(tmp_path):
 def test_no_tex_and_source_failure_states(tmp_path):
     no_tex = SourceVersion('2507.01659', 2, tmp_path / 'absent', (), 'ok', 'empty', 'NO_TEX_SOURCE')
     assert module.gather_source(no_tex).status == 'no_tex'
-    failed = SourceVersion('2507.01659', 3, tmp_path, (), 'failed', 'pending', 'NOT_FOUND')
+    missing = SourceVersion('2507.01659', 3, tmp_path, (), 'failed', 'pending', 'NOT_FOUND')
+    result = module.gather_source(missing)
+    assert result.status == 'no_tex' and any('SOURCE_404' in w for w in result.warnings)
+
+    failed = SourceVersion('2507.01659', 4, tmp_path, (), 'failed', 'pending', 'HTTP_403')
     result = module.gather_source(failed)
-    assert result.status == 'failed' and any('NOT_FOUND' in w for w in result.warnings)
+    assert result.status == 'failed' and any('HTTP_403' in w for w in result.warnings)
 
 
 def test_declared_missing_file_blocks_root_certainty(tmp_path):
@@ -313,3 +317,117 @@ def test_conditional_macro_with_unbraced_control_token_does_not_follow_branches(
     assert result.status == 'partial'
     assert any('UNRESOLVED_CONDITIONAL' in w for w in result.warnings)
     assert not any('MISSING_DEPENDENCY' in w for w in result.warnings)
+
+
+def test_compilation_root_bbl_included_unused_bbl_ignored(tmp_path):
+    item = source(tmp_path, {
+        "main.tex": r"\documentclass{article}\begin{document}Text \cite{x}.\end{document}",
+        "main.bbl": r"\bibitem{x} Smith 2020.",
+        "unused.bbl": r"\bibitem{unused} Jones 2020.",
+    })
+    result = module.gather_source(item)
+    assert result.status == "ok", result.warnings
+    assert list(result.bib_files) == ["main.bbl"]
+    assert "unused" not in result.latex
+
+
+def test_explicit_bbl_input_does_not_enter_hierarchy(tmp_path):
+    item = source(tmp_path, {
+        "main.tex": (r"\documentclass{article}\begin{document}"
+                     r"Text \cite{x}.\input{bib/refs.bbl}\end{document}"),
+        "bib/refs.bbl": r"\bibitem{x} Smith 2020.",
+    })
+    result = module.gather_source(item)
+    assert result.status == "ok", result.warnings
+    assert list(result.bib_files) == ["bib/refs.bbl"]
+    assert r"\bibitem" not in result.latex
+
+
+def test_two_root_bbl_paths_are_ambiguous(tmp_path):
+    item = source(tmp_path, {
+        "nested/main.tex": r"\documentclass{article}\begin{document}X\end{document}",
+        "nested/main.bbl": r"\bibitem{x} A.",
+        "main.bbl": r"\bibitem{y} B.",
+    })
+    result = module.gather_source(item)
+    assert result.status == "partial"
+    assert not result.bib_files
+    assert any("AMBIGUOUS_BBL_RESOURCE" in w for w in result.warnings)
+
+
+def write_asset_audit(item, pairs):
+    import json
+    from m1.src.stages.source_assets import POLICY
+
+    records = [dict(original=original, derived=derived, conversion=conversion)
+               for original, derived, conversion in pairs]
+    path = item.source_dir.parent / 'source_assets_audit.json'
+    path.write_text(json.dumps(dict(policy=POLICY, arxiv_id=item.arxiv_id, version=item.version,
+                                    records=records)), encoding='utf-8')
+    return path
+
+
+@pytest.mark.parametrize('extension', ['ltx', 'latex'])
+def test_document_suffix_in_audit_determines_eligibility(tmp_path, extension):
+    original = 'paper.' + extension
+    name = original + '.tex'
+    item = source(tmp_path, {name: r'\documentclass{article}\input{rogue}',
+                             'rogue.tex': r'\documentclass{article}Support body.'})
+    write_asset_audit(item, [(original, name, 'text_asset_to_tex'),
+                             ('rogue.sty', 'rogue.tex', 'text_asset_to_tex')])
+    doc = module.gather_source(item)
+    assert (doc.root_file, doc.status, doc.warnings) == (name, 'ok', [])
+    assert 'Support body.' in doc.latex
+
+
+@pytest.mark.parametrize('name', ['macros.tex', 'genuine.sty.tex'])
+def test_native_documentclass_remains_a_root_with_or_without_audit(tmp_path, name):
+    item = source(tmp_path, {n: r'\documentclass{article}' for n in ('main.tex', name)})
+    for audited in (False, True):
+        if audited:
+            write_asset_audit(item, [(n, n, 'unchanged') for n in item.source_files])
+        doc = module.gather_source(item)
+        assert doc.status == 'failed' and any('AMBIGUOUS_ROOT' in w for w in doc.warnings)
+
+
+def test_derived_document_fallback_requires_an_active_root(tmp_path):
+    item = source(tmp_path, {'snippet.tex': 'Just a fragment.',
+                             'paper.inc.tex': r'\documentclass{article}\begin{document}Body.\end{document}'})
+    legacy = module.gather_source(item)
+    assert (legacy.root_file, legacy.status) == ('paper.inc.tex', 'ok')
+    write_asset_audit(item, [('snippet.tex', 'snippet.tex', 'unchanged'),
+                             ('paper.inc', 'paper.inc.tex', 'text_asset_to_tex')])
+    doc = module.gather_source(item)
+    assert (doc.root_file, doc.status) == ('paper.inc.tex', 'partial')
+    assert any('stage=gather ROOT_FROM_DERIVED_ASSET:' in w for w in doc.warnings)
+    (item.source_dir / 'paper.inc.tex').write_text('Another fragment.')
+    doc = module.gather_source(item)
+    assert doc.status == 'failed' and any('NO_ROOT' in w for w in doc.warnings)
+
+
+def test_derived_fallback_keeps_independent_roots_ambiguous(tmp_path):
+    files = {'one.inc.tex': r'\documentclass{article}', 'two.txt.tex': r'\documentclass{book}'}
+    item = source(tmp_path, files)
+    write_asset_audit(item, [(n.removesuffix('.tex'), n, 'text_asset_to_tex') for n in files])
+    doc = module.gather_source(item)
+    assert (doc.status, doc.root_file) == ('failed', None)
+    assert any('AMBIGUOUS_ROOT:' in w for w in doc.warnings)
+    assert any('ROOT_FROM_DERIVED_ASSET:' in w for w in doc.warnings)
+
+
+def test_incomplete_preserve_audit_reports_version_error(tmp_path):
+    item = source(tmp_path, {'main.tex': r'\documentclass{article}'})
+    write_asset_audit(item, [])
+    doc = module.gather_source(item)
+    assert doc.status == 'failed'
+    assert any(f'{item.arxiv_id}v1 stage=gather INVALID_SOURCE_ASSET_AUDIT:' in w for w in doc.warnings)
+
+
+def test_legacy_audit_never_promotes_package_to_root(tmp_path):
+    item = source(tmp_path, {'snippet.tex': 'Just a fragment.',
+                             'style.sty.tex': r'\documentclass{article}\begin{document}Style.\end{document}'})
+    write_asset_audit(item, [('snippet.tex', 'snippet.tex', 'unchanged'),
+                             ('style.sty', 'style.sty.tex', 'text_asset_to_tex')])
+    doc = module.gather_source(item)
+    assert doc.status == 'failed' and doc.root_file is None
+    assert any('NO_ROOT' in warning for warning in doc.warnings)

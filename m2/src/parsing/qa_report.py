@@ -26,6 +26,7 @@ measured are ``null`` with an explanation, never invented.
 from __future__ import annotations
 
 import json
+from collections import Counter
 import os
 import re
 import tempfile
@@ -86,7 +87,9 @@ def status_row(gathered: Any, parsed: Any = None, *, has_tex: bool | None = None
         row.update(status=gathered.status,
                    stage=None if gathered.status == "no_tex" else "gather",
                    reason=codes[-1] if codes and gathered.status != "no_tex" else
-                   ("NO_TEX_SOURCE" if gathered.status == "no_tex" else None))
+                   ("SOURCE_404" if gathered.status == "no_tex"
+                    and any("SOURCE_404:" in w for w in gathered.warnings)
+                    else "NO_TEX_SOURCE" if gathered.status == "no_tex" else None))
         if gathered.status == "no_tex":
             row["has_tex"] = False
             row["root_found"] = None
@@ -292,7 +295,9 @@ def _write_atomic(path: Path, payload: dict[str, Any]) -> None:
 def build_qa_report(output_dir: Path, version_status: list[dict[str, Any]],
                     benchmark_path: Path | None = None, *,
                     bib_entries_before: dict[str, int] | None = None,
-                    scope: str | None = None, notes: list[str] | None = None) -> dict[str, Any]:
+                    scope: str | None = None, notes: list[str] | None = None,
+                    publication_diagnostics: list[dict[str, Any]] | None = None,
+                    recovered_subsets: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Validate the tables, combine everything and write ``<output_dir>/qa_report.json``.
 
     ``bib_entries_before`` maps ``arxiv_id`` to TV3's entry count before cross-version
@@ -317,6 +322,45 @@ def build_qa_report(output_dir: Path, version_status: list[dict[str, Any]],
     }
     readable = all(result["counts"]["tables"].get(t) is not None
                    for t in ("elements", "hierarchy", "bibtex"))
+    if recovered_subsets:
+        report["recovered_subsets"] = sorted(recovered_subsets, key=lambda row: row["arxiv_id"])
+    if publication_diagnostics is not None:
+        paper_records = list(publication_diagnostics)
+        ids = [record["arxiv_id"] for record in paper_records]
+        if len(ids) != len(set(ids)):
+            raise ValueError("duplicate arxiv_id in publication_diagnostics")
+        reviewed = sum(bool(record.get("bib_review")) for record in paper_records)
+        bib_counts: Counter[str] = Counter()
+        dedup_counts: Counter[str] = Counter()
+        for record in paper_records:
+            bib_counts.update(record.get("bibliography_warning_counts") or {})
+            dedup_counts.update(record.get("dedup_warning_counts") or {})
+        ambiguous_papers = sum(
+            (record.get("bibliography_warning_counts") or {}).get(
+                "BIB_UNIFY_AMBIGUOUS_MATCH", 0) > 0
+            for record in paper_records
+        )
+        report["publication_bibliography"] = {
+            "counts": {"publications_processed": len(paper_records),
+                       "publications_with_bib_review": reviewed,
+                       "publications_with_ambiguous_match": ambiguous_papers,
+                       "ambiguous_match_occurrences": bib_counts["BIB_UNIFY_AMBIGUOUS_MATCH"]},
+            "rates": {
+                "bib_review_among_processed": ratio(
+                    reviewed, len(paper_records),
+                    "publications processed with a detailed pipeline result; "
+                    "publication exceptions with no result excluded"),
+                "ambiguous_match_among_processed": ratio(
+                    ambiguous_papers, len(paper_records),
+                    "publications processed with a detailed pipeline result; "
+                    "at least one ambiguous bibliography merge warning")},
+            "diagnostic_occurrences": dict(sorted(bib_counts.items())),
+            "diagnostics": sorted(paper_records, key=lambda record: record["arxiv_id"]),
+        }
+        report["publication_deduplication"] = {
+            "warning_occurrences": dict(sorted(dedup_counts.items())),
+            "total_warning_occurrences": sum(dedup_counts.values()),
+        }
     if readable:
         tables = _table_stats(output_dir)
         report["versions"] = _version_section(rows, tables)

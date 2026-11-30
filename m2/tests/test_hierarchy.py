@@ -158,6 +158,7 @@ def test_citations_and_formatting_in_sentence():
         r"\[ x+2 \]",
         r"$$ x+2 $$",
         r"\begin{align} a &= b \\ c &= d \end{align}",
+        r"\begin{IEEEeqnarray}{rCl} a &=& b \label{eq:case}\end{IEEEeqnarray}",
         r"\begin{gather*} x \\ y \end{gather*}"
     ]
 )
@@ -182,7 +183,7 @@ def test_block_math_becomes_equation_leaf(math):
     ] == ["Before.", "After."]
 
     assert (
-        "x+2" in equations[0].content
+        "x + 2" in equations[0].content
         or "&=" in equations[0].content
         or r"\\" in equations[0].content
     )
@@ -201,7 +202,7 @@ def test_numbered_equation_label_retained():
 
     assert nodes(doc.root, "equation")[0].content == (
         r"\begin{equation}"
-        r"x=2\label{eq:x}"
+        r"x = 2\label{eq:x}"
         r"\end{equation}"
     )
 
@@ -432,7 +433,7 @@ def test_missing_environment_returns_partial_with_warning_not_crash():
     )
 
     assert doc.status == "partial"
-    assert "DOCUMENT_ENV_MISSING" in doc.warnings
+    assert any(w.endswith("DOCUMENT_ENV_MISSING") for w in doc.warnings)
 
     assert "Works." in [
         n.content
@@ -452,7 +453,7 @@ def test_unclosed_equation_marks_partial_without_losing_text():
     )
 
     assert doc.status == "partial"
-    assert "UNCLOSED_ENV:equation" in doc.warnings
+    assert any(w.endswith("UNCLOSED_ENV:equation") for w in doc.warnings)
 
 
 @pytest.mark.parametrize(
@@ -655,7 +656,7 @@ def test_unclosed_document_end_is_partial():
     )
 
     assert result.status == "partial"
-    assert "DOCUMENT_END_MISSING" in result.warnings
+    assert any(w.endswith("DOCUMENT_END_MISSING") for w in result.warnings)
 
     assert "A sentence." in [
         s.content
@@ -677,9 +678,110 @@ def test_unresolved_include_is_preserved_but_marks_partial():
     )
 
     assert result.status == "partial"
-    assert "UNRESOLVED_INCLUDE" in result.warnings
+    assert any(w.endswith("UNRESOLVED_INCLUDE") for w in result.warnings)
 
     assert r"\input{sections/missing}" in [
         n.content
         for n in nodes(result.root, "sentence")
     ]
+
+# Adversarial contract fixtures for real-world M2 grading cases.
+
+def test_unstarred_and_starred_headings_acknowledgements_appendix_preserved():
+    raw = (r"\begin{document}"
+           r"\section*{Introduction}Main claim."
+           r"\subsection{Background}Prior work."
+           r"\section*{Acknowledgements}We thank the reviewers."
+           r"\appendix\section{Proofs}Supplementary proof."
+           r"\end{document}")
+    parsed = parse_hierarchy(gathered(raw), {})
+    assert parsed.status == "ok", parsed.warnings
+    assert any(n.kind == "section" and n.content == "Introduction"
+               for n in nodes(parsed.root, "section"))
+    assert any(n.kind == "subsection" and n.content == "Background"
+               for n in nodes(parsed.root, "subsection"))
+    assert any(n.kind == "acknowledgements"
+               for n in nodes(parsed.root, "acknowledgements"))
+    assert any(n.kind == "appendix" for n in nodes(parsed.root, "appendix"))
+
+
+def test_reference_section_excluded_but_following_acknowledgements_retained():
+    raw = (r"\begin{document}"
+           r"\section{Results}Real result."
+           r"\section*{References}"
+           r"\bibitem{nope}Should never become a main-text sentence."
+           r"\section*{Acknowledgements}We thank contributors."
+           r"\end{document}")
+    parsed = parse_hierarchy(gathered(raw), {})
+    content = " ".join(n.content for n in nodes(parsed.root, "sentence"))
+    assert "Should never" not in content
+    assert "Real result." in content
+    assert "We thank contributors." in content
+
+
+def test_nested_lists_contain_deeper_list_items():
+    raw = (r"\begin{document}"
+           r"\begin{enumerate}"
+           r"\item First item."
+           r"\begin{itemize}\item Nested detail.\end{itemize}"
+           r"\item Second item."
+           r"\end{enumerate}"
+           r"\end{document}")
+    parsed = parse_hierarchy(gathered(raw), {})
+    outer = nodes(parsed.root, "list")[0]
+    items = [child for child in outer.children if child.kind == "list_item"]
+    assert len(items) == 2
+    nested = [child for child in items[0].children if child.kind == "list"]
+    assert len(nested) == 1
+    assert len([n for n in nested[0].children if n.kind == "list_item"]) == 1
+
+
+@pytest.mark.parametrize("math", [
+    r"\begin{equation}E=mc^2\end{equation}",
+    r"\[E=mc^2\]",
+    r"$$E=mc^2$$",
+])
+def test_one_block_math_element_never_split_into_sentences(math):
+    parsed = parse_hierarchy(gathered(r"\begin{document}" + math + r"\end{document}"), {})
+    equations = nodes(parsed.root, "equation")
+    assert len(equations) == 1
+    assert not nodes(equations[0], "sentence")
+
+
+def test_abbreviations_url_and_decimal_not_split_into_extra_sentences():
+    raw = (r"\begin{document}"
+           r"Fig. 1 shows results, i.e. the value 3.14 is stable. "
+           r"E.g. see https://example.org/notes. "
+           r"Smith et al. found agreement."
+           r"\end{document}")
+    parsed = parse_hierarchy(gathered(raw), {})
+    sentences = [n.content for n in nodes(parsed.root, "sentence")]
+    assert len(sentences) == 3, sentences
+    assert "3.14" in sentences[0]
+    assert "https://example.org/notes" in sentences[1]
+
+
+def test_table_figure_content_cleanup_and_leaf_rule():
+    raw = (r"\begin{document}"
+           r"\begin{figure}[htpb]\centering\includegraphics{diagram}"
+           r"\caption{Diagram.}\end{figure}"
+           r"\begin{table}[htpb]\centering"
+           r"\begin{tabular}{cc}a & b\\\midrule c & d\end{tabular}"
+           r"\end{table}"
+           r"\end{document}")
+    parsed = parse_hierarchy(gathered(raw), {})
+    figures = nodes(parsed.root, "figure")
+    assert len(figures) == 2, figures
+    assert all(not fig.children for fig in figures)
+    assert all(r"\centering" not in fig.content and "[htpb]" not in fig.content
+               and r"\midrule" not in fig.content for fig in figures)
+
+
+def test_body_title_metadata_does_not_create_spurious_sentence_or_paragraph():
+    raw = (r"\begin{document}\title{A Metadata Title}"
+           r"\section{Introduction}Actual research text.\end{document}")
+    parsed = parse_hierarchy(gathered(raw), {})
+    assert parsed.root.content == "A Metadata Title"
+    sentences = [n.content for n in nodes(parsed.root, "sentence")]
+    assert "Actual research text." in sentences
+    assert not any("A Metadata Title" in sentence for sentence in sentences)

@@ -40,6 +40,44 @@ class HttpTests(unittest.TestCase):
                     expected,
                 )
 
+    def test_http_429_honors_longer_retry_after_with_a_bounded_cap(self):
+        for header, expected in (("120", 120), ("999", http.MAX_429_RETRY_AFTER)):
+            with self.subTest(header=header):
+                throttled = response(status=429, headers={"Retry-After": header})
+                self.assertEqual(http.get_retry_delay(throttled, 0), expected)
+
+    def test_http_503_honors_longer_retry_after(self):
+        for header, expected in (("120", 120), ("999", http.MAX_LONG_RETRY_AFTER)):
+            with self.subTest(header=header):
+                unavailable = response(status=503, headers={"Retry-After": header})
+                self.assertEqual(http.get_retry_delay(unavailable, 0), expected)
+
+    def test_retry_backoff_does_not_restart_throttle(self):
+        """After a 503 then 200, the retry sleeps only for 5s, not [5, 3]."""
+        for download in (False, True):
+            with self.subTest(download=download):
+                self.get.reset_mock()
+                self.sleep.reset_mock()
+                clock = [10.0]
+                waits = []
+
+                def advance(seconds):
+                    waits.append(seconds)
+                    clock[0] += seconds
+
+                self.sleep.side_effect = advance
+                self.get.side_effect = [response(503), response(200)]
+                throttle = http.Throttle(3)
+                with patch.object(http.time, "monotonic", side_effect=lambda: clock[0]):
+                    if download:
+                        http.download_file(URL, self.destination, max_retries=1,
+                                           base_delay=5, throttle=throttle)
+                    else:
+                        http.request_with_retry(URL, max_retries=1,
+                                                base_delay=5, throttle=throttle)
+                self.assertEqual(waits, [5])
+                self.assertEqual(self.get.call_count, 2)
+
     def test_retry_after_http_date(self):
         now = datetime(2026, 1, 1, tzinfo=timezone.utc)
         with patch.object(http, "datetime") as clock:
@@ -230,6 +268,24 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.destination.read_bytes(), b"new")
         self.assertEqual(list(self.directory.iterdir()), [self.destination])
 
+    def test_oversize_download_stops_stream_and_preserves_destination(self):
+        self.destination.write_bytes(b"original")
+        reads = []
+
+        def chunks():
+            for chunk in (b"123", b"456", b"never consumed"):
+                reads.append(chunk)
+                yield chunk
+
+        self.get.return_value = response(chunks=chunks())
+        with self.assertRaises(http.CrawlError) as failure:
+            http.download_file(URL, self.destination, max_bytes=5)
+        self.assertEqual(failure.exception.error_code, http.SOURCE_ARCHIVE_TOO_LARGE)
+        self.assertEqual(reads, [b"123", b"456"])
+        self.get.assert_called_once()
+        self.assertEqual(self.destination.read_bytes(), b"original")
+        self.assertEqual(list(self.directory.iterdir()), [self.destination])
+
     def test_download_retries_transient_statuses(self):
         for status in http.RETRY_STATUS_CODES:
             with self.subTest(status=status):
@@ -249,6 +305,15 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual([event["http_status"] for event in events], [status, 200])
                 bad.close.assert_called()
                 good.close.assert_called_once_with()
+
+    def test_download_marks_throttle_after_completed_attempt(self):
+        throttle = Mock()
+        response_obj = response(chunks=(b"hello",))
+        self.get.return_value = response_obj
+        http.download_file(URL, self.destination, throttle=throttle)
+        throttle.wait.assert_called_once_with()
+        throttle.mark.assert_called_once_with()
+        response_obj.close.assert_called_once_with()
 
     def test_download_restarts_after_partial_stream_failure(self):
         exceptions = [requests.exceptions.Timeout, requests.exceptions.ConnectionError,

@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 from .errors import (
+    CrawlError,
+    SOURCE_ARCHIVE_TOO_LARGE,
     ClientError,
     InvalidResponseError,
     NetworkError,
@@ -23,7 +25,9 @@ from .errors import (
 
 # HTTP statuses eligible for retry while attempts remain.
 RETRY_STATUS_CODES = {408, 429, 500, 502, 503, 504}
-MAX_DELAY = 30  # Maximum Retry-After or exponential backoff delay, in seconds.
+MAX_DELAY = 30  # Maximum exponential backoff for ordinary transient errors.
+MAX_LONG_RETRY_AFTER = 300  # Honor longer server cooldowns for HTTP 429 and 503.
+MAX_429_RETRY_AFTER = MAX_LONG_RETRY_AFTER  # Backwards-compatible public constant.
 DEFAULT_HEADERS = {"User-Agent": "Intro2DS-crawler/1.0 (student project)"}
 
 logger = logging.getLogger(__name__)
@@ -57,15 +61,18 @@ def get_retry_delay(response, attempt, base_delay=1.0):
     """Use Retry-After when valid; otherwise use capped exponential backoff.
 
     The attempt index starts at zero for the first retry. Delays are in seconds
-    and capped at MAX_DELAY; Retry-After dates in the past produce no delay.
+    and capped at MAX_DELAY (300s for HTTP 429/503 Retry-After).
+    Retry-After dates in the past produce no delay.
     """
     if response is not None:
-        retry_after = (response.headers.get("Retry-After") or "").strip()
+        retry_after = ((response.headers or {}).get("Retry-After") or "").strip()
+        status = getattr(response, "status_code", getattr(response, "code", None))
+        retry_cap = MAX_LONG_RETRY_AFTER if status in (429, 503) else MAX_DELAY
 
         if retry_after:
             # Retry-After accepts integer seconds or a timezone-aware HTTP date.
             if retry_after.isdecimal():
-                return min(float(retry_after), MAX_DELAY)
+                return min(float(retry_after), retry_cap)
 
             try:
                 retry_date = parsedate_to_datetime(retry_after)
@@ -76,7 +83,7 @@ def get_retry_delay(response, attempt, base_delay=1.0):
                     delay = (retry_date - now).total_seconds()
 
                     if math.isfinite(delay):
-                        return min(max(0, delay), MAX_DELAY)
+                        return min(max(0, delay), retry_cap)
 
             except (TypeError, ValueError, OverflowError):
                 # Fall back to exponential backoff for malformed dates.
@@ -162,9 +169,15 @@ def request_with_retry(
             throttle.wait()
         try:
             started = time.monotonic()
-            response = requests.get(
-                url=url, params=params, headers=headers, timeout=timeout
-            )
+            try:
+                response = requests.get(
+                    url=url, params=params, headers=headers, timeout=timeout
+                )
+            finally:
+                # JSON responses are buffered by requests.get; measure the
+                # interval from the end of this attempt, including failures.
+                if throttle is not None:
+                    throttle.mark()
         except requests.exceptions.SSLError as e:
             # TLS failures are not retried.
             _emit(
@@ -273,6 +286,7 @@ def download_file(
     throttle=None,
     on_attempt=None,
     chunk_size=65536,
+    max_bytes=None,
 ):
     """Download a file in chunks, retrying transient HTTP and stream failures.
 
@@ -310,6 +324,8 @@ def download_file(
 
     if type(chunk_size) is not int or chunk_size <= 0:
         raise ValueError("chunk_size must be a positive integer")
+    if max_bytes is not None and (type(max_bytes) is not int or max_bytes <= 0):
+        raise ValueError("max_bytes must be a positive integer or None")
 
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -319,6 +335,18 @@ def download_file(
     for attempt in range(max_retries + 1):
         response = None
         temp_path = None
+        marked_before_retry = False
+
+        def pause_before_retry(*args):
+            """Close/mark the finished attempt BEFORE sleeping for backoff."""
+            nonlocal response, marked_before_retry
+            if response is not None:
+                response.close()
+                response = None
+            if throttle is not None:
+                throttle.mark()
+                marked_before_retry = True
+            wait_before_retry(*args)
 
         # Apply rate limiting to every attempt; exclude this wait from timing.
         if throttle is not None:
@@ -361,8 +389,7 @@ def download_file(
 
                 # Release the connection before waiting to retry transient errors.
                 if status in RETRY_STATUS_CODES and attempt < max_retries:
-                    response.close()
-                    wait_before_retry(
+                    pause_before_retry(
                         response,
                         attempt,
                         max_retries,
@@ -374,6 +401,7 @@ def download_file(
                 raise error
 
             # Keep the temporary file on the same filesystem for atomic replacement.
+            received = 0
             with tempfile.NamedTemporaryFile(
                 mode="wb",
                 dir=destination.parent,
@@ -386,6 +414,12 @@ def download_file(
                 # Ignore empty chunks yielded by the response iterator.
                 for chunk in response.iter_content(chunk_size=chunk_size):
                     if chunk:
+                        received += len(chunk)
+                        if max_bytes is not None and received > max_bytes:
+                            _emit(on_attempt, attempt, started, status=status,
+                                  error_code=SOURCE_ARCHIVE_TOO_LARGE)
+                            raise CrawlError("download exceeds archive byte limit",
+                                             SOURCE_ARCHIVE_TOO_LARGE)
                         file.write(chunk)
 
             # Atomically replace the destination after the temporary file is closed.
@@ -425,7 +459,7 @@ def download_file(
             if attempt == max_retries:
                 raise RequestTimeoutError() from e
 
-            wait_before_retry(
+            pause_before_retry(
                 None, attempt, max_retries, base_delay, str(e)
             )
             continue
@@ -447,7 +481,7 @@ def download_file(
             if attempt == max_retries:
                 raise NetworkError() from e
 
-            wait_before_retry(
+            pause_before_retry(
                 None, attempt, max_retries, base_delay, str(e)
             )
             continue
@@ -464,9 +498,12 @@ def download_file(
             raise RequestError(str(e)) from e
 
         finally:
-            # Release resources on success, failure, and before the next attempt.
+            # A retry already marked its completed attempt before sleeping;
+            # a successful/final attempt still marks exactly once here.
             if response is not None:
                 response.close()
+            if throttle is not None and not marked_before_retry:
+                throttle.mark()
 
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)

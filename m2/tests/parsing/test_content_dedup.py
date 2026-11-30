@@ -44,7 +44,7 @@ def test_structural_repeats_in_one_version_keep_children_separate_across_version
         for identity in results:
             assert len([r for r in hierarchy if r['version'] == version and r['element_id'] == identity]) == 1
             assert len([r for r in hierarchy if r['version'] == version and r['parent_id'] == identity]) == 1
-    assert any('distinct structural occurrence' in w for w in stats['warnings'])
+    assert any('DEDUP_STRUCTURAL_OCCURRENCE' in w for w in stats['warnings'])
 
 
 def test_changed_structural_content_is_not_matched():
@@ -73,9 +73,10 @@ def test_non_ancestor_reuse_cycle_is_prevented_before_export(tmp_path):
         fx.node('paragraph', 'A', fx.node('paragraph', 'B')),
         fx.node('paragraph', 'B', fx.node('paragraph', 'A'))))]
     elements, hierarchy, stats = deduplicate_with_stats(docs)
-    assert len([e for e in elements if e['kind'] == 'paragraph']) == 3
+    assert len([e for e in elements if e['kind'] == 'paragraph']) == 4
     assert len(hierarchy) == 4
-    assert any('cycle' in warning for warning in stats['warnings'])
+    assert stats['multi_parent_count'] == 0
+    assert any('DEDUP_STRUCTURAL_OCCURRENCE' in warning for warning in stats['warnings'])
     export_tables(elements, hierarchy, [], tmp_path / 'out')
     assert validate_tables(tmp_path / 'out')['passed']
 

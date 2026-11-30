@@ -1,7 +1,8 @@
 """Baseline source download: HTTP GET https://export.arxiv.org/src/<id>v<N>, one request per version.
 
 Reads   <run_dir>/papers/<paper_key>/metadata.json   (written by discovery)
-Writes  <run_dir>/tmp/<paper_key>/v<N>/source.archive   (temporary; extract may delete it)
+Writes <run_dir>/tmp/<paper_key>/v<N>/source.archive.
+Preserve/convert extraction retains this raw archive for auditing and retries.
         <run_dir>/papers/<paper_key>/versions/v<N>/manifest.json
 
 The manifest follows the per-version record of Intro2DS_Project.md (section 1.B).
@@ -28,6 +29,8 @@ from ..utils.common import (
     write_json_atomic,
 )
 from ..config import http_options, load_config
+from ..schema import PUBLISHED_EXTRACTION_STATUSES, safe_path
+from ..stages.extract import ExtractionLimits
 from ..utils.errors import CORRUPT_SOURCE, INVALID_RESPONSE, CrawlError
 from ..utils.http import Throttle, download_file
 
@@ -71,12 +74,12 @@ def make_manifest(arxiv_id: str, version: int) -> Dict[str, Any]:
     }
 
 
-def _download_archive(opts: Dict[str, Any], url: str, target: pathlib.Path) -> int:
+def _download_archive(opts: Dict[str, Any], url: str, target: pathlib.Path, max_bytes: int) -> int:
     """Download ``url`` into ``target`` through the shared HTTP layer; return its size in bytes.
 
     Retry, backoff and throttling are done by utils/http.py (a cut-short stream is retried there).
     """
-    download_file(url, target, **opts)
+    download_file(url, target, max_bytes=max_bytes, **opts)
     size = target.stat().st_size
     if size == 0:
         target.unlink(missing_ok=True)
@@ -94,7 +97,9 @@ def download_version(
     archive = run_dir / "tmp" / key / f"v{version}" / "source.archive"
 
     try:
-        size = _download_archive(opts, SRC_URL.format(versioned_id=manifest["versioned_id"]), archive)
+        limits = ExtractionLimits(**cfg.get("extraction_limits", {}))
+        size = _download_archive(opts, SRC_URL.format(versioned_id=manifest["versioned_id"]), archive,
+                                 limits.max_archive_bytes)
         manifest["source_format"] = detect_format(archive)
         manifest["archive_bytes"] = size
         manifest["archive_path"] = archive.relative_to(run_dir).as_posix()
@@ -106,6 +111,18 @@ def download_version(
         raise
     write_json_atomic(manifest_path, manifest)
     return manifest
+
+
+def _download_cache_usable(manifest, run_dir):
+    if manifest.get("extract_status") in PUBLISHED_EXTRACTION_STATUSES:
+        return True  # Completed source is verified by the extraction stage.
+    if manifest.get("archive_integrity_failed"):
+        return False
+    try:
+        archive = safe_path(run_dir, manifest.get("archive_path"))
+        return archive.is_file() and archive.stat().st_size == manifest.get("archive_bytes")
+    except (OSError, ValueError):
+        return False
 
 
 def download_paper(
@@ -125,7 +142,7 @@ def download_paper(
     for version in metadata["versions"]:
         manifest_path = run_dir / "papers" / key / "versions" / f"v{version}" / "manifest.json"
         existing = read_json(manifest_path)
-        if existing and existing.get("download_status") == OK:
+        if existing and existing.get("download_status") == OK and _download_cache_usable(existing, run_dir):
             counts[SKIPPED] += 1
             logger.log(STAGE, SKIPPED, arxiv_id=arxiv_id, version=version, message="already downloaded")
             continue

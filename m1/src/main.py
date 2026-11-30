@@ -1,6 +1,5 @@
 """B/D1 pipeline driver. One run = one run_id = one events.jsonl."""
 
-import importlib
 import os
 import pathlib
 import platform
@@ -10,6 +9,7 @@ from importlib import metadata
 
 from .utils.common import FAILED, OK, SKIPPED, EventLogger, Stopwatch, load_ids, paper_key, read_json, utc_now_iso, write_json_atomic
 from .config import http_options, load_config
+from .schema import PARTIAL_EXTRACTION
 from .alternative_methods.arxiv_api import discover_paper, make_clients
 from .discovery.batch import discover_batches
 from .pipeline import run_bounded_pipeline
@@ -135,11 +135,12 @@ def process_paper(cfg, arxiv_id, client, opts, throttle, hooks, logger, metrics_
                 func(cfg, arxiv_id, logger)
                 return None
             except Exception as exc:  # one stage must not stop the remaining stages
+                code = getattr(exc, "error_code", type(exc).__name__)
                 logger.log(
-                    stage, FAILED, arxiv_id=arxiv_id, error_code=type(exc).__name__,
+                    stage, FAILED, arxiv_id=arxiv_id, error_code=code,
                     message=str(exc)[:300], elapsed_seconds=stage_watch.elapsed,
                 )
-                return type(exc).__name__
+                return code
 
         stage_map = dict(hooks)
         if cfg.get("config_name") == "A_BATCH":
@@ -196,7 +197,9 @@ def root_error_code(cfg, arxiv_id, d_status, counts, stage_errors):
         return (read_json(paper_dir / "metadata.json") or {}).get("error_code")
     for path in sorted((paper_dir / "versions").glob("v*/manifest.json")):
         manifest = read_json(path) or {}
-        if FAILED in (manifest.get("download_status"), manifest.get("extract_status")) and manifest.get("error_code"):
+        incomplete = (manifest.get("download_status") == FAILED
+                      or manifest.get("extract_status") in (FAILED, PARTIAL_EXTRACTION))
+        if incomplete and manifest.get("error_code"):
             return manifest["error_code"]
     references = read_json(paper_dir / "references.json") or {}
     if references.get("status") == FAILED and references.get("error_code"):

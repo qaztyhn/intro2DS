@@ -31,6 +31,9 @@ import pyarrow.parquet as pq
 
 from m1.src.utils.common import paper_key
 
+from .hierarchy_graph import find_cycle
+from .normalization import cited_keys
+
 MAX_EXAMPLES = 50
 BATCH_ROWS = 65536
 
@@ -78,7 +81,6 @@ HEADING_KINDS = ("part", "chapter", "section", "subsection", "subsubsection",
                  "paragraph_heading", "subparagraph_heading", "heading")
 ROOT_KIND = "document"
 
-_CITE = re.compile(r"\\[A-Za-z]*[Cc]ite[A-Za-z]*\*?\s*(?:\[[^\]]*\]\s*){0,2}\{([^{}]*)\}")
 _REFERENCE_HEADING = re.compile(
     r"^\s*(?:[0-9]+(?:\.[0-9]+)*\.?|[ivxlcIVXLC]+\.)?\s*"
     r"(?:references?|bibliography|works\s+cited|literature\s+cited)\s*[.:]?\s*$", re.IGNORECASE)
@@ -285,36 +287,6 @@ def _check_references(report: _Report, elements: pa.Table, hierarchy: pa.Table) 
               lambda r, c=column: f"hierarchy.{c} {r[c]!r} is not in elements")
 
 
-def _find_cycle(edges: Iterable[tuple[str, str]]) -> str | None:
-    """Element on a cycle among ``(child, parent)`` edges (self-loops excluded), if any.
-
-    Iterative three-colour DFS. Elements may have several parents.
-    """
-    parents: dict[str, list[str]] = {}
-    for child, parent in edges:
-        if child != parent:
-            parents.setdefault(child, []).append(parent)
-    state: dict[str, int] = {}
-    for start in sorted(parents):
-        if state.get(start) == 2:
-            continue
-        state[start] = 1
-        stack = [(start, iter(sorted(set(parents.get(start, ())))))]
-        while stack:
-            current, neighbours = stack[-1]
-            for nxt in neighbours:
-                if state.get(nxt) == 1:
-                    return nxt
-                if state.get(nxt) is None:
-                    state[nxt] = 1
-                    stack.append((nxt, iter(sorted(set(parents.get(nxt, ()))))))
-                    break
-            else:
-                state[current] = 2
-                stack.pop()
-    return None
-
-
 def _check_graphs(report: _Report, elements: pa.Table, hierarchy: pa.Table) -> None:
     """Per (arxiv_id, version): roots, document rules, multi-parent, edges, cycles."""
     kinds_by_pub = {a: dict(zip(t["element_id"].to_pylist(), t["kind"].to_pylist()))
@@ -349,16 +321,15 @@ def _check_graphs(report: _Report, elements: pa.Table, hierarchy: pa.Table) -> N
                 if kinds.get(element_id) == ROOT_KIND:
                     report.add("document_as_child", f"document {element_id!r} is listed as a "
                                f"child", element_id=element_id, **where)
-            for child, parent in edges:
-                if child == parent:
-                    report.add("self_loop", f"{child!r} is its own parent", element_id=child,
-                               **where)
-            on_cycle = _find_cycle(edges)
-            if on_cycle is not None:
-                report.add("cycle", f"cycle through {on_cycle!r}", element_id=on_cycle, **where)
             parents: dict[str, set[str]] = {}
             for child, parent in edges:
                 parents.setdefault(child, set()).add(parent)
+                if child == parent:
+                    report.add("self_loop", f"{child!r} is its own parent", element_id=child,
+                               **where)
+            on_cycle = find_cycle(parents)
+            if on_cycle is not None:
+                report.add("cycle", f"cycle through {on_cycle!r}", element_id=on_cycle, **where)
             multi = sorted(c for c, p in parents.items() if len(p) > 1)
             report.bulk("multi_parent", len(multi),
                         [dict(where, element_id=c, message=f"{c!r} has {len(parents[c])} parents "
@@ -387,10 +358,8 @@ def _check_content(report: _Report, output_dir: Path, bibtex: pa.Table,
         kind = pc.cast(table["kind"], pa.string())
         has_cite = pc.match_substring_regex(pc.fill_null(table["content"], ""), r"[Cc]ite")
         for row in table.filter(has_cite).to_pylist():
-            for group in _CITE.findall(row["content"] or ""):
-                for key in (k.strip() for k in group.split(",")):
-                    if key and key != "*":
-                        cited.setdefault((row["arxiv_id"], key), row["element_id"])
+            for key in cited_keys(row["content"] or ""):
+                cited.setdefault((row["arxiv_id"], key), row["element_id"])
         is_heading = pc.is_in(kind, value_set=pa.array(HEADING_KINDS, pa.string()))
         for row in table.filter(is_heading).to_pylist():
             if _REFERENCE_HEADING.match(row["content"] or ""):

@@ -153,10 +153,31 @@ def test_equation_star_remains_unnumbered():
 def test_unified_unnumbered_forms_are_exactly_equal():
     sources = [
         r"$$ x+y $$", r"\[ x+y \]",
+        r"\[ x + y \]",
         r"\begin{displaymath} x+y \end{displaymath}",
         r"\begin{equation*} x+y \end{equation*}",
+        r"\begin{align*} x+y \end{align*}",
+        r"\begin{gather*} x+y \end{gather*}",
     ]
     assert len({normalize_content(source) for source in sources}) == 1
+
+
+def test_unaligned_numbered_single_rows_share_the_equation_format():
+    body = r"x+y \label{eq:sum}\tag{S}"
+    sources = [rf"\begin{{{env}}} {body} \end{{{env}}}"
+               for env in ("equation", "align", "gather")]
+    assert {normalize_block_math(source) for source in sources} == {
+        r"\begin{equation}x + y \label{eq:sum}\tag{S}\end{equation}"
+    }
+    aligned = r"\begin{align}x &= y\end{align}"
+    assert normalize_block_math(aligned) == aligned
+
+
+def test_math_spacing_preserves_macro_argument_text_and_labels():
+    original = r"\[x+y=\text{add a+b} \tag{word  word}\label{a+b}\]"
+    assert normalize_block_math(original) == (
+        r"\begin{equation*}x + y = \text{add a+b} \tag{word  word}\label{a+b}\end{equation*}"
+    )
 
 
 def test_math_text_whitespace_not_destroyed_by_parent_cleanup():
@@ -258,3 +279,35 @@ def test_math_texttt_command_not_removed_from_parenthesis_formula():
     source = r"We use \(\texttt{a   b}  + x\)."
     result = normalize_content(source)
     assert r"$\texttt{a   b} + x$" in result
+
+
+def test_citation_mapping_follows_casefold_unique_resolver():
+    source = r"See \cite{OLD} and \cite[p.~3]{OLD,other}."
+    result = normalize_citations(source, {"old": "new", "other": "known"})
+    assert result == r"See \cite{new} and \cite[p.~3]{new,known}."
+
+
+def test_citation_mapping_prefers_exact_then_casefold_unique_without_chaining():
+    source = r"\cite[p.~3]{a,b,OLD}"
+    result = normalize_citations(source, {
+        "a": "b", "b": "c", "old": "new"
+    })
+    assert result == r"\cite[p.~3]{b,c,new}"
+
+
+def test_citation_casefold_ambiguous_retains_source_key():
+    mapping = {"old": "first", "OLD": "second"}
+    assert normalize_citations(r"\cite{OlD,old,OLD}", mapping) == (
+        r"\cite{OlD,first,second}"
+    )
+
+
+def test_resolver_not_built_for_text_without_citations(monkeypatch):
+    from m2.src.parsing import bibliography
+    def forbidden(*args, **kwargs):
+        raise AssertionError("No bibliography index needed without a citation")
+    monkeypatch.setattr(bibliography, "build_key_resolver", forbidden)
+    mapping = {f"key{i}": f"canonical{i}" for i in range(300)}
+    for text in ("Sentence without cites.", r"Math $E=mc^2$.",
+                 r"Escaped \\cite{key1}", r"\citation{key1}"):
+        assert normalize_citations(text, mapping) == text

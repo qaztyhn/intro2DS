@@ -20,6 +20,8 @@ from importlib.metadata import version as package_version
 
 from tempfile import NamedTemporaryFile
 
+from .schema import EXTRACTION_STATUSES
+
 def safe_ratio(numerator: int, denominator: int) -> float | None:
     """Return a proportion in [0, 1], or None for a zero denominator."""
     for name, value in (
@@ -461,8 +463,6 @@ def summarize_versions(
     no_tex_count = 0
     unknown_paper_count = 0
 
-    allowed = {"pending", "running", "ok", "empty", "failed", "skipped"}
-
     for paper_id, versions in expected_versions.items():
         paper_results = results.get(paper_id, {})
 
@@ -497,7 +497,7 @@ def summarize_versions(
             )
             status = record["extract_status"]
 
-            if status not in allowed:
+            if status not in EXTRACTION_STATUSES:
                 raise ValueError(f"Unknown extraction status: {status}")
 
             if status == "ok":

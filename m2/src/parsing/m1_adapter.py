@@ -5,7 +5,7 @@ from pathlib import Path
 
 from m1.src.schema import no_symlinks, paper_directory, require_arxiv_id, safe_path
 from m1.src.stages.storage import load_metadata, load_manifest
-from m1.src.stages.validation import validate_manifest
+from m1.src.stages.validation import extraction_with_audit, validate_manifest
 from .contracts import SourceVersion
 
 LOGGER = logging.getLogger(__name__)
@@ -16,6 +16,27 @@ class M1AdapterError(ValueError):
     def __init__(self, arxiv_id, code, detail):
         self.arxiv_id, self.stage, self.code = arxiv_id, 'm1_adapter', code
         super().__init__(f'{arxiv_id} stage=m1_adapter {code}: {detail}')
+
+
+def load_recovery_warnings(run_dir: Path, arxiv_id: str, version: int) -> list[str]:
+    """Read only the canonical manifest's optional conversion diagnostics.
+
+    No recovery sidecar path is followed. A malformed warning field fails closed
+    so lossy converted data cannot silently become a fully successful version.
+    """
+    run = no_symlinks(Path(run_dir).absolute())
+    cfg = {'output_root': run.parent, 'run_id': run.name}
+    manifest = load_manifest(cfg, arxiv_id, version)
+    if manifest is None:
+        raise ValueError(f'{arxiv_id}v{version}: missing recovery manifest')
+    if manifest.get('arxiv_id') != arxiv_id or manifest.get('version') != version:
+        raise ValueError(f'{arxiv_id}v{version}: recovery manifest identity mismatch')
+    warnings = manifest.get('recovery_bibliography_warnings', [])
+    if (not isinstance(warnings, list) or len(warnings) > 30000
+            or any(not isinstance(w, str) or not w.strip() or len(w) > 16384 for w in warnings)
+            or sum(len(w) for w in warnings) > 1024 * 1024):
+        raise ValueError(f'{arxiv_id}v{version}: invalid recovery_bibliography_warnings')
+    return list(warnings)
 
 
 def load_versions(run_dir: Path, arxiv_id: str) -> list[SourceVersion]:
@@ -68,8 +89,10 @@ def load_versions(run_dir: Path, arxiv_id: str) -> list[SourceVersion]:
             manifest = load_manifest(cfg, arxiv_id, number)
             if manifest is None:
                 code = 'MISSING_MANIFEST'
-            elif any(i['severity'] == 'error' for i in validate_manifest(manifest, arxiv_id=arxiv_id, version=number)):
-                code = 'INVALID_MANIFEST'
+            else:
+                manifest = extraction_with_audit(source.parent, manifest)
+                if any(i['severity'] == 'error' for i in validate_manifest(manifest, arxiv_id=arxiv_id, version=number)):
+                    code = 'INVALID_MANIFEST'
         except (OSError, ValueError) as exc:
             code = 'UNREADABLE_OR_UNSAFE_MANIFEST'
             LOGGER.warning('%sv%d stage=m1_adapter %s: %s', arxiv_id, number, code, exc)
