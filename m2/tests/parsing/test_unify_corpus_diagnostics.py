@@ -316,3 +316,13 @@ def test_ambiguous_identifierless_twin_key_renamed_across_versions():
     assert result.key_mapping[1]["C"] == result.key_mapping[2]["C2"] == "C"
     assert sum("BIB_UNIFY_AMBIGUOUS_MATCH" in warning
                for warning in result.warnings) == 1
+
+
+def test_dedup_invalid_root_warnings_are_not_mislabeled_as_bibliography():
+    for message in (
+        "v2: status 'ok' but root is None; treated as failed",
+        "v3: status 'no_tex' but a root was given; treated as failed",
+        "v2: root kind is 'part', exported as 'document'",
+        "v2: DEDUP_INVALID_ROOT: wrong root",
+    ):
+        assert classify(message) == ("DEDUP_INVALID_ROOT", "affects_output")
