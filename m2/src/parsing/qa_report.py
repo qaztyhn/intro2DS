@@ -87,7 +87,9 @@ def status_row(gathered: Any, parsed: Any = None, *, has_tex: bool | None = None
         row.update(status=gathered.status,
                    stage=None if gathered.status == "no_tex" else "gather",
                    reason=codes[-1] if codes and gathered.status != "no_tex" else
-                   ("NO_TEX_SOURCE" if gathered.status == "no_tex" else None))
+                   ("SOURCE_404" if gathered.status == "no_tex"
+                    and any("SOURCE_404:" in w for w in gathered.warnings)
+                    else "NO_TEX_SOURCE" if gathered.status == "no_tex" else None))
         if gathered.status == "no_tex":
             row["has_tex"] = False
             row["root_found"] = None
