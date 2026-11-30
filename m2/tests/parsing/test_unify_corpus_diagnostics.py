@@ -281,3 +281,38 @@ def test_unanchored_ambiguous_entry_keeps_original_citation_key_and_metadata():
         assert {entry.original_key for entry in result.entries} == {"A", "C", "D"}
         assert result.key_mapping[1] == {"A": "A", "C": "C", "D": "D"}
         assert sum("BIB_UNIFY_AMBIGUOUS_MATCH" in w for w in result.warnings) == 1
+
+
+def test_ambiguous_identifierless_twin_reused_over_three_versions():
+    a = item("A", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020, eprint="1512.03385")
+    d = item("D", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020, eprint="9999.99999")
+    c1 = item("C", title="Same Study of Particle Decays",
+              authors=["Jane Doe"], year=2020)
+    c2 = item("C", title="Same Study of Particle Decays",
+              authors=["Jane Doe"], year=2020)
+    c3 = item("C", title="Same Study of Particle Decays",
+              authors=["Jane Doe"], year=2020)
+    result = unify_bibliography("x", {1: [a, d, c1], 2: [c2], 3: [c3]})
+    assert len(result.entries) == 3
+    assert [result.key_mapping[v]["C"] for v in (1, 2, 3)] == ["C"] * 3
+    assert sum("BIB_UNIFY_AMBIGUOUS_MATCH" in warning
+               for warning in result.warnings) == 1
+    assert not any("BIB_UNIFY_KEY_COLLISION" in w for w in result.warnings)
+
+
+def test_ambiguous_identifierless_twin_key_renamed_across_versions():
+    a = item("A", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020, eprint="1512.03385")
+    d = item("D", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020, eprint="9999.99999")
+    c = item("C", title="Same Study of Particle Decays",
+             authors=["Jane Doe"], year=2020)
+    renamed = item("C2", title="Same Study of Particle Decays",
+                   authors=["Jane Doe"], year=2020)
+    result = unify_bibliography("x", {1: [a, d, c], 2: [renamed]})
+    assert len(result.entries) == 3
+    assert result.key_mapping[1]["C"] == result.key_mapping[2]["C2"] == "C"
+    assert sum("BIB_UNIFY_AMBIGUOUS_MATCH" in warning
+               for warning in result.warnings) == 1
