@@ -12,7 +12,7 @@ from datetime import date as calendar_date
 from urllib.parse import urlsplit, unquote
 
 from typing import NamedTuple
-from collections.abc import Callable
+from .normalization import build_key_resolver  # re-export for existing callers
 from .contracts import BibEntry, BibliographyResult, GatheredDocument  # noqa: F401
 from .biblatex_bbl import is_biblatex_bbl, parse_biblatex_bbl, is_empty_bibliography
 from .diagnostics import duplicate_field_warning
@@ -1304,26 +1304,6 @@ def cited_keys(text: str) -> set[str]:
             if match['command'].casefold() != 'bstctlcite'
             for key in match['keys'].split(',') if key.strip()
             and not (match['command'].casefold() == 'nocite' and key.strip() == '*')}
-
-
-def build_key_resolver(mapping: dict[str, str]) -> Callable[[str], str | None]:
-    """Return a lookup for \\cite keys against a version's key_mapping.
-
-    Exact match first, then case-insensitive (BibTeX semantics). Returns None
-    when the key is unknown or the case-insensitive match is ambiguous.
-    """
-    folded: dict[str, set[str]] = {}
-    for old, canon in mapping.items():
-        folded.setdefault(old.casefold(), set()).add(canon)
-
-    def resolve(key: str) -> str | None:
-        key = key.strip()
-        if key in mapping:
-            return mapping[key]
-        hits = folded.get(key.casefold(), set())
-        return next(iter(hits)) if len(hits) == 1 else None
-
-    return resolve
 
 
 # --------------------------------------------------------------------------
