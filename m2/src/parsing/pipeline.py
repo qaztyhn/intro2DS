@@ -21,6 +21,12 @@ from .qa_report import status_row
 
 LOGGER = logging.getLogger(__name__)
 
+MERGE_PRIORITY = (
+    'BIB_UNIFY_KEY_MAPPING_CONFLICT',
+    'BIB_UNIFY_MISSING_KEY',
+    'BIB_UNIFY_AMBIGUOUS_MATCH',
+)
+
 
 @dataclass
 class PublicationResult:
@@ -203,14 +209,14 @@ def process_publication_detailed(run_dir: Path, arxiv_id: str, *, root_choices=N
         # Shared bibliography merge findings affect only their owning version
         # when the canonical citation mapping may be wrong. Keep more specific
         # gathering/missing-citation causes if already available.
-        merge_codes = sorted(set(reasons) & {
-            'BIB_UNIFY_KEY_MAPPING_CONFLICT',
-            'BIB_UNIFY_MISSING_KEY',
-            'BIB_UNIFY_AMBIGUOUS_MATCH',
-        })
+        merge_codes = [code for code in MERGE_PRIORITY if code in reasons]
         if (row['status'] == 'partial' and merge_codes
                 and row.get('reason') in (None, 'BIBLIOGRAPHY_WARNINGS')):
             row.update(stage='bibliography_merge', reason=merge_codes[0])
+        # Hierarchy diagnostics and any other unmapped partial cause must not
+        # leave a partial version without an actionable reason.
+        if row['status'] == 'partial' and row.get('reason') is None and reasons:
+            row.update(stage='parse', reason=reasons[0])
         result.version_status.append(row)
         for warning in tree.warnings:
             if warning not in seen_version_messages:
