@@ -1,8 +1,9 @@
 """Build run_tv3 inputs for the publications in a completed labeling split."""
 import argparse
+import json
 from contextlib import closing
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import sqlite3
 import tempfile
@@ -12,6 +13,7 @@ import pyarrow.parquet as pq
 
 from m3.src.contracts import KEYS, MaskConfig, validate_table
 from m3.src.features import prepare_pairs
+from m3.src.pairing import sha256
 
 
 def _filter_papers(source, destination, ids):
@@ -33,6 +35,20 @@ def _index_keys(db, path, table):
             raise ValueError(f"Duplicate or null pair key in {path}") from exc
 
 
+def _input_digest(manifest, name):
+    # Labeling records absolute source paths. A verified copy may have moved.
+    digests = {digest for path, digest in manifest.get("input_sha256", {}).items()
+               if PureWindowsPath(path).name == name}
+    if len(digests) != 1:
+        raise ValueError(f"[labeling manifest] missing or ambiguous {name} checksum")
+    return digests.pop()
+
+
+def _verify(path, name, expected):
+    if not expected or sha256(path) != expected:
+        raise ValueError(f"[labeling manifest] mismatched {name} checksum")
+
+
 def prepare_model_input(*, labeling_dir, pairs_path, queries_path, output_dir,
                         mask_fractions=(), bibtex_path=None, catalog_dir=None, seed=2026):
     output, labeling = Path(output_dir), Path(labeling_dir)
@@ -41,15 +57,24 @@ def prepare_model_input(*, labeling_dir, pairs_path, queries_path, output_dir,
         raise ValueError("Mask generation requires --bibtex-path and --catalog-dir")
     if len(fractions) != len(set(fractions)) or any(not 0 <= f <= 1 for f in fractions):
         raise ValueError("Mask fractions must be distinct and within [0, 1]")
-    splits = pq.read_table(labeling / "splits.parquet")
-    validate_table("splits", splits)
-    ids = splits["arxiv_id"].to_pylist()
+    manifest = json.loads((labeling / "manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("complete") is not True:
+        raise ValueError("[labeling manifest] expected complete=true")
+    inputs = [(path, name, _input_digest(manifest, name)) for path, name in
+              ((pairs_path, "pairs.parquet"), (queries_path, "queries.parquet"))]
+    for path, name, expected in inputs:
+        _verify(path, name, expected)
     output.mkdir(parents=True, exist_ok=False)
     try:
         for name in ("labels.parquet", "splits.parquet"):
             shutil.copyfile(labeling / name, output / name)
-        _filter_papers(pairs_path, output / "pairs.parquet", ids)
-        _filter_papers(queries_path, output / "queries.parquet", ids)
+            _verify(output / name, name, manifest.get("output_sha256", {}).get(name))
+        splits = pq.read_table(output / "splits.parquet")
+        validate_table("splits", splits)
+        ids = splits["arxiv_id"].to_pylist()
+        for path, name, expected in inputs:
+            _filter_papers(path, output / name, ids)
+            _verify(path, name, expected)
         if fractions:
             with tempfile.TemporaryDirectory(dir=output) as tmp, closing(
                 sqlite3.connect(Path(tmp) / "keys.db")

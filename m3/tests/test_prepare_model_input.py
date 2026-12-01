@@ -1,5 +1,6 @@
 import json
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -52,8 +53,35 @@ def test_labeling_to_masked_model_run(tmp_path):
                  masked_pairs_dir=model_input / "masked_pairs_dir")
     assert set(pq.read_table(result["predictions"])["arxiv_id"].to_pylist()) == selected
 
-    original = pq.read_table(pairs)
-    pq.write_table(original.slice(1), pairs)
+    # Change one distractor on every paper, including selected publications.
+    for row in refs[1::2]:
+        row["ref_arxiv_id"] = "2301.99998"
+    pq.write_table(make_table("references", refs), catalog / "references.parquet")
     with pytest.raises(ValueError, match="pair key mismatch"):
         prepare_model_input(**args, output_dir=tmp_path / "mismatch")
     assert not (tmp_path / "mismatch").exists()
+
+
+@pytest.mark.parametrize("change", ["feature", "incomplete"])
+def test_rejects_mixed_labeling_snapshot(tmp_path, change):
+    source, gold = write_runner_inputs(tmp_path)
+    labeled = tmp_path / "labeled"
+    run_labeling(input_dir=source, manual_csvs=[gold], output_dir=labeled)
+    pairs = source / "pairs.parquet"
+    if change == "feature":
+        table = pq.read_table(pairs)
+        rows = table.to_pylist()
+        rows[0]["title_similarity"] = .125
+        pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), pairs)
+        error = "pairs.parquet checksum"
+    else:
+        path = labeled / "manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest["complete"] = False
+        path.write_text(json.dumps(manifest))
+        error = "complete"
+    output = tmp_path / "model-input"
+    with pytest.raises(ValueError, match=error):
+        prepare_model_input(labeling_dir=labeled, pairs_path=pairs,
+                            queries_path=source / "queries.parquet", output_dir=output)
+    assert not output.exists()

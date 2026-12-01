@@ -157,7 +157,7 @@ M3 không có một CLI điều phối cả 7 stage: catalog dùng `inputs.prepa
 
    Sau cập nhật cách đọc năm và ID arXiv (HTML, ar5iv, CoRR), chạy lại `m3.src.pairing` rồi `m3.src.labeling run` để cập nhật pairs và nhãn auto trước khi dựng đầu vào model.
 
-4. Dựng thư mục đầu vào model mới từ lượt labeling hoàn tất. Công cụ lọc pairs và queries theo paper trong splits. Huấn luyện và xuất với cấu hình đường dẫn của nhóm.
+4. Dựng thư mục đầu vào model mới từ lượt labeling hoàn tất. Công cụ yêu cầu manifest labeling có `complete=true`, kiểm tra SHA-256 của bốn bảng rồi lọc pairs và queries theo paper trong splits. Huấn luyện và xuất với cấu hình đường dẫn của nhóm.
 
    ```bash
    python -m m3.src.tools.prepare_model_input --labeling-dir /data/label-run --pairs-path /data/pairing/pairs.parquet --queries-path /data/catalog/queries.parquet --output-dir /data/model-input
