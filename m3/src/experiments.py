@@ -127,11 +127,14 @@ class _Context:
         self.part_of = {r["arxiv_id"]: r["partition"] for r in splits.to_pylist()}
         self.papers = {p: {a for a, q in self.part_of.items() if q == p} for p in ("train", "valid", "test")}
         rows = labels.to_pylist()
-        self.member_of = {(r["arxiv_id"], r["citation_key"]): r["member_id"] for r in rows}
-        manual: dict[str, str] = {}
-        for r in rows:
-            if r["label_source"] == "manual":
-                manual.setdefault(r["arxiv_id"], r["member_id"])
+        registries = {}
+        for row in rows:
+            paper = row["arxiv_id"]
+            membership = row["member_id"], row["label_source"]
+            if not membership[0].strip() or registries.setdefault(paper, membership) != membership:
+                raise ValueError(f"[labels] {paper}: inconsistent member_id or label_source")
+        self.member_of = {a: owner for a, (owner, _) in registries.items()}
+        manual = {a: owner for a, (owner, pool) in registries.items() if pool == "manual"}
         self.manual_papers = set(manual)
         self.manual = make_table("manual_publications", [{"arxiv_id": a, "member_id": m} for a, m in sorted(manual.items())])
         self.labels_in, self.splits_in, self.splits_eval = {}, {}, {}
@@ -173,7 +176,7 @@ class _Context:
         k = scores.column("citation_key").to_pylist()
         s = np.asarray(scores.column("reciprocal_rank").to_pylist(), dtype=float)
         is_manual = np.array([x in self.manual_papers for x in a], dtype=bool)
-        members = np.array([self.member_of[(x, y)] for x, y in zip(a, k)], dtype=object)
+        members = np.array([self.member_of[x] for x in a], dtype=object)
 
         paper_ids = np.asarray(a)
 

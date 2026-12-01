@@ -464,3 +464,11 @@ def test_title_ablation_subgroups():
     assert group_features(['title_similarity', 'title_compact_similarity', 'title_similarity_rank']) == {
         'title_similarity': 'title_base', 'title_compact_similarity': 'title_fuzzy',
         'title_similarity_rank': 'title_relative'}
+
+
+@pytest.mark.parametrize("field,value", [("label_source", "auto"), ("member_id", "other")])
+def test_model_rejects_conflicting_paper_labels(design, field, value):
+    rows = design["labels"].to_pylist()
+    rows[0][field] = value
+    with pytest.raises(ValueError, match=rows[0]["arxiv_id"]):
+        ex._Context(make_table("labels", rows), design["splits"])
