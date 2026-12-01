@@ -328,7 +328,6 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
             for path in _shards(root, "elements"):
                 for batch in pq.ParquetFile(path).iter_batches(
                         batch_size=8192, columns=["arxiv_id", "element_id"]):
-                    valid = []
                     for r in batch.to_pylist():
                         a, e = r["arxiv_id"], r["element_id"]
                         if a is None or e is None:
@@ -336,8 +335,10 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
                             continue
                         if "/" not in a and not e.startswith(a.replace(".", "-") + "#"):
                             errors.append(f"[elements] element_id '{e}' không bắt đầu bằng '{a.replace('.', '-')}#'")
-                        valid.append((a, e))
-                    db.executemany("INSERT OR IGNORE INTO elements VALUES (?, ?)", valid)
+                        try:
+                            db.execute("INSERT INTO elements VALUES (?, ?)", (a, e))
+                        except sqlite3.IntegrityError:
+                            errors.append(f"[elements] duplicate (arxiv_id, element_id): {(a, e)}")
             db.commit()
             for r in _rows(root, "hierarchy", ["arxiv_id", "version", "element_id", "parent_id"]):
                 a = r["arxiv_id"]

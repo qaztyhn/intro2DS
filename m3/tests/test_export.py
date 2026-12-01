@@ -45,6 +45,21 @@ def test_export_schema_and_row_counts(tmp_path):
     assert check_dataset(tmp_path / "ds", publication_ids=ALL)["ok"]
 
 
+@pytest.mark.parametrize("shard_size", [1, 100])
+def test_check_dataset_reports_duplicate_elements(tmp_path, shard_size):
+    from dataclasses import replace
+
+    inputs = make_inputs()
+    duplicate = inputs.elements.slice(0, 1)
+    inputs = replace(inputs, elements=pa.concat_tables([inputs.elements, duplicate]))
+    root = tmp_path / "ds"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=shard_size)
+    report = check_dataset(root, publication_ids=ALL)
+    assert not report["ok"]
+    assert any("[elements] duplicate" in e and duplicate["element_id"][0].as_py() in e
+               for e in report["errors"])
+
+
 def test_check_dataset_detects_candidate_from_other_paper(tmp_path):
     rows = fixture()["predictions"].to_pylist()
     rows[0]["cand_1"] = OTHER_REF                      # ID chỉ có ở bài P2
