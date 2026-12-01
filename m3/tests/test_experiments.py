@@ -43,10 +43,11 @@ def make_design(seed: int = 11, n_manual: int = 6, n_auto: int = 6):
                             "first_author_match": rng.random() < (0.6 if pos else 0.4),
                             "year_diff": rng.choice([0, 1, 2]) if pos else rng.randint(0, 4),
                             "arxiv_id_match": True if (pos and rng.random() < 0.3) else None,
+                            "candidate_count": len(cands),
                             "author_overlap": min(1.0, max(0.0, rng.gauss(0.55 if pos else 0.45, 0.25))),
                             "doi_match": True if (pos and rng.random() < 0.2) else None,
                             "page_ratio": rng.random()})
-    extra = [pa.field("author_overlap", pa.float64()), pa.field("doi_match", pa.bool_()), pa.field("page_ratio", pa.float64())]
+    extra = [pa.field("candidate_count", pa.int32()), pa.field("author_overlap", pa.float64()), pa.field("doi_match", pa.bool_()), pa.field("page_ratio", pa.float64())]
     schema = pa.schema(list(make_table("pairs", []).schema) + extra)
     d = {"assignments": make_table("assignments", assignments), "manual_publications": make_table("manual_publications", manual),
          "auto_publications": make_table("auto_publications", auto), "queries": make_table("queries", queries),

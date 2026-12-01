@@ -258,3 +258,32 @@ def test_label_meta_reports_manual_difficulty(design, tmp_path):
     for level, pool in (("easy", "manual"), ("auto", "auto")):
         for key in ("entries", "mrr_at_5"):
             assert test["by_difficulty"][level][key] == test[pool][key]
+
+
+@pytest.mark.parametrize("removal", ["one_entry", "all_entries", "whole_query"])
+def test_direct_model_rejects_incomplete_candidates(design, tmp_path, removal):
+    inp = write_inputs(tmp_path / "in", design)
+    labels = design["labels"].to_pylist()
+    paper, citation = labels[0]["arxiv_id"], labels[0]["citation_key"]
+    gold = {r["groundtruth_arxiv_id"] for r in labels if r["arxiv_id"] == paper}
+    rows = design["pairs"].to_pylist()
+    opponent = next(r["ref_arxiv_id"] for r in rows if r["arxiv_id"] == paper and r["ref_arxiv_id"] not in gold)
+    if removal == "whole_query":
+        queries = design["queries"].to_pylist() + [dict(arxiv_id=paper, citation_key="lost")]
+        pq.write_table(make_table("queries", queries), inp / "queries.parquet")
+    else:
+        rows = [r for r in rows if not (r["arxiv_id"] == paper and r["ref_arxiv_id"] == opponent and
+                                        (removal == "all_entries" or r["citation_key"] == citation))]
+        pq.write_table(pa.Table.from_pylist(rows, schema=design["pairs"].schema), inp / "pairs.parquet")
+    with pytest.raises(ValueError, match="candidate"):
+        run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED)
+    assert not (tmp_path / "out").exists()
+
+
+def test_direct_model_can_verify_legacy_pairs_from_references(design, tmp_path):
+    inp = write_inputs(tmp_path / "in", design)
+    pq.write_table(design["pairs"].drop(["candidate_count"]), inp / "pairs.parquet")
+    with pytest.raises(ValueError, match="references.parquet"):
+        run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED)
+    pq.write_table(design["references"], inp / "references.parquet")
+    assert run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED)["predictions"]

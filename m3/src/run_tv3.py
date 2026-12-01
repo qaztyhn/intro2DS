@@ -139,6 +139,11 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
     tables, input_paths = _read_inputs(input_dir)
     masked = _read_masked(Path(masked_pairs_dir)) if masked_pairs_dir is not None else None
     pairs, labels, splits, queries = (tables[n] for n in INPUT_TABLES)
+    references_path = _locate(input_dir, "references")
+    references = None
+    if references_path is not None:
+        input_paths["references"] = references_path
+        references = tables["references"] = pq.read_table(references_path)
 
     difficulty = None
     if label_meta is not None:
@@ -154,7 +159,7 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
     stage = Path(tempfile.mkdtemp(dir=out_dir.parent, prefix=".run_tv3_"))   # ghi vào thư mục tạm, xong mới đổi tên
     try:
         exp_path = run_experiments(pairs=pairs, labels=labels, splits=splits, seed=seed, output_dir=stage,
-                                   masked_pairs=masked, difficulty=difficulty)
+                                   masked_pairs=masked, difficulty=difficulty, queries=queries, references=references)
         exp = json.loads(exp_path.read_text(encoding="utf-8"))
         name, reason = choose_model(exp)
         chosen = exp[name]

@@ -28,6 +28,8 @@ python -m m3.src.tools.prepare_model_input --labeling-dir /data/label-run --pair
 
 Ở mỗi mức mask, công cụ đối chiếu từng cặp theo `(arxiv_id, citation_key, ref_arxiv_id)`. Chỉ `arxiv_id_match` của entry được chọn che mới chuyển thành null. Các feature còn lại, kể cả các cột chẩn đoán `auto_*`, phải khớp với pairs gốc của lượt labeling. Khi phát hiện sai khác, công cụ báo mức mask, khóa và tên cột rồi hủy thư mục đầu ra.
 
+Trước khi huấn luyện, model kiểm tra mỗi entry có đủ tập ứng viên của paper theo `candidate_count` do pairing ghi. Với pairs cũ thiếu cột này, hoặc paper trong split có query nhưng không có cặp nào, đặt thêm bảng `references.parquet` của catalog cùng snapshot trong thư mục đầu vào để xác minh tích Descartes.
+
 Chạy model trên đầu vào vừa tạo:
 
 ```bash

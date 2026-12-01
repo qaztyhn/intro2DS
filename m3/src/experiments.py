@@ -33,7 +33,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import sklearn
 
-from .contracts import MrrResult, column_rows, make_table, validate_table
+from .contracts import MrrResult, column_rows, make_table, validate_pairs, validate_table
 from .evaluate import evaluate_mrr_at_5, per_entry_reciprocal_rank
 from .model import (KEY_COLUMNS, RULE_DIAGNOSTIC_PREFIX, TOP_K, fit_ranker, predict_top5,
                     _training_rows, _candidate_features, _fit_prepared)
@@ -528,8 +528,40 @@ def _data_summary(ctx: _Context) -> dict:
     return out
 
 
+def _validate_candidate_matrix(pairs, queries, references, assigned):
+    """Check the query × reference product before fitting or evaluating."""
+    if queries is None:
+        queries = pairs.select(KEY_COLUMNS[:2]).group_by(KEY_COLUMNS[:2]).aggregate([])
+    if references is not None:
+        validate_pairs(queries, references, pairs)
+        return
+    if "candidate_count" not in pairs.column_names:
+        raise ValueError("[pairs] candidate_count or references.parquet is required to verify the candidate matrix")
+    # Pair keys are already unique. A common paper-wide reference union of size n
+    # and exactly n rows for each query imply identical candidate sets.
+    ref_counts = dict(column_rows(pairs.group_by("arxiv_id").aggregate(
+        [("ref_arxiv_id", "count_distinct")]), ["arxiv_id", "ref_arxiv_id_count_distinct"]))
+    counts = pairs.group_by(KEY_COLUMNS[:2]).aggregate([
+        ("ref_arxiv_id", "count"), ("candidate_count", "min"), ("candidate_count", "max"),
+        ("candidate_count", "count")])
+    remaining = set(column_rows(queries, KEY_COLUMNS[:2]))
+    for paper, key, actual, low, high, declared in column_rows(counts, counts.column_names):
+        if (paper, key) not in remaining:
+            raise ValueError(f"[pairs] unknown query {(paper, key)}")
+        remaining.remove((paper, key))
+        if not (actual == ref_counts[paper] == low == high == declared):
+            raise ValueError(f"[pairs] incomplete candidate matrix for {(paper, key)}: "
+                             f"{actual} pairs, {ref_counts[paper]} distinct paper references, "
+                             f"candidate_count={low}..{high}")
+    for paper, key in remaining:
+        if paper in assigned or paper in ref_counts:
+            raise ValueError(f"[pairs] no candidates for {(paper, key)}; supply references.parquet "
+                             "to verify a publication with zero candidates")
+
+
 def run_experiments(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed: int, output_dir,
-                    masked_pairs: dict[float, pa.Table] | None = None, difficulty=None) -> Path:
+                    masked_pairs: dict[float, pa.Table] | None = None, difficulty=None,
+                    queries: pa.Table | None = None, references: pa.Table | None = None) -> Path:
     """Chạy toàn bộ thí nghiệm và ghi `<output_dir>/experiments.json`; trả đường dẫn file.
 
     `masked_pairs`: {tỉ lệ che: bảng pairs đã tính lại đặc trưng với che}. Không truyền thì mục `mask` là skipped.
@@ -544,6 +576,7 @@ def run_experiments(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed
     unmatched.difference_update(column_rows(pairs, KEY_COLUMNS))
     if unmatched:
         raise ValueError(f"[labels] ground truth không thuộc ứng viên của entry: {min(unmatched)}")
+    _validate_candidate_matrix(pairs, queries, references, assigned)
     ctx = _Context(labels, splits)
     ctx.difficulty = difficulty
     exps: dict = {"title_baseline": _title_baseline(ctx, pairs, seed)}
