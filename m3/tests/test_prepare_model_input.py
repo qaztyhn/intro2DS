@@ -46,6 +46,9 @@ def test_labeling_to_masked_model_run(tmp_path):
     args = dict(labeling_dir=labels, pairs_path=pairs, queries_path=catalog / "queries.parquet",
                 bibtex_path=bib_path, catalog_dir=catalog, mask_fractions=[0, .25, .5, 1])
     model_input = prepare_model_input(**args, output_dir=tmp_path / "input-model")
+    prepared = json.loads((model_input / "manifest.json").read_bytes())
+    assert prepared["labeling_manifest_sha256"] == sha256(labels / "manifest.json")
+    assert all(sha256(model_input / name) == digest for name, digest in prepared["output_sha256"].items())
     selected = set(pq.read_table(labels / "splits.parquet")["arxiv_id"].to_pylist())
     assert selected < targets.keys()
     for name in ("queries", "pairs"):
@@ -55,6 +58,10 @@ def test_labeling_to_masked_model_run(tmp_path):
     result = run(input_dir=model_input, output_dir=tmp_path / "model", seed=2026,
                  masked_pairs_dir=model_input / "masked_pairs_dir")
     assert set(pq.read_table(result["predictions"])["arxiv_id"].to_pylist()) == selected
+    from pathlib import Path
+    model_manifest = json.loads(Path(result["manifest"]).read_bytes())
+    assert model_manifest["prepared_input"] == prepared
+    assert model_manifest["prepared_input_manifest_sha256"] == sha256(model_input / "manifest.json")
 
     # A catalog can keep all candidate keys while changing the actual experiment.
     for row in refs[::2]:

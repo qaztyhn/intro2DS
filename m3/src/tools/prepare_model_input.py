@@ -46,7 +46,11 @@ def prepare_model_input(*, labeling_dir, pairs_path, queries_path, output_dir,
         raise ValueError("Mask generation requires --bibtex-path and --catalog-dir")
     if len(fractions) != len(set(fractions)) or any(not 0 <= f <= 1 for f in fractions):
         raise ValueError("Mask fractions must be distinct and within [0, 1]")
-    manifest = json.loads((labeling / "manifest.json").read_text(encoding="utf-8"))
+    label_manifest_path = labeling / "manifest.json"
+    manifest_bytes = label_manifest_path.read_bytes()
+    import hashlib
+    label_manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+    manifest = json.loads(manifest_bytes)
     if manifest.get("complete") is not True:
         raise ValueError("[labeling manifest] expected complete=true")
     inputs = [(path, name, _input_digest(manifest, name)) for path, name in
@@ -74,6 +78,22 @@ def prepare_model_input(*, labeling_dir, pairs_path, queries_path, output_dir,
                                   publication_ids=ids, output_dir=folder,
                                   mask=mask)
                     check(folder / "pairs.parquet", mask)
+        if sha256(label_manifest_path) != label_manifest_sha256:
+            raise ValueError("[labeling manifest] changed during model input preparation")
+        for path, name, expected in inputs:
+            _verify(path, name, expected)
+        for name in ("labels.parquet", "splits.parquet"):
+            _verify(labeling / name, name, manifest.get("output_sha256", {}).get(name))
+        prepared = {
+            "stage": "prepare_model_input", "version": 1,
+            "labeling_manifest_sha256": label_manifest_sha256,
+            "source_sha256": {name: expected for _, name, expected in inputs} |
+                             {name: manifest["output_sha256"][name] for name in ("labels.parquet", "splits.parquet")},
+            "output_sha256": {name: sha256(output / name) for name in
+                              ("pairs.parquet", "queries.parquet", "labels.parquet", "splits.parquet")},
+        }
+        (output / "manifest.json").write_text(json.dumps(prepared, indent=2, sort_keys=True) + "\n",
+                                              encoding="utf-8")
     except BaseException:
         shutil.rmtree(output)
         raise

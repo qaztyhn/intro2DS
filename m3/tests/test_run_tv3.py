@@ -58,10 +58,10 @@ def full_run(design, tmp_path_factory):
     return base, inp, info
 
 
-def test_four_files_written_and_nothing_else(full_run):
+def test_five_files_written_and_nothing_else(full_run):
     base, _, info = full_run
     out = base / "out"
-    assert sorted(p.name for p in out.iterdir()) == ["experiments.json", "handoff_G4.md", "metrics.json", "predictions.parquet"]
+    assert sorted(p.name for p in out.iterdir()) == ["experiments.json", "handoff_G4.md", "manifest.json", "metrics.json", "predictions.parquet"]
     assert [p.name for p in base.iterdir() if p.name.startswith(".")] == []          # không để thư mục tạm
     assert info["predictions"] == str(out / "predictions.parquet")
 
@@ -310,3 +310,28 @@ def test_mask_fraction_directory_aliases_are_ambiguous(tmp_path):
         (folder / "pairs.parquet").touch()
     with pytest.raises(ValueError, match="duplicate mask fraction"):
         run_tv3._read_masked(tmp_path)
+
+
+def test_model_manifest_records_actual_input_and_output_hashes(full_run):
+    base, inp, info = full_run
+    out = base / "out"
+    manifest = json.loads(Path(info["manifest"]).read_bytes())
+    assert manifest["complete"] is True and manifest["stage"] == "run_tv3"
+    for name in ("pairs", "queries", "labels", "splits"):
+        assert manifest["input_sha256"][name] == {name + ".parquet": sha(inp / (name + ".parquet"))}
+    for name in ("predictions.parquet", "metrics.json", "experiments.json", "handoff_G4.md"):
+        assert manifest["output_sha256"][name] == sha(out / name)
+    assert len(manifest["masked_pairs_sha256"]) == 4
+    assert manifest["prepared_input"] is None
+
+
+def test_rejects_changed_prepared_model_input_before_fit(design, tmp_path):
+    inp = write_inputs(tmp_path / "in", design)
+    manifest = {"stage": "prepare_model_input", "version": 1,
+                "output_sha256": {name + ".parquet": sha(inp / (name + ".parquet"))
+                                  for name in ("pairs", "queries", "labels", "splits")}}
+    manifest["output_sha256"]["pairs.parquet"] = "0" * 64
+    (inp / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="pairs checksum"):
+        run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED)
+    assert not (tmp_path / "out").exists()

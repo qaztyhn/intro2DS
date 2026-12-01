@@ -165,16 +165,38 @@ def export_run(tmp_path):
                                                "output_dir": str(output)}}), encoding="utf-8")
     args = ["--stage", "export", "--config", str(config), "--run-id", "demo", "--member", "24120058",
             "--labeling-dir", str(labeling), "--model-dir", str(model)]
+    for name in ("pairs", "queries"):
+        pq.write_table(fixture()[name], work / f"{name}.parquet")
     pairing = tmp_path / "pairing.json"
-    pairing.write_text(json.dumps({"bibtex_sha256": bibtex_checksums(m2 / "bibtex.parquet"),
+    pairing.write_text(json.dumps({"snapshot_verified_against_tv2": True, "bibtex_sha256": bibtex_checksums(m2 / "bibtex.parquet"),
                                    "catalog_sha256": {"references.parquet": sha256(work / "references.parquet")}}))
     (labeling / "manifest.json").write_text(json.dumps({
-        "complete": True, "pairing_manifest_verified": True,
+        "complete": True, "pairing_manifest_verified": True, "snapshot_verified_against_tv2": True,
+        "input_table_sha256": {name: sha256(work / name) for name in ("pairs.parquet", "queries.parquet")},
         "input_sha256": {str(pairing): sha256(pairing)},
         "output_sha256": {name: sha256(labeling / name) for name in ("labels.parquet", "splits.parquet")},
     }))
     args += ["--pairing-manifest", str(pairing)]
     return args, output / "demo" / "export_24120058", inputs
+
+
+def write_model_fixture(tmp_path, predictions):
+    model, labeling = tmp_path / "model", tmp_path / "labeling"
+    pq.write_table(predictions, model / "predictions.parquet")
+    for name in ("metrics.json", "experiments.json", "handoff_G4.md"):
+        (model / name).write_text("synthetic test fixture", encoding="utf-8")
+    label_manifest = json.loads((labeling / "manifest.json").read_bytes())
+    source = label_manifest["input_table_sha256"] | label_manifest["output_sha256"]
+    prepared = {"stage": "prepare_model_input", "version": 1,
+                "labeling_manifest_sha256": sha256(labeling / "manifest.json"),
+                "source_sha256": source, "output_sha256": dict(source)}
+    manifest = {"stage": "run_tv3", "version": 1, "complete": True, "scope": "all_entries",
+                "prepared_input": prepared,
+                "input_sha256": {name.removesuffix(".parquet"): {name: digest} for name, digest in source.items()},
+                "output_sha256": {name: sha256(model / name) for name in
+                                  ("predictions.parquet", "metrics.json", "experiments.json", "handoff_G4.md")}}
+    (model / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return manifest
 
 
 def test_export_cli_connects_labeling_and_model_outputs(tmp_path, export_run):
@@ -183,7 +205,7 @@ def test_export_cli_connects_labeling_and_model_outputs(tmp_path, export_run):
     with pytest.raises(FileNotFoundError, match="predictions"):
         main(args)
     assert not target.exists()
-    pq.write_table(inputs.predictions, model / "predictions.parquet")
+    write_model_fixture(tmp_path, inputs.predictions)
     main(args)
     assert check_dataset(target / "dataset", publication_ids=ALL)["row_counts"]["predictions"] == 3
 
@@ -193,7 +215,7 @@ def test_export_cli_connects_labeling_and_model_outputs(tmp_path, export_run):
 ])
 def test_final_export_rejects_changed_metadata_with_same_keys(tmp_path, export_run, name, parent, field):
     args, target, inputs = export_run
-    pq.write_table(inputs.predictions, tmp_path / "model/predictions.parquet")
+    write_model_fixture(tmp_path, inputs.predictions)
     path = tmp_path / parent / f"{name}.parquet"
     table = pq.read_table(path)
     rows = table.to_pylist()
@@ -206,7 +228,7 @@ def test_final_export_rejects_changed_metadata_with_same_keys(tmp_path, export_r
 
 def test_export_from_embedded_snapshot_checks_all_bibtex_shards(tmp_path, export_run):
     args, target, inputs = export_run
-    pq.write_table(inputs.predictions, tmp_path / "model/predictions.parquet")
+    write_model_fixture(tmp_path, inputs.predictions)
     path = tmp_path / "m2/bibtex.parquet"
     path.unlink()
     path.mkdir()
@@ -226,6 +248,7 @@ def test_export_from_embedded_snapshot_checks_all_bibtex_shards(tmp_path, export
     }
     label_path.write_text(json.dumps(manifest))
     pairing.unlink()
+    write_model_fixture(tmp_path, inputs.predictions)
     args = args[:args.index("--pairing-manifest")]
     main(args)
     assert json.loads((target / "manifest.json").read_text())["matching_snapshot"] == manifest["matching_snapshot"]
@@ -238,7 +261,7 @@ def test_export_from_embedded_snapshot_checks_all_bibtex_shards(tmp_path, export
 @pytest.mark.parametrize("first_owner", ["24120058", "another-member"])
 def test_export_rejects_conflicting_owners_before_member_filter(tmp_path, export_run, first_owner):
     args, target, inputs = export_run
-    pq.write_table(inputs.predictions, tmp_path / "model/predictions.parquet")
+    write_model_fixture(tmp_path, inputs.predictions)
     rows = fixture()["assignments"].to_pylist()
     rows[-1]["member_id"] = first_owner
     rows.append(dict(rows[-1], member_id="third-member"))
@@ -250,7 +273,7 @@ def test_export_rejects_conflicting_owners_before_member_filter(tmp_path, export
 
 def test_export_rejects_unlinked_pairing_manifest(tmp_path, export_run):
     args, target, inputs = export_run
-    pq.write_table(inputs.predictions, tmp_path / "model/predictions.parquet")
+    write_model_fixture(tmp_path, inputs.predictions)
     path = tmp_path / "pairing.json"
     path.write_text(path.read_text() + "\n")
     with pytest.raises(ValueError, match="pairing manifest checksum"):
@@ -302,3 +325,43 @@ def test_checker_reports_missing_shard(tmp_path):
     next((root / "data" / "bibtex").glob("*.parquet")).unlink()
     report = check_dataset(root, publication_ids=ALL)
     assert not report["ok"] and any("[bibtex]" in error for error in report["errors"])
+
+
+@pytest.mark.parametrize("verified", [False, None, "true"])
+def test_final_export_rejects_unverified_tv2_snapshot(tmp_path, export_run, verified):
+    args, target, inputs = export_run
+    label_path = tmp_path / "labeling/manifest.json"
+    manifest = json.loads(label_path.read_bytes())
+    manifest["snapshot_verified_against_tv2"] = verified
+    label_path.write_text(json.dumps(manifest))
+    write_model_fixture(tmp_path, inputs.predictions)
+    with pytest.raises(ValueError, match="snapshot_verified_against_tv2"):
+        main(args)
+    assert not target.exists()
+    main(args + ["--preview"])
+    assert json.loads((target / "manifest.json").read_bytes())["preview"] is True
+
+
+@pytest.mark.parametrize("change", ["predictions", "labeling", "pairs", "queries", "labels", "splits", "missing_manifest"])
+def test_final_export_rejects_mixed_model_run(tmp_path, export_run, change):
+    args, target, inputs = export_run
+    manifest = write_model_fixture(tmp_path, inputs.predictions)
+    path = tmp_path / "model/manifest.json"
+    if change == "predictions":
+        rows = inputs.predictions.to_pylist()
+        rows[0]["cand_1"], rows[0]["cand_2"] = rows[0]["cand_2"], rows[0]["cand_1"]
+        pq.write_table(pa.Table.from_pylist(rows, schema=inputs.predictions.schema), tmp_path / "model/predictions.parquet")
+    elif change == "labeling":
+        manifest["prepared_input"]["labeling_manifest_sha256"] = "0" * 64
+    elif change == "missing_manifest":
+        path.unlink()
+        with pytest.raises(FileNotFoundError, match="manifest.json"):
+            main(args)
+        assert not target.exists()
+        return
+    else:
+        manifest["input_sha256"][change][change + ".parquet"] = "0" * 64
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="checksum"):
+        main(args)
+    assert not target.exists()

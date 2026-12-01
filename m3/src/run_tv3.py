@@ -10,7 +10,7 @@ hoặc từ dòng lệnh (Colab):
     python -m m3.src.run_tv3 --input <thư mục> --output <thư mục mới> [--seed 2026] [--masked-pairs-dir <thư mục>] [--scope all_entries]
 
 Đầu vào: `input_dir/{pairs,labels,splits,queries}.parquet` (hoặc thư mục shard cùng tên); `masked_pairs_dir/mask_<tỉ lệ>/pairs.parquet`.
-Đầu ra (thư mục phải chưa tồn tại; không bao giờ ghi đè): predictions.parquet, metrics.json, experiments.json, handoff_G4.md.
+Đầu ra (thư mục phải chưa tồn tại; không bao giờ ghi đè): predictions.parquet, metrics.json, experiments.json, handoff_G4.md, manifest.json.
 Chạy offline (D9): chỉ dùng pyarrow, numpy, pandas, scikit-learn, lightgbm.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ from .contracts import validate_table
 from .evaluate import evaluate_mrr_at_5
 from .experiments import _Context, _versions, run_experiments
 from .model import fit_ranker, predict_top5
-from .provenance import git_commit, git_dirty
+from .provenance import bibtex_checksums, git_commit, git_dirty
 
 INPUT_TABLES = ("pairs", "labels", "splits", "queries")
 SCOPES = ("all_entries", "labeled_only")
@@ -51,7 +51,7 @@ T3_TESTS = (
     ("T3-8", "experiments.json đầy đủ (baseline, LR, LGBM, ablation, mask, pool/thành viên, CI, phân bố ứng viên)",
      "m3/tests/test_experiments.py"),
     ("Tích hợp", "fixture pairs → labels → splits → fit → predict → evaluate = 0.75", "m3/tests/test_integration_tv3.py"),
-    ("run_tv3", "run() end-to-end: 4 file, predictions hợp lệ, tất định, thư mục output đã tồn tại thì lỗi, chặn socket",
+    ("run_tv3", "run() end-to-end: 5 file, predictions hợp lệ, tất định, thư mục output đã tồn tại thì lỗi, chặn socket",
      "m3/tests/test_run_tv3.py"),
 )
 
@@ -66,18 +66,14 @@ def _locate(base: Path, name: str) -> Path | None:
     return None
 
 
-def _read_inputs(input_dir: Path) -> tuple[dict[str, pa.Table], dict[str, Path]]:
+def _input_paths(input_dir: Path) -> dict[str, Path]:
     if not input_dir.is_dir():
         raise FileNotFoundError(f"Thiếu thư mục đầu vào: {input_dir}")
     found = {n: _locate(input_dir, n) for n in INPUT_TABLES}
     missing = [f"{n}.parquet" for n, p in found.items() if p is None]
     if missing:
         raise FileNotFoundError(f"Thiếu file đầu vào trong {input_dir}: {missing}")
-    tables = {}
-    for n, p in found.items():
-        tables[n] = pq.read_table(p)
-        validate_table(n, tables[n])
-    return tables, found
+    return found
 
 
 def _read_masked(masked_dir: Path) -> dict[float, Path]:
@@ -133,20 +129,38 @@ def choose_model(exp: dict) -> tuple[str, str]:
 # Hàm chính
 # ---------------------------------------------------------------------------------------------
 def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str = "all_entries", label_meta=None, mask_seed=2026) -> dict:
-    """Chạy toàn bộ và ghi 4 file vào `output_dir` (phải chưa tồn tại). Trả dict đường dẫn + metrics. Không ghi đè."""
+    """Chạy toàn bộ và ghi 5 file vào `output_dir` (phải chưa tồn tại). Trả dict đường dẫn + metrics. Không ghi đè."""
     if scope not in SCOPES:
         raise ValueError(f"[predictions] scope '{scope}' không thuộc {list(SCOPES)}")
     input_dir, out_dir = Path(input_dir), Path(output_dir)
     if os.path.lexists(out_dir):
         raise FileExistsError(f"Thư mục đầu ra đã tồn tại, không ghi đè: {out_dir}")
-    tables, input_paths = _read_inputs(input_dir)
+    input_paths = _input_paths(input_dir)
     masked = _read_masked(Path(masked_pairs_dir)) if masked_pairs_dir is not None else None
-    pairs, labels, splits, queries = (tables[n] for n in INPUT_TABLES)
     references_path = _locate(input_dir, "references")
-    references = None
     if references_path is not None:
         input_paths["references"] = references_path
-        references = tables["references"] = pq.read_table(references_path)
+    # Hash before reading any model inputs and again before publishing.
+    input_hashes = {n: bibtex_checksums(p) for n, p in input_paths.items()}
+    mask_hashes = {str(f): bibtex_checksums(p) for f, p in (masked or {}).items()}
+    meta_hash = _sha256(Path(label_meta)) if label_meta is not None else None
+    prepared_path = input_dir / "manifest.json"
+    prepared_bytes = prepared_path.read_bytes() if prepared_path.exists() else None
+    prepared = json.loads(prepared_bytes) if prepared_bytes is not None else None
+    prepared_hash = hashlib.sha256(prepared_bytes).hexdigest() if prepared_bytes is not None else None
+    if prepared is not None:
+        if prepared.get("stage") != "prepare_model_input" or prepared.get("version") != 1:
+            raise ValueError("[model input manifest] invalid stage or version")
+        for n in INPUT_TABLES:
+            expected = prepared.get("output_sha256", {}).get(f"{n}.parquet")
+            if not expected or input_hashes[n] != {f"{n}.parquet": expected}:
+                raise ValueError(f"[model input manifest] {n} checksum differs from prepared input")
+    tables = {}
+    for n, p in input_paths.items():
+        tables[n] = pq.read_table(p)
+        validate_table(n, tables[n])
+    pairs, labels, splits, queries = (tables[n] for n in INPUT_TABLES)
+    references = tables.get("references")
 
     difficulty = None
     if label_meta is not None:
@@ -211,10 +225,22 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
                 "metrics.json": len((stage / "metrics.json").read_text(encoding="utf-8").splitlines()),
                 "experiments.json": len(exp_path.read_text(encoding="utf-8").splitlines())}
         hashes = {n: _sha256(stage / n) for n in final_files}
-        input_hashes = {n: (_sha256(p) if p.is_file() else None) for n, p in input_paths.items()}
         (stage / "handoff_G4.md").write_text(
             _handoff(out_dir, final_files, rows, hashes, input_paths, input_hashes, tables, seed, scope, masked_pairs_dir, input_dir, label_meta, mask_seed),
             encoding="utf-8")
+        if (input_hashes != {n: bibtex_checksums(p) for n, p in input_paths.items()}
+                or mask_hashes != {str(f): bibtex_checksums(p) for f, p in (masked or {}).items()}
+                or meta_hash != (_sha256(Path(label_meta)) if label_meta is not None else None)
+                or prepared_hash != (_sha256(prepared_path) if prepared_path.exists() else None)):
+            raise ValueError("[model] input checksum changed during run")
+        _dump(stage / "manifest.json", {
+            "stage": "run_tv3", "version": 1, "complete": True, "seed": seed, "scope": scope,
+            "commit": metrics["commit"], "selected_model": name,
+            "input_sha256": input_hashes, "masked_pairs_sha256": mask_hashes,
+            "label_meta_sha256": meta_hash, "prepared_input_manifest_sha256": prepared_hash,
+            "prepared_input": prepared,
+            "output_sha256": {p.name: _sha256(p) for p in sorted(stage.iterdir()) if p.is_file()},
+        })
         os.chmod(stage, 0o755)
         if os.path.lexists(out_dir):
             raise FileExistsError(f"Thư mục đầu ra đã tồn tại, không ghi đè: {out_dir}")
@@ -224,7 +250,7 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
         raise
     return {"output_dir": str(out_dir), "predictions": str(out_dir / "predictions.parquet"),
             "metrics": str(out_dir / "metrics.json"), "experiments": str(out_dir / "experiments.json"),
-            "handoff": str(out_dir / "handoff_G4.md"), "selected_model": name, "test_mrr_at_5": final.mrr_at_5,
+            "manifest": str(out_dir / "manifest.json"), "handoff": str(out_dir / "handoff_G4.md"), "selected_model": name, "test_mrr_at_5": final.mrr_at_5,
             "metrics_content": metrics}
 
 
@@ -242,10 +268,10 @@ def _handoff(out_dir, files, rows, hashes, input_paths, input_hashes, tables, se
     for n, p in files.items():
         unit = "dòng dữ liệu" if n.endswith(".parquet") else "dòng văn bản"
         lines.append(f"| {n} | `{p.resolve()}` | {rows[n]} ({unit}) | `{hashes[n]}` |")
-    lines += ["", "`handoff_G4.md` (file này) không tự băm chính nó.", "", "## File đầu vào", "",
+    lines += ["", "`handoff_G4.md` (file này) không tự băm chính nó; `manifest.json` ghi checksum của mọi đầu ra và từng shard đầu vào.", "", "## File đầu vào", "",
               "| Bảng | Đường dẫn | Số dòng | sha256 |", "|---|---|---|---|"]
     for n, p in input_paths.items():
-        lines.append(f"| {n} | `{p.resolve()}` | {tables[n].num_rows} | `{input_hashes[n] or 'thư mục shard (không băm)'}` |")
+        lines.append(f"| {n} | `{p.resolve()}` | {tables[n].num_rows} | `{', '.join(input_hashes[n].values())}` |")
     lines += ["", "## Lệnh tái tạo", "", "```", cmd, "```", "",
               "Cùng đầu vào, cùng seed, cùng phiên bản thư viện thì `predictions.parquet` giống hệt từng byte "
               "(kiểm tra trong `m3/tests/test_run_tv3.py`). `experiments.json` chỉ khác ở `metadata.run_at`.", "",

@@ -76,22 +76,28 @@ def member_publication_ids(assignments: pa.Table, member_id: str) -> list[str]:
 
 
 def _export_snapshot(labeling_dir, pairing_path):
-    manifest = json.loads((labeling_dir / "manifest.json").read_bytes())
+    label_raw = (labeling_dir / "manifest.json").read_bytes()
+    manifest = json.loads(label_raw)
     if manifest.get("complete") is not True or manifest.get("pairing_manifest_verified") is not True:
         raise ValueError("[export] cần manifest labeling hoàn tất và đã kiểm tra manifest pairing")
+    if manifest.get("snapshot_verified_against_tv2") is not True:
+        raise ValueError("[export] snapshot_verified_against_tv2 must be true for final export; use --preview for provisional data")
     snapshot = manifest.get("matching_snapshot")
     if pairing_path is not None:
         raw = pairing_path.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
         if digest not in manifest.get("input_sha256", {}).values():
             raise ValueError("[export] pairing manifest checksum differs from labeling")
-        original = matching_snapshot(json.loads(raw), digest)
+        pairing = json.loads(raw)
+        if pairing.get("snapshot_verified_against_tv2") is not True:
+            raise ValueError("[export] pairing snapshot_verified_against_tv2 must be true")
+        original = matching_snapshot(pairing, digest)
         if snapshot is not None and snapshot != original:
             raise ValueError("[export] pairing manifest differs from recorded matching snapshot")
         snapshot = original
     if not snapshot:
         raise ValueError("[export] cần --pairing-manifest của lượt labeling này")
-    return snapshot, manifest.get("output_sha256", {})
+    return snapshot, manifest, hashlib.sha256(label_raw).hexdigest()
 
 
 def _read_verified_table(base, name, ids, expected):
@@ -113,6 +119,44 @@ def _read_verified_table(base, name, ids, expected):
     return table
 
 
+def _verify_model_run(model_dir, labeling_manifest, labeling_digest, snapshot):
+    """Check the model run against the exact completed labeling and prepared inputs."""
+    path = model_dir / "manifest.json"
+    raw = path.read_bytes()
+    manifest = json.loads(raw)
+    if (manifest.get("stage") != "run_tv3" or manifest.get("version") != 1
+            or manifest.get("complete") is not True or manifest.get("scope") != "all_entries"):
+        raise ValueError("[export] invalid model manifest or predictions scope")
+    prepared = manifest.get("prepared_input")
+    if not isinstance(prepared, dict) or prepared.get("stage") != "prepare_model_input" or prepared.get("version") != 1:
+        raise ValueError("[export] model needs verified prepare_model_input provenance")
+    if prepared.get("labeling_manifest_sha256") != labeling_digest:
+        raise ValueError("[export] model labeling manifest checksum differs")
+    source = prepared.get("source_sha256", {})
+    prepared_outputs = prepared.get("output_sha256", {})
+    actual_inputs = manifest.get("input_sha256", {})
+    from m3.src.tools.prepare_model_input import _input_digest
+    for name in ("pairs.parquet", "queries.parquet", "labels.parquet", "splits.parquet"):
+        expected = (_input_digest(labeling_manifest, name) if name in ("pairs.parquet", "queries.parquet")
+                    else labeling_manifest.get("output_sha256", {}).get(name))
+        if not expected or source.get(name) != expected:
+            raise ValueError(f"[export] model source {name} checksum differs from labeling")
+        filtered = prepared_outputs.get(name)
+        if (not filtered or actual_inputs.get(Path(name).stem) != {name: filtered}
+                or (name in ("labels.parquet", "splits.parquet") and filtered != expected)):
+            raise ValueError(f"[export] model input {name} checksum differs from prepared input")
+    if "references" in actual_inputs:
+        if actual_inputs["references"] != {"references.parquet": snapshot.get("references_sha256")}:
+            raise ValueError("[export] model references checksum differs from matching snapshot")
+    outputs = manifest.get("output_sha256", {})
+    # Check all run artifacts, not just the rankings, against this run's manifest.
+    for name in ("predictions.parquet", "metrics.json", "experiments.json", "handoff_G4.md"):
+        expected = outputs.get(name)
+        if not expected or sha256(model_dir / name) != expected:
+            raise ValueError(f"[export] model {name} checksum differs from model manifest")
+    return manifest, hashlib.sha256(raw).hexdigest()
+
+
 def stage_export(cfg: dict, args) -> Path:
     if not args.member:
         raise ValueError("stage export cần --member <member_id>")
@@ -124,6 +168,7 @@ def stage_export(cfg: dict, args) -> Path:
     labeling_dir = args.labeling_dir or work
     model_dir = args.model_dir or work
     snapshot = None
+    model_digest = labeling_digest = None
     if args.preview:
         try:
             predictions = read_table(find_table(model_dir, "predictions"), ids)
@@ -139,8 +184,12 @@ def stage_export(cfg: dict, args) -> Path:
         references = read_table(find_table(work, "references"), ids)
         bibtex = read_table(find_table(m2, "bibtex"), ids)
     else:
-        predictions = read_table(find_table(model_dir, "predictions"), ids)
-        snapshot, outputs = _export_snapshot(labeling_dir, args.pairing_manifest)
+        # Preserve the missing-predictions diagnostic for an unfinished model run.
+        find_table(model_dir, "predictions")
+        snapshot, label_manifest, labeling_digest = _export_snapshot(labeling_dir, args.pairing_manifest)
+        model_manifest, model_digest = _verify_model_run(model_dir, label_manifest, labeling_digest, snapshot)
+        predictions = _read_verified_table(model_dir, "predictions", ids, model_manifest["output_sha256"]["predictions.parquet"])
+        outputs = label_manifest.get("output_sha256", {})
         labels = _read_verified_table(labeling_dir, "labels", ids, outputs.get("labels.parquet"))
         splits = _read_verified_table(labeling_dir, "splits", ids, outputs.get("splits.parquet"))
         references = _read_verified_table(work, "references", ids, snapshot.get("references_sha256"))
@@ -170,9 +219,15 @@ def stage_export(cfg: dict, args) -> Path:
         report = check_dataset(dataset, publication_ids=ids, preview=args.preview)
         if not report["ok"]:
             raise ValueError(f"[check_dataset] {report['n_errors']} lỗi, ví dụ: {report['errors'][:5]}")
+        if not args.preview and (sha256(labeling_dir / "manifest.json") != labeling_digest
+                                 or sha256(model_dir / "manifest.json") != model_digest):
+            raise ValueError("[export] labeling or model manifest checksum changed during export")
         write_manifest(staging / "manifest.json", stage="export", seed=cfg["seed"], run_id=args.run_id,
                        files_root=dataset,
-                       extra={"matching_snapshot": snapshot, "member": args.member, "n_publications": len(ids), "preview": args.preview,
+                       extra={"matching_snapshot": snapshot, "snapshot_verified_against_tv2": not args.preview,
+                              "labeling_manifest_sha256": labeling_digest, "model_manifest_sha256": model_digest,
+                              "model_predictions_sha256": model_manifest["output_sha256"]["predictions.parquet"] if not args.preview else None,
+                              "member": args.member, "n_publications": len(ids), "preview": args.preview,
                               "predictions_scope": args.predictions_scope, "row_counts": result.row_counts})
         staging.rename(stage_dir)
     dataset_dir = stage_dir / "dataset"
@@ -190,7 +245,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--labeling-dir", type=Path, help="Thư mục chứa labels/splits, mặc định paths.work_dir")
     p.add_argument("--pairing-manifest", type=Path, help="Manifest pairing gốc nếu manifest labeling cũ thiếu checksum snapshot")
     p.add_argument("--model-dir", type=Path, help="Thư mục đầu ra run_tv3, mặc định paths.work_dir")
-    p.add_argument("--preview", action="store_true", help="Cho phép bản xem trước thiếu predictions")
+    p.add_argument("--preview", action="store_true", help="Xuất provisional để kiểm tra, không xác nhận snapshot/model provenance")
     p.add_argument("--predictions-scope", default="all_entries", choices=("all_entries", "labeled_only"),
                    help="labeled_only chỉ dùng với --preview")
     p.add_argument("--rows-per-shard", type=int, default=100_000)
