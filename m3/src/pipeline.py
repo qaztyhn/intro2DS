@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 import yaml
 
@@ -31,13 +32,15 @@ def load_config(path) -> dict:
     return cfg
 
 
-def read_table(path) -> pa.Table:
+def read_table(path, ids=None) -> pa.Table:
     """Đọc một file .parquet hoặc một thư mục shard."""
     p = Path(path)
     if p.is_dir() and not any(p.glob("*.parquet")):
         raise FileNotFoundError(f"Thư mục không có shard parquet: {p}")
     if not p.exists():
         raise FileNotFoundError(f"Thiếu file đầu vào: {p}")
+    if ids is not None:
+        return ds.dataset(p, format="parquet").to_table(filter=ds.field("arxiv_id").isin(pa.array(ids, type=pa.string())))
     return pq.read_table(p)
 
 
@@ -91,26 +94,26 @@ def stage_export(cfg: dict, args) -> Path:
     model_dir = args.model_dir or work
     if args.preview:
         try:
-            predictions = read_table(find_table(model_dir, "predictions"))
+            predictions = read_table(find_table(model_dir, "predictions"), ids)
         except FileNotFoundError:
             predictions = None
         try:
-            labels = read_table(find_table(labeling_dir, "labels"))
+            labels = read_table(find_table(labeling_dir, "labels"), ids)
         except FileNotFoundError:
             if args.predictions_scope == "labeled_only":
                 raise
             labels = SCHEMAS["labels"].empty_table()
     else:
-        predictions = read_table(find_table(model_dir, "predictions"))
-        labels = read_table(find_table(labeling_dir, "labels"))
+        predictions = read_table(find_table(model_dir, "predictions"), ids)
+        labels = read_table(find_table(labeling_dir, "labels"), ids)
 
     inputs = DatasetInputs(
-        papers=read_table(find_table(work, "papers")),
-        references=read_table(find_table(work, "references")),
-        elements=read_table(find_table(m2, "elements")),
-        hierarchy=read_table(find_table(m2, "hierarchy")),
-        bibtex=read_table(find_table(m2, "bibtex")),
-        splits=read_table(find_table(labeling_dir, "splits")),
+        papers=read_table(find_table(work, "papers"), ids),
+        references=read_table(find_table(work, "references"), ids),
+        elements=read_table(find_table(m2, "elements"), ids),
+        hierarchy=read_table(find_table(m2, "hierarchy"), ids),
+        bibtex=read_table(find_table(m2, "bibtex"), ids),
+        splits=read_table(find_table(labeling_dir, "splits"), ids),
         labels=labels,
         predictions=predictions,
     )

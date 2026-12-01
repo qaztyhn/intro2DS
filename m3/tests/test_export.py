@@ -145,3 +145,14 @@ def test_no_internal_tables_and_output_dir_must_be_new(tmp_path):
     assert {p.name for p in (tmp_path / "ds" / "data").iterdir()} == set(HF_TABLES)
     with pytest.raises(FileExistsError):
         export_dataset(make_inputs(), output_dir=tmp_path / "ds", publication_ids=ALL)
+
+
+def test_read_table_filters_papers_in_parquet_shards(tmp_path):
+    import pyarrow.compute as pc
+    from m3.src.pipeline import read_table
+    table = make_inputs().bibtex
+    for i, batch in enumerate(table.to_batches(max_chunksize=2)):
+        pq.write_table(pa.Table.from_batches([batch]), tmp_path / f"{i}.parquet")
+    full = read_table(tmp_path)
+    assert read_table(tmp_path, [P2]).equals(full.filter(pc.equal(full["arxiv_id"], P2)))
+    assert read_table(tmp_path, []).num_rows == 0

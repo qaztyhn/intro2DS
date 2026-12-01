@@ -15,6 +15,7 @@ import pyarrow as pa
 from .features import normalize_title
 from .contracts import (
     KEYS,
+    column_rows,
     USABLE_CRAWL,
     auto_quota,
     make_table,
@@ -45,17 +46,23 @@ def fingerprint_index(table):
 def canonical_table(name, table):
     """Normalize join IDs and validate after normalization to catch collisions."""
     validate_table(name, table)
-    rows = table.to_pylist()
-    for row in rows:
-        if "member_id" in row and not str(row["member_id"] or "").strip():
-            raise ValueError(f'[{name}] empty member_id for {row.get("arxiv_id")}')
-        for column in ("arxiv_id", "ref_arxiv_id", "groundtruth_arxiv_id"):
-            if column in row:
-                value = normalize_arxiv_id(row[column])
-                if value is None:
-                    raise ValueError(f"[{name}] invalid {column}: {row[column]!r}")
-                row[column] = value
-    result = pa.Table.from_pylist(rows, schema=table.schema)
+    result = table
+    if "member_id" in table.column_names:
+        for paper, member in column_rows(table, ["arxiv_id", "member_id"]):
+            if not (member or "").strip():
+                raise ValueError(f"[{name}] empty member_id for {paper}")
+    for name_id in ("arxiv_id", "ref_arxiv_id", "groundtruth_arxiv_id"):
+        if name_id not in table.column_names:
+            continue
+        raw = table[name_id]
+        canonical = {v: normalize_arxiv_id(v) for v in raw.unique().to_pylist()}
+        for value, normalized in canonical.items():
+            if normalized is None:
+                raise ValueError(f"[{name}] invalid {name_id}: {value!r}")
+        if any(value != normalized for value, normalized in canonical.items()):
+            idx = table.schema.get_field_index(name_id)
+            values = pa.array((canonical[v] for v in raw.to_pylist()), type=raw.type)
+            result = result.set_column(idx, table.schema.field(idx), values)
     validate_table(name, result)
     return result
 
@@ -80,8 +87,7 @@ def _context(queries, pairs, crawl_status):
     keys = set(
         zip(queries["arxiv_id"].to_pylist(), queries["citation_key"].to_pylist())
     )
-    for row in pairs.select(KEYS["pairs"]).to_pylist():
-        key = row["arxiv_id"], row["citation_key"]
+    for key in column_rows(pairs, KEYS["queries"]):
         if key not in keys:
             raise ValueError(f"[pairs] unknown query {key}")
     usable = {
@@ -155,7 +161,7 @@ def load_manual_labels(
     metadata=None,
 ):
     keys, pairs, usable = _context(queries, pairs, crawl_status)
-    candidates = {tuple(r[k] for k in KEYS["pairs"]) for r in pairs.to_pylist()}
+    candidates = set(column_rows(pairs, KEYS["pairs"]))
     fingerprints = fingerprint_index(bibtex) if bibtex is not None else {}
     meta_rows = {}
     rows = {}
@@ -289,9 +295,13 @@ def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_thresho
     if set(selected) - owners.keys():
         raise ValueError("[assignments] selected publication has no owner")
     groups = defaultdict(list)
-    for row in pairs.to_pylist():
-        if row["arxiv_id"] in selected:
-            groups[row["arxiv_id"], row["citation_key"]].append(row)
+    rule_columns = required | {"title_exact_match", "auto_multiple_ids", "auto_id_conflict",
+                               "auto_title_exact_match", "auto_author_signal"}
+    columns = [*KEYS["pairs"], *sorted(rule_columns.intersection(pairs.column_names))]
+    for values in column_rows(pairs, columns):
+        paper, key = values[:2]
+        if paper in selected:
+            groups[paper, key].append(dict(zip(columns[2:], values[2:])))
     result = []
     for (paper, key), candidates in sorted(groups.items()):
         if any(r.get('auto_multiple_ids') is True for r in candidates):

@@ -129,6 +129,12 @@ def _enum(name: str, table: pa.Table, col: str, allowed: set[str]) -> None:
             raise ValueError(f"[{name}] giá trị '{v}' của cột {col} không thuộc {sorted(allowed)}")
 
 
+def column_rows(table, names):
+    """Iterate projected columns in bounded batches without row dictionaries."""
+    for batch in table.select(names).to_batches(max_chunksize=8192):
+        yield from zip(*(col.to_pylist() for col in batch.columns))
+
+
 def validate_table(name: str, table: pa.Table) -> None:
     """Schema, cột bắt buộc không null, khóa không rỗng/không trùng, giá trị enum hợp lệ."""
     _schema_ok(name, table)
@@ -137,8 +143,7 @@ def validate_table(name: str, table: pa.Table) -> None:
         if f.name in table.schema.names and not f.nullable and table.column(f.name).null_count:
             raise ValueError(f"[{name}] cột bắt buộc '{f.name}' có {table.column(f.name).null_count} giá trị null")
     seen: set[tuple] = set()
-    for r in table.select(list(keys)).to_pylist():
-        k = tuple(r[c] for c in keys)
+    for k in column_rows(table, keys):
         if any(v is None or str(v).strip() == "" for v in k):
             raise ValueError(f"[{name}] khóa rỗng: {k}")
         if k in seen:
@@ -180,12 +185,11 @@ def validate_pairs(queries: pa.Table, references: pa.Table, pairs: pa.Table) -> 
     for r in references.to_pylist():
         rs[r["arxiv_id"]].add(r["ref_arxiv_id"])
     got = defaultdict(int)
-    for r in pairs.select(["arxiv_id", "citation_key", "ref_arxiv_id"]).to_pylist():
-        a = r["arxiv_id"]
-        if r["citation_key"] not in qs[a]:
-            raise ValueError(f"[pairs] entry {(a, r['citation_key'])} không có trong queries của bài đó")
-        if r["ref_arxiv_id"] not in rs[a]:
-            raise ValueError(f"[pairs] ứng viên {(a, r['ref_arxiv_id'])} không nằm trong references của chính bài {a}")
+    for a, key, ref in column_rows(pairs, KEYS["pairs"]):
+        if key not in qs[a]:
+            raise ValueError(f"[pairs] entry {(a, key)} không có trong queries của bài đó")
+        if ref not in rs[a]:
+            raise ValueError(f"[pairs] ứng viên {(a, ref)} không nằm trong references của chính bài {a}")
         got[a] += 1
     for a in qs:
         if got[a] != len(qs[a]) * len(rs[a]):
@@ -202,7 +206,7 @@ def validate_labels(labels: pa.Table, pairs: pa.Table, crawl_status: pa.Table,
     man = {r["arxiv_id"] for r in manual.to_pylist()}
     aut = {r["arxiv_id"] for r in auto.to_pylist()}
     ok = {r["arxiv_id"] for r in crawl_status.to_pylist() if r["status"] in USABLE_CRAWL}
-    cand = {(r["arxiv_id"], r["citation_key"], r["ref_arxiv_id"]) for r in pairs.select(KEYS["pairs"]).to_pylist()}
+    cand = set(column_rows(pairs, KEYS["pairs"]))
     for r in labels.to_pylist():
         a, k, src = r["arxiv_id"], r["citation_key"], r["label_source"]
         if a not in ok:
