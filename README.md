@@ -167,10 +167,14 @@ M3 không có một CLI điều phối cả 7 stage: catalog dùng `inputs.prepa
 
 ### Quyết định theo Q&A của thầy
 
+- **STT 1.** Mỗi thành viên gán nhãn manual cho 5 paper trong dải được giao.
 - **STT 4, câu 1–2.** Entry không có reference đúng không có hàng nhãn và không vào mẫu số |Q| của MRR. Áp dụng giải đáp này cho câu “all-negative row” còn trên đề web.
 - **STT 4, câu 3.** Mỗi thành viên đóng góp một paper manual và một paper auto cho test, và một paper mỗi pool cho valid. Gộp các paper của cả nhóm trong từng partition.
 - **STT 2, 5, 9.** Mỗi thành viên nộp dataset Hugging Face riêng trong dải ID được giao. Cột partition lấy từ split chung.
+- **STT 6.** Hạn Hugging Face là hạn nộp link dataset. Nhóm được cập nhật nội dung dataset đến hạn nộp poster.
 - **STT 7.** Thí nghiệm che ID là kết quả phụ.
+- **STT 8.** Bảng `predictions` được phép chứa mọi entry hoặc chỉ các entry có nhãn. Ưu tiên chọn paper có nhiều entry match. Thầy không yêu cầu số entry match tối thiểu cho mỗi paper auto.
+- **STT 11.** Được phép mở rộng tập ứng viên. Trạng thái hiện tại: **CHƯA triển khai**. Pipeline chỉ xếp hạng trong danh sách references của từng paper.
 
 ### Nguồn gốc nhãn
 
