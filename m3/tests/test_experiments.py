@@ -54,7 +54,7 @@ def make_design(seed: int = 11, n_manual: int = 6, n_auto: int = 6):
          "labels": make_table("labels", labels), "splits": make_table("splits", splits)}
     # dữ liệu hợp lệ theo contract
     validate_pairs(d["queries"], d["references"], d["pairs"])
-    validate_splits(d["splits"], d["labels"], d["manual_publications"], d["auto_publications"])
+    validate_splits(d["splits"], d["labels"], d["manual_publications"], d["auto_publications"], min_auto_labels=1)  # tiny synthetic fixture
     validate_split_design(d["splits"], d["manual_publications"], d["auto_publications"], d["assignments"])
     return d
 

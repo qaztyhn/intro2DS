@@ -25,19 +25,32 @@ def test_only_explicit_arxiv_identifiers_trigger_id_matches():
                                    ) == {"hep-th/9901001", "2301.00002", "2301.00003"}
 
 
-def test_auto_papers_with_no_matches_still_fill_group_split():
+def test_auto_eval_requires_ten_labels_and_no_unlabeled_fallback():
     d = toy_design(n_members=1)
     manual = make_table("labels", [r for r in d["labels"].to_pylist() if r["label_source"] == "manual"])
-    splits = split_publications(manual_labels=manual, auto_labels=make_table("labels", []),
-                                owners=d["assignments"], manual_publications=d["manual_publications"],
-                                auto_publications=d["auto_publications"])
-    auto = set(d["auto_publications"]["arxiv_id"].to_pylist())
-    parts = [r["partition"] for r in splits.to_pylist() if r["arxiv_id"] in auto]
-    assert parts.count("valid") == parts.count("test") == 1
-    missing_train = next(r["arxiv_id"] for r in splits.to_pylist() if r["partition"] == "train")
+    auto_rows = [r for r in d["labels"].to_pylist() if r["label_source"] == "auto"]
+    args = dict(manual_labels=manual, owners=d["assignments"],
+                manual_publications=d["manual_publications"], auto_publications=d["auto_publications"])
+    for counts in ((0, 0, 0, 0), (10, 9, 1, 0)):
+        auto = make_table("labels", [{**r, "citation_key": f"k{i}"} for r, n in zip(auto_rows, counts)
+                                     for i in range(n)])
+        with pytest.raises(ValueError, match=r"m1/auto.*missing"):
+            split_publications(**args, auto_labels=auto)
+    auto = make_table("labels", [{**r, "citation_key": f"k{i}"} for r, n in zip(auto_rows, (10, 10, 9, 0))
+                                 for i in range(n)])
+    splits = split_publications(**args, auto_labels=auto)
+    part = {r["arxiv_id"]: r["partition"] for r in splits.to_pylist()}
+    assert {part[r["arxiv_id"]] for r in auto_rows[:2]} == {"valid", "test"}
+    assert all(part[r["arxiv_id"]] == "train" for r in auto_rows[2:])
+    labels = pa.concat_tables([manual, auto])
+    bad = make_table("splits", [{**r, "partition": "valid"} if r["arxiv_id"] == auto_rows[2]["arxiv_id"]
+                                else r for r in splits.to_pylist()])
+    with pytest.raises(ValueError, match="cần >= 10"):
+        validate_splits(bad, labels, d["manual_publications"], d["auto_publications"])
+    missing_train = auto_rows[3]["arxiv_id"]
     incomplete = make_table("splits", [r for r in splits.to_pylist() if r["arxiv_id"] != missing_train])
     with pytest.raises(ValueError, match=missing_train):
-        validate_splits(incomplete, manual, d["manual_publications"], d["auto_publications"])
+        validate_splits(incomplete, labels, d["manual_publications"], d["auto_publications"])
     with pytest.raises(ValueError, match=missing_train):
         validate_split_design(incomplete, d["manual_publications"], d["auto_publications"], d["assignments"])
 

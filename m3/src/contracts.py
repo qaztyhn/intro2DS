@@ -230,8 +230,15 @@ def _check_registered_splits(splits, registered):
         raise ValueError(f"[splits] thiếu partition cho bài {min(missing)}")
 
 
-def validate_splits(splits: pa.Table, labels: pa.Table, manual: pa.Table, auto: pa.Table) -> None:
-    """Mỗi bài đúng một partition, thuộc đúng một pool đã đăng ký; paper manual ở valid/test phải có nhãn."""
+MIN_AUTO_EVAL_LABELS = 10
+
+
+def validate_splits(splits: pa.Table, labels: pa.Table, manual: pa.Table, auto: pa.Table, *,
+                    min_auto_labels: int = MIN_AUTO_EVAL_LABELS) -> None:
+    """Evaluation papers must have labels; auto requires the group quality floor (default 10)."""
+    if type(min_auto_labels) is not int or min_auto_labels < 1:
+        raise ValueError("[splits] min_auto_labels must be >= 1")
+    validate_table("labels", labels)
     man = {r["arxiv_id"] for r in manual.to_pylist()}
     aut = {r["arxiv_id"] for r in auto.to_pylist()}
     _check_registered_splits(splits, man | aut)
@@ -240,8 +247,10 @@ def validate_splits(splits: pa.Table, labels: pa.Table, manual: pa.Table, auto: 
         n_lab[r["arxiv_id"]] += 1
     for r in splits.to_pylist():
         a, p = r["arxiv_id"], r["partition"]
-        if a in man and p in {"valid", "test"} and n_lab[a] == 0:
-            raise ValueError(f"[splits] bài {a} thuộc {p} nhưng không có nhãn nào")
+        if p in {"valid", "test"}:
+            minimum = min_auto_labels if a in aut else 1
+            if n_lab[a] < minimum:
+                raise ValueError(f"[splits] bài {a} thuộc {p}: {n_lab[a]} nhãn, cần >= {minimum}, thiếu {minimum - n_lab[a]}")
 
     missing = set(n_lab) - (man | aut)
     if missing:
@@ -452,7 +461,7 @@ def self_test() -> None:
     _expect_error(lambda: validate_registry(f["assignments"], wrong_owner, f["auto_publications"]), "đăng ký cho")
     no_lab = make_table("splits", [{"arxiv_id": "2507.00001", "partition": "test"}, {"arxiv_id": "2507.00002", "partition": "valid"}])
     reg2 = make_table("auto_publications", [{"arxiv_id": "2507.00002", "member_id": "24120058"}])
-    validate_splits(no_lab, f["labels"], f["manual_publications"], reg2)  # auto có thể không có match
+    _expect_error(lambda: validate_splits(no_lab, f["labels"], f["manual_publications"], reg2), "2507.00002")
     _expect_error(lambda: evaluate_mrr_at_5(predictions=f["predictions"].slice(1), labels=f["labels"], splits=f["splits"]), "không có dòng dự đoán")
     only1 = pa.Table.from_pylist(base[:1], schema=SCHEMAS["labels"])
     one = evaluate_mrr_at_5(predictions=f["predictions"], labels=only1, splits=f["splits"])
@@ -485,7 +494,7 @@ def self_test() -> None:
     pairs_d = make_table("pairs", [{"arxiv_id": r["arxiv_id"], "citation_key": "k1", "ref_arxiv_id": r["groundtruth_arxiv_id"]} for r in d["labels"].to_pylist()])
     crawl_d = make_table("crawl_status", [{"arxiv_id": r["arxiv_id"], "status": "ok", "candidate_count": 1} for r in A.to_pylist()])
     validate_labels(d["labels"], pairs_d, crawl_d, A, Mn, Au)
-    validate_splits(S, d["labels"], Mn, Au)
+    validate_splits(S, d["labels"], Mn, Au, min_auto_labels=1)  # tiny synthetic fixture only
 
     # quota gán tay (toy: 3 bài tay mỗi thành viên nên dùng tham số nhỏ)
     rep = check_manual_quota(d["labels"], Mn, A, manual_papers=3, min_pairs=1, min_total=3)

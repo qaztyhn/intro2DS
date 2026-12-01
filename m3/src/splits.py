@@ -7,6 +7,7 @@ import pyarrow as pa
 
 from .contracts import (
     make_table,
+    MIN_AUTO_EVAL_LABELS,
     validate_registry,
     validate_splits,
     validate_split_design,
@@ -47,7 +48,6 @@ def split_publications(
         tables.append(table)
     labels = pa.concat_tables(tables)
     label_counts = Counter(labels["arxiv_id"].to_pylist())
-    labeled = set(label_counts)
     quotas = (test_per_pool_per_member, valid_per_pool_per_member)
     if any(type(q) is not int or q < 0 for q in quotas):
         raise ValueError("[splits] quotas must be nonnegative integers")
@@ -59,20 +59,15 @@ def split_publications(
             papers = sorted(
                 r["arxiv_id"] for r in registry.to_pylist() if r["member_id"] == member
             )
-            eligible = sorted(set(papers) & labeled)
+            minimum = MIN_AUTO_EVAL_LABELS if source == "auto" else 1
+            eligible = [a for a in papers if label_counts[a] >= minimum]
             required = sum(quotas)
-            rng.shuffle(eligible)
-            if source == "auto":
-                # Prefer robust evaluation papers; random within the >=10 tier.
-                eligible.sort(key=lambda a: (label_counts[a] >= 10, min(label_counts[a], 10)), reverse=True)
-            if source == "auto" and len(eligible) < required:
-                unmatched = sorted(set(papers) - labeled)
-                rng.shuffle(unmatched)
-                eligible.extend(unmatched)
             if len(eligible) < required:
-                raise ValueError(
-                    f"[splits] {member}/{source}: need {required} labeled papers, got {len(eligible)}"
-                )
+                raise ValueError(f"[splits] {member}/{source}: need {required} labeled papers "
+                                 f"with >= {minimum} labels each, got {len(eligible)}, "
+                                 f"missing {required - len(eligible)}; "
+                                 f"label_counts={[(a, label_counts[a]) for a in papers]}")
+            rng.shuffle(eligible)
             partitions.update({a: "train" for a in papers})
             stop = test_per_pool_per_member
             partitions.update({a: "test" for a in eligible[:stop]})

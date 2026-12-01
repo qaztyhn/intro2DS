@@ -177,7 +177,7 @@ A null groundtruth_arxiv_id marks an unlabeled entry. cand_1 through cand_5 list
 top five in ranking order. Each non-null ID belongs to that citing paper's references.
 Remaining slots are null when fewer than five candidates are available.
 
-Manual labels record reviewed entry–reference matches. Automatic labels use auto_rule_v2:
+Manual labels record reviewed entry–reference matches. Automatic labels use auto_rule_v3:
 a unique explicit arXiv ID hit takes priority, followed by conservative title, author
 and year rules. Ambiguous matches receive no label.
 

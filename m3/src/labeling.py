@@ -15,6 +15,7 @@ import pyarrow.parquet as pq
 from .contracts import auto_quota, make_table, validate_labels, validate_registry
 from .labels import (
     META_FIELDS,
+    AUTO_RULE_VERSION,
     audit_auto_rule,
     automatic_entry_audit,
     canonical_table,
@@ -52,14 +53,22 @@ def _check_pairing_manifest(path, pairs_path):
 
 
 def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, auto_strategy=None,
-                 pairing_manifest=None):
+                 pairing_manifest=None, allow_no_manifest=False):
     """Write one atomic, independently inspectable TV2 run from TV1's tables."""
     source, output = Path(input_dir), Path(output_dir)
     if os.path.lexists(output):
         raise FileExistsError(output)
     manifest_path = Path(pairing_manifest) if pairing_manifest is not None else source / "manifest.json"
-    if pairing_manifest is not None or manifest_path.exists():
+    manifest_verified = manifest_path.is_file()
+    if manifest_verified:
         _check_pairing_manifest(manifest_path, source / "pairs.parquet")
+    elif pairing_manifest is not None or not allow_no_manifest:
+        raise FileNotFoundError(f"[pairing manifest] missing {manifest_path}; supply the original manifest "
+                                "or explicitly use --allow-no-manifest for an unverified diagnostic run")
+    # Check schema before loading the potentially large table.
+    schema = pq.ParquetFile(source / "pairs.parquet").schema_arrow
+    if "auto_id_match" not in schema.names or not pa.types.is_boolean(schema.field("auto_id_match").type):
+        raise ValueError("[pairs] missing or invalid auto_id_match; rerun pairing with --mask-fraction 0")
     names = (
         "assignments",
         "manual_publications",
@@ -227,8 +236,10 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
             run_id=output.name,
             seed=seed,
             commit=git_commit(),
-            rule="auto_rule_v2",
-            pairing_manifest_verified=manifest_path.exists(),
+            rule=AUTO_RULE_VERSION,
+            pairing_manifest_verified=manifest_verified,
+            allow_no_manifest=bool(allow_no_manifest),
+            pairing_manifest_override_used=not manifest_verified,
             labels=len(labels),
             auto_entry_audit={"entries": len(auto_audit), **{
                 status: sum(row['status'] == status for row in auto_audit)
@@ -273,6 +284,7 @@ def main(argv=None):
     run.add_argument("--auto-strategy", choices=("random", "match_rate"))
     run.add_argument("--bibtex", type=Path)
     run.add_argument("--pairing-manifest", type=Path, help="Original unmasked pairing manifest (if separate)")
+    run.add_argument("--allow-no-manifest", action="store_true", help="Explicitly permit missing manifest; provenance unverified")
     run.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args(argv)
     if args.command == "packet":
@@ -291,6 +303,7 @@ def main(argv=None):
         manual_csvs=args.manual_csv,
         output_dir=args.output_dir,
         seed=args.seed, bibtex=args.bibtex, auto_strategy=args.auto_strategy, pairing_manifest=args.pairing_manifest,
+        allow_no_manifest=args.allow_no_manifest,
     )
     print(json.dumps(result, indent=2))
     return 0 if result["complete"] else 2

@@ -3,7 +3,18 @@ import csv
 import pyarrow as pa
 import pytest
 
-from m3.src.contracts import make_table, toy_design
+from m3.src.contracts import make_table as _make_table, toy_design
+
+
+def make_table(name, rows):
+    table = _make_table(name, rows)
+    if name == "pairs":
+        table = table.append_column("auto_id_match", table["arxiv_id_match"])
+    return table
+
+
+def expand_auto(rows):
+    return [{**r, "citation_key": f"k{i}"} for r in rows if r["label_source"] == "auto" for i in range(10)]
 from m3.src.labels import (
     write_labeling_packet,
     load_manual_labels,
@@ -179,7 +190,7 @@ def test_auto_rule_v2_title_author_year_and_id_guard():
             year=entry['year'], url=entry.get('url'))])
         refs = make_table('references', [dict(arxiv_id=P, ref_arxiv_id=rid,
             ref_title=title, ref_authors=authors,
-            ref_submission_date=f'{year}-01-01')
+            ref_submission_date=f'{year}-01-01' if year is not None else None)
             for rid, title, authors, year in references])
         batch = build_pair_batch(arxiv_id=P, bibtex=bib, references=refs)
         args = auto_args()
@@ -189,6 +200,10 @@ def test_auto_rule_v2_title_author_year_and_id_guard():
     title = 'A distinct paper title'
     ref = (R, title, ['John Chuang', 'Jane Doe'], 2023)
     assert predict(dict(title=title, authors=['John Chuang'], year=2024), [ref]) == [R]
+    assert predict(dict(title=title, authors=['John Chuang'], year=2023), [ref]) == [R]
+    assert predict(dict(title=title, authors=['John Chuang'], year=None), [ref]) == [R]
+    assert predict(dict(title=title, authors=['John Chuang'], year=2024), [(R, title, ['John Chuang'], None)]) == [R]
+    assert predict(dict(title=title, authors=['John Chuang'], year=2020), [ref]) == []
     assert predict(dict(title=title, authors=['David Chuang'], year=2024), [ref]) == []
     assert predict(dict(title=title, authors=['Chuang et al.'], year=2024), [ref]) == [R]
     assert predict(dict(title=title, authors=['Jane Doe', 'John Chuang'], year=2024), [ref]) == [R]
@@ -207,7 +222,7 @@ def test_splits_and_audit():
     f = toy_design()
     labels = f["labels"].to_pylist()
     manual = make_table("labels", [r for r in labels if r["label_source"] == "manual"])
-    auto = make_table("labels", [r for r in labels if r["label_source"] == "auto"])
+    auto = make_table("labels", expand_auto(labels))
     args = dict(
         manual_labels=manual,
         auto_labels=auto,
@@ -249,9 +264,7 @@ def write_runner_inputs(tmp_path):
     for row in data["labels"].to_pylist():
         if row["label_source"] == "manual":
             manual_rows.extend({**row, "citation_key": f"k{i}"} for i in range(20))
-    all_labels = manual_rows + [
-        r for r in data["labels"].to_pylist() if r["label_source"] == "auto"
-    ]
+    all_labels = manual_rows + expand_auto(data["labels"].to_pylist())
     inputs = tmp_path / "input"
     inputs.mkdir()
     tables = {
@@ -281,6 +294,10 @@ def write_runner_inputs(tmp_path):
     )
     for name, table in tables.items():
         pq.write_table(table, inputs / f"{name}.parquet")
+    import hashlib
+    import json
+    (inputs / "manifest.json").write_text(json.dumps({"mask_fraction": 0.0, "output_sha256": {
+        "pairs.parquet": hashlib.sha256((inputs / "pairs.parquet").read_bytes()).hexdigest()}}))
     path = tmp_path / "gold.csv"
     with path.open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=manual_rows[0])
@@ -306,7 +323,7 @@ def test_runner_complete_and_pending(tmp_path):
     audit = list(csv.DictReader((tmp_path / "complete" / "auto_entry_audit.csv").open()))
     assert len(audit) == result["auto_entry_audit"]["entries"]
     assert all(row["status"] in {"matched", "abstained", "no_candidates"} for row in audit)
-    assert result["complete"] is True and result["labels"] == 103
+    assert result["complete"] is True and result["labels"] == 130
     assert len(pq.read_table(tmp_path / "complete/splits.parquet")) == 8
     assert (
         json.loads((tmp_path / "complete/auto_rule_report.json").read_text())[
@@ -333,14 +350,14 @@ def test_split_zero_label_registry_and_overlap():
             "labels", [r for r in rows if r["label_source"] == "manual"]
         ),
         auto_labels=make_table(
-            "labels", [r for r in rows if r["label_source"] == "auto"]
+            "labels", expand_auto(rows)
         ),
         owners=f["assignments"],
         manual_publications=f["manual_publications"],
         auto_publications=f["auto_publications"],
     )
     missing = args["auto_labels"].to_pylist()[-1]["arxiv_id"]
-    args["auto_labels"] = args["auto_labels"].slice(0, len(args["auto_labels"]) - 1)
+    args["auto_labels"] = make_table("labels", [r for r in args["auto_labels"].to_pylist() if r["arxiv_id"] != missing])
     splits = split_publications(**args)
     assert (
         next(r["partition"] for r in splits.to_pylist() if r["arxiv_id"] == missing)
@@ -483,10 +500,43 @@ def test_rule_ids_are_independent_of_mask_and_manifest_rejects_mask(tmp_path):
     from m3.src.labeling import run_labeling
     p = context()["pairs"]
     p = p.set_column(p.schema.get_field_index("arxiv_id_match"), "arxiv_id_match", pa.array([None], type=pa.bool_()))
-    p = p.append_column("auto_id_match", pa.array([True]))
+    assert p["auto_id_match"].to_pylist() == [True]
     assert list(_rule_matches(p, {P}, .95)) == [(P, "k", R)]
     inputs, gold = write_runner_inputs(tmp_path)
     (inputs / "manifest.json").write_text(json.dumps({"mask_fraction": 0.5}))
     with pytest.raises(ValueError, match="mask_fraction"):
         run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+def test_unreviewed_stale_fingerprint_ignored_but_reviewed_is_checked(tmp_path):
+    bib = make_table("bibtex", [dict(arxiv_id=P, citation_key="k", title="Changed")])
+    path = tmp_path / "manual.csv"
+    header = "arxiv_id,citation_key,groundtruth_arxiv_id,member_id,title_fingerprint\n"
+    path.write_text(header + f"{P},k,,,da39a3ee5e6b\n")
+    assert len(load_manual_labels([path], bibtex=bib, **context())) == 0
+    path.write_text(header + f"{P},k,{R},m1,da39a3ee5e6b\n")
+    with pytest.raises(ValueError, match="mismatched"):
+        load_manual_labels([path], bibtex=bib, **context())
+
+
+def test_manifest_required_and_legacy_pairs_rejected_even_with_override(tmp_path):
+    import json
+    import pyarrow.parquet as pq
+    from m3.src.labeling import run_labeling
+    from m3.src.labels import _rule_matches
+    inputs, gold = write_runner_inputs(tmp_path)
+    (inputs / "manifest.json").unlink()
+    kw = dict(input_dir=inputs, manual_csvs=[gold])
+    with pytest.raises(FileNotFoundError, match="pairing manifest"):
+        run_labeling(**kw, output_dir=tmp_path / "missing")
+    report = run_labeling(**kw, output_dir=tmp_path / "unverified", allow_no_manifest=True)
+    assert report["allow_no_manifest"] and report["pairing_manifest_override_used"]
+    assert not report["pairing_manifest_verified"]
+    pairs = pq.read_table(inputs / "pairs.parquet").drop(["auto_id_match"])
+    with pytest.raises(ValueError, match="auto_id_match"):
+        list(_rule_matches(pairs, {P}, .95))
+    pq.write_table(pairs, inputs / "pairs.parquet")
+    with pytest.raises(ValueError, match="auto_id_match"):
+        run_labeling(**kw, output_dir=tmp_path / "legacy", allow_no_manifest=True)
+    assert not (tmp_path / "legacy").exists()

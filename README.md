@@ -124,9 +124,11 @@ configs and selective offline recovery. Existing corpora are not overwritten.
 
 ## Milestone 3 — Matching
 
-M3 xếp hạng references của mỗi paper cho từng entry BibTeX, đánh giá MRR@5 và xuất dataset theo thành viên. Cài môi trường bằng `python -m pip install -r m3/src/requirements.txt`. Mã xử lý và CLI trong `m3/src/`, công cụ phân tích trong `m3/src/tools/`, cấu hình đường dẫn và thành viên trong `m3/configs/`, kiểm thử trong `m3/tests/`. Xem [đặc trưng](m3/docs/FEATURES.md), [gán nhãn](m3/docs/LABELS.md) và [thí nghiệm](m3/docs/EXPERIMENTS.md).
+M3 xếp hạng references của mỗi paper cho từng entry BibTeX, đánh giá MRR@5 và xuất dataset theo thành viên. Dùng Python >= 3.11 (do `hashlib.file_digest`), khuyến nghị Python 3.12. Cài môi trường bằng `python -m pip install -r m3/src/requirements.txt`. Mã xử lý và CLI trong `m3/src/`, công cụ phân tích trong `m3/src/tools/`, cấu hình đường dẫn và thành viên trong `m3/configs/`, kiểm thử trong `m3/tests/`. Xem [đặc trưng](m3/docs/FEATURES.md), [gán nhãn](m3/docs/LABELS.md) và [thí nghiệm](m3/docs/EXPERIMENTS.md).
 
 ### Thứ tự chạy
+
+M3 không có một CLI điều phối cả 7 stage: catalog dùng `inputs.prepare_catalog`, pairing dùng `m3.src.pairing`, packet/labels/splits dùng `m3.src.labeling`, train/predict/evaluate dùng `m3.src.run_tv3`, export dùng `m3.src.pipeline --stage export` (stage duy nhất của module này). Feature analysis nằm trong `m3.src.tools.feature_analysis`.
 
 1. Tạo catalog cho toàn bộ ID được giao từ M1 và BibTeX M2. Ví dụ gọi API Python:
 
@@ -146,11 +148,11 @@ M3 xếp hạng references của mỗi paper cho từng entry BibTeX, đánh gi�
    python -m m3.src.pairing --catalog-dir /data/catalog --bibtex-path /data/m2/bibtex.parquet --ids-file /data/matching.txt --expected-bibtex-sha256 "$BIBTEX_SHA256" --output-dir /data/pairing
    ```
 
-3. Lập packet, rà các entry, rồi nhập CSV đã rà. Dùng cùng snapshot BibTeX qua các bước. Thư mục đầu vào labeling tập hợp queries, crawl_status, pairs, assignments và hai sổ đăng ký manual/auto.
+3. Lập packet, rà các entry, rồi nhập CSV đã rà. Dùng cùng snapshot BibTeX qua các bước. Thư mục đầu vào labeling tập hợp queries, crawl_status, pairs, assignments và hai sổ đăng ký manual/auto. Phải giữ manifest nguyên gốc của pairing không mask (`mask_fraction=0`) và cột `auto_id_match`; checksum phải khớp file pairs. Chỉ dùng `--allow-no-manifest` khi chấp nhận nguồn chưa xác minh; không bỏ qua manifest sai hoặc cột thiếu. Auto valid/test yêu cầu ít nhất 10 nhãn match mỗi paper (ngưỡng chất lượng do nhóm chọn, không phải quota mới của đề); thiếu paper thì labeling xuất chẩn đoán `complete=false`, không xuất splits.
 
    ```bash
    python -m m3.src.labeling packet --bibtex /data/m2/bibtex.parquet --references /data/catalog/references.parquet --ids-file /data/manual.txt --output-dir /data/packet
-   python -m m3.src.labeling run --input-dir /data/label-input --bibtex /data/m2/bibtex.parquet --manual-csv /data/reviewed.csv --output-dir /data/label-run
+   python -m m3.src.labeling run --input-dir /data/label-input --pairing-manifest /data/pairing/manifest.json --bibtex /data/m2/bibtex.parquet --manual-csv /data/reviewed.csv --output-dir /data/label-run
    ```
 
 4. Tập hợp pairs, queries, labels và splits của lượt labeling hoàn tất vào thư mục đầu vào model. Huấn luyện và xuất với cấu hình đường dẫn của nhóm.
@@ -177,4 +179,4 @@ M3 xếp hạng references của mỗi paper cho từng entry BibTeX, đánh gi�
 
 ### Hạn chế
 
-Luật auto dùng tín hiệu giống model nên MRR trên nhãn auto có tính vòng tròn. Ưu tiên báo `test.manual`. Với test chỉ vài chục entry, các entry trong cùng paper có thể tương quan. Ưu tiên CI bootstrap theo paper và ghi số paper, số entry thực tế **&lt;điền sau khi chạy&gt;**.
+Luật `auto_rule_v3` dùng tín hiệu giống model nên MRR trên nhãn auto có tính vòng tròn. Chọn theo match_rate và yêu cầu tối thiểu 10 nhãn ở valid/test còn gây thiên lệch về paper dễ; không coi MRR auto là độ chính xác độc lập. Ưu tiên báo `test.manual`. Với test chỉ vài chục entry, các entry trong cùng paper có thể tương quan. Ưu tiên CI bootstrap theo paper và ghi số paper, số entry thực tế **&lt;điền sau khi chạy&gt;**.

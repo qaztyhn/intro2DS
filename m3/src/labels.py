@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import math
 import random
 from collections import Counter, defaultdict
@@ -27,6 +26,7 @@ from .contracts import (
 
 
 META_FIELDS = ("difficulty", "reason", "evidence_url", "assisted_by")
+AUTO_RULE_VERSION = "auto_rule_v3"
 
 
 def fingerprint_index(table):
@@ -171,6 +171,9 @@ def load_manual_labels(
             for raw in reader:
                 truth = (raw["groundtruth_arxiv_id"] or "").strip()
                 member = (raw["member_id"] or "").strip()
+                # Unreviewed rows do not enter ground truth, even if their old fingerprint is stale.
+                if not truth and not member:
+                    continue
                 key = normalize_arxiv_id(raw["arxiv_id"]), raw["citation_key"]
                 fingerprint = (raw.get("title_fingerprint") or "").strip()
                 if fingerprint and fingerprint not in fingerprints.get(key, set()):
@@ -180,8 +183,6 @@ def load_manual_labels(
                 info = {f: (raw.get(f) or "").strip() for f in META_FIELDS}
                 if info["difficulty"] not in ("", "easy", "hard"):
                     raise ValueError(f"[labels] {key}: invalid difficulty")
-                if not truth and not member:
-                    continue
                 target = normalize_arxiv_id(truth)
                 if not member or target is None:
                     raise ValueError(
@@ -306,9 +307,11 @@ def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_thresho
 
 def _rule_matches(pairs, selected, title_threshold):
     """Yield the same unique matches for labeling and match-rate selection."""
-    required = {"arxiv_id_match", "title_similarity", "first_author_match", "year_diff"}
+    required = {"auto_id_match", "title_similarity", "first_author_match", "year_diff"}
     if not required <= set(pairs.column_names):
-        raise ValueError("[pairs] missing auto rule features")
+        raise ValueError(f"[pairs] missing auto rule features {sorted(required - set(pairs.column_names))}; rerun unmasked pairing")
+    if not pa.types.is_boolean(pairs.schema.field("auto_id_match").type):
+        raise ValueError("[pairs] auto_id_match must be boolean")
     groups = defaultdict(list)
     rule_columns = required | {"title_exact_match", "auto_multiple_ids", "auto_id_conflict",
                                "auto_title_exact_match", "auto_author_signal", "auto_id_match"}
@@ -320,7 +323,7 @@ def _rule_matches(pairs, selected, title_threshold):
     for (paper, key), candidates in sorted(groups.items()):
         if any(r.get('auto_multiple_ids') is True for r in candidates):
             continue
-        matches = [r for r in candidates if r.get("auto_id_match", r["arxiv_id_match"]) is True]
+        matches = [r for r in candidates if r["auto_id_match"] is True]
         # Multiple exact ID hits remain ambiguous, even if text favors one.
         if len(matches) > 1:
             continue
@@ -335,7 +338,7 @@ def _rule_matches(pairs, selected, title_threshold):
                               or r.get('title_similarity') == 1.0))]
             if exact:
                 matches = [r for r in exact if
-                           (r.get('year_diff') in (0, 1)
+                           (r.get('year_diff') in (None, 0, 1)
                             and (r.get('auto_author_signal') in ('first', 'coauthors', 'etal')
                                 or (r.get('auto_author_signal') == 'organization'
                                     and r.get('year_diff') == 0)))
@@ -396,7 +399,7 @@ def evaluate_auto_rule_on_manual(*, auto_labels, manual_labels):
     shared = truth.keys() & guessed.keys()
     correct = sum(truth[k] == guessed[k] for k in shared)
     return dict(
-        rule="auto_rule_v2",
+        rule=AUTO_RULE_VERSION,
         manual_entries=len(truth),
         predicted_entries=len(guessed),
         evaluated_entries=len(shared),
