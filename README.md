@@ -124,7 +124,7 @@ configs and selective offline recovery. Existing corpora are not overwritten.
 
 ## Milestone 3 — Matching
 
-M3 xếp hạng references của mỗi paper cho từng entry BibTeX, đánh giá MRR@5 và xuất dataset theo thành viên. Dùng Python >= 3.11 (do `hashlib.file_digest`), khuyến nghị Python 3.12. Cài môi trường bằng `python -m pip install -r m3/src/requirements.txt`. Mã xử lý và CLI trong `m3/src/`, công cụ phân tích trong `m3/src/tools/`, cấu hình đường dẫn và thành viên trong `m3/configs/`, kiểm thử trong `m3/tests/`. Xem [đặc trưng](m3/docs/FEATURES.md), [gán nhãn](m3/docs/LABELS.md) và [thí nghiệm](m3/docs/EXPERIMENTS.md).
+M3 xếp hạng references của mỗi paper cho từng entry BibTeX, đánh giá MRR@5 và xuất dataset theo thành viên. Dùng Python >= 3.11 (do `hashlib.file_digest`), khuyến nghị Python 3.12. Cài môi trường bằng `python -m pip install -r m3/src/requirements.txt`. Cài thêm `python -m pip install -r m3/src/requirements-extra.txt` để kiểm thử streaming Hugging Face, tải dataset lên Hub hoặc làm poster. Mã xử lý và CLI trong `m3/src/`, công cụ phân tích trong `m3/src/tools/`, cấu hình đường dẫn và thành viên trong `m3/configs/`, kiểm thử trong `m3/tests/`. Xem [đặc trưng](m3/docs/FEATURES.md), [gán nhãn](m3/docs/LABELS.md) và [thí nghiệm](m3/docs/EXPERIMENTS.md).
 
 ### Thứ tự chạy
 
@@ -184,4 +184,4 @@ M3 không có một CLI điều phối cả 7 stage: catalog dùng `inputs.prepa
 
 Luật `auto_rule_v5` dùng tín hiệu giống model nên MRR trên nhãn auto có tính vòng tròn. Chọn theo match_rate và yêu cầu tối thiểu 10 nhãn ở valid/test còn gây thiên lệch về paper dễ; không coi MRR auto là độ chính xác độc lập. Ưu tiên báo `test.manual`. Với test chỉ vài chục entry, các entry trong cùng paper có thể tương quan. Ưu tiên CI bootstrap theo paper và ghi số paper, số entry thực tế **&lt;điền sau khi chạy&gt;**.
 
-For automatic `match_rate` selection, prepare pairs for the full assigned search range with `--mask-fraction 0`. Keep `pairing_report.csv` beside its original manifest. The current pairing report records `rule_matched_entries`; labeling verifies its checksum and loads only selected publications' pairs. Rank first by the >=10-match evaluation floor, then Wilson lower bound and match count. This reduces tiny-sample bias but still favors easy papers.
+Khi dùng `match_rate`, dựng pairs cho toàn bộ dải ID được giao với `--mask-fraction 0`. Đặt `pairing_report.csv` cạnh manifest gốc. Labeling kiểm tra checksum của báo cáo, chọn paper dựa trên `rule_matched_entries` rồi chỉ nạp pairs của các paper đã chọn. Thứ tự ưu tiên là đạt ngưỡng valid/test, cận dưới Wilson của tỷ lệ match, số match giảm dần, rồi ID tăng dần.

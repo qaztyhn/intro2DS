@@ -1,0 +1,8 @@
+# Optional Hugging Face dataset streaming test
+datasets==5.2.0
+
+# Upload an exported dataset to Hugging Face
+huggingface_hub==2.4.0
+
+# Prepare poster slides
+python-pptx==1.0.2

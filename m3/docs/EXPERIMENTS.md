@@ -239,10 +239,10 @@ Test của TV3: `test_evaluate.py` (T3-1, T3-2, đối chiếu tuyệt đối v�
 (T3-3, T3-4, T3-5, T3-7), `test_offline.py` (T3-6), `test_experiments.py` (T3-8, che), `test_integration_tv3.py`
 (fixture → 0.75), `test_run_tv3.py` (end-to-end, chặn socket).
 
-### Review safeguards
+### Kiểm tra khi chọn model và xuất dữ liệu
 
-The TV3 output directory must not already exist, even if empty. CV uses only train publications and distributes publications with both positive and negative candidate pairs across folds. Before grid search it checks that every fold's training set has both classes; if fewer than two informative train publications exist, it fails with actionable counts rather than choosing hyperparameters on valid/test. `selection.cv.fold_class_counts` records the preflight. `data_summary.publication_coverage_by_partition_and_pool` and the valid/test pool blocks report publications with/without labels and the number of entries in Q. An empty auto pool has null MRR, not zero.
+Thư mục kết quả phải mới. CV chỉ dùng paper train và phân các paper có cả cặp dương lẫn cặp âm vào các fold. Trước khi dò siêu tham số, chương trình kiểm tra mỗi tập huấn luyện có đủ hai lớp. Nếu có dưới hai paper train cung cấp cả hai lớp, chương trình dừng và báo số lượng. Xem số cặp mỗi lớp tại `selection.cv.fold_class_counts`. Trường `data_summary.publication_coverage_by_partition_and_pool` và các khối valid/test cho biết số paper có hoặc thiếu nhãn và số entry trong Q. Pool auto rỗng có MRR bằng null.
 
-Export checker streams projected Parquet batches of at most 8192 rows and uses a temporary SQLite element index. BibTeX/reference/prediction keys still occupy RAM. The export CLI fills dataset card member and assigned ID bounds from assignments; no unverified license is asserted.
+Bộ kiểm tra bản xuất đọc các cột cần thiết theo batch tối đa 8192 dòng và lập chỉ mục element bằng SQLite tạm. Các khóa BibTeX, reference và prediction vẫn nằm trong RAM. CLI điền thành viên và giới hạn dải ID vào dataset card từ assignments. Nhóm cần xác minh giấy phép trước khi công bố.
 
-CV now selects by macro-MRR across manual train publications (fallback: all train publications if there are no manual ones), reports micro and both pool macro scores and records tied grid indices. Folds reuse prepared train rows within each grid; mask files are loaded one level at a time. Title ablation groups are title_base, title_fuzzy and title_relative (only groups present are evaluated).
+CV chọn theo macro-MRR trên các paper manual trong train theo mục 2, đồng thời ghi micro-MRR, macro-MRR của cả hai pool và chỉ số các cấu hình hòa điểm. Mỗi fold tái sử dụng các dòng train đã chuẩn bị trong cùng lượt dò siêu tham số. Các bảng mask được nạp từng mức một. Thí nghiệm bỏ đặc trưng tiêu đề chỉ xét các nhóm hiện diện trong `title_base`, `title_fuzzy` và `title_relative`.
