@@ -1,14 +1,17 @@
 from pathlib import Path
 import csv
+import json
+
+import pyarrow as pa
 
 import pyarrow.parquet as pq
 import pytest
 
 from m3.src.contracts import MaskConfig, make_table, validate_pairs
-from m3.src.features import (PAIR_SCHEMA, build_pair_batch, extract_entry_arxiv_ids,
+from m3.src.features import (FEATURE_NAMES, PAIR_SCHEMA, build_pair_batch, extract_entry_arxiv_ids,
                              get_first_author_surname, is_masked, normalize_title,
                              prepare_pairs)
-from m3.src.pairing import read_ids
+from m3.src.pairing import main as run_pairing, read_ids
 
 P, R1, R2 = '2507.00001', '2301.00001', '2301.00002'
 
@@ -52,6 +55,7 @@ def test_pairs_and_missing():
     assert rows[2]['arxiv_id_match'] is None
     empty = build_pair_batch(arxiv_id=P, bibtex=bib, references=make_table('references', []))
     assert empty.queries.num_rows == 2 and empty.pairs.num_rows == 0
+    assert empty.pairs.schema.field("title_compact_similarity") == pa.field("title_compact_similarity", pa.float64())
     assert empty.pairs.schema.equals(PAIR_SCHEMA)
     assert build_pair_batch(arxiv_id=P, bibtex=bib, references=refs).pairs.equals(result.pairs)
 
@@ -109,6 +113,15 @@ def test_prepare_pairs(tmp_path):
         pq.write_table(table,catalog/f'{name}.parquet')
     kwargs = dict(catalog_dir=catalog,bibtex_path=tmp_path/'bibtex.parquet',publication_ids=[empty_paper,P])
     out = prepare_pairs(**kwargs,output_dir=tmp_path/'out')
+    ids_file = tmp_path / 'ids.txt'
+    ids_file.write_text(P + '\n')
+    cli_out = tmp_path / 'cli-out'
+    assert run_pairing(['--catalog-dir', str(catalog), '--bibtex-path', str(kwargs['bibtex_path']),
+                        '--ids-file', str(ids_file), '--output-dir', str(cli_out),
+                        '--allow-unverified-snapshot']) == 0
+    manifest = json.loads((cli_out / 'manifest.json').read_text())
+    assert manifest['features'] == FEATURE_NAMES
+    assert 'title_compact_similarity' in manifest['features']
     assert pq.read_table(out/'pairs.parquet').num_rows == 4
     with (out/'pairing_report.csv').open() as f:
         report = list(csv.DictReader(f))

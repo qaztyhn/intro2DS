@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import html
 import json
 import logging
 import math
@@ -24,6 +25,7 @@ from .contracts import (MaskConfig, SCHEMAS, make_table, normalize_arxiv_id,
 
 LOG = logging.getLogger(__name__)
 EXTRA_FEATURES = [
+    pa.field('title_compact_similarity', pa.float64()),
     pa.field('title_exact_match', pa.bool_()),
     pa.field('title_token_jaccard', pa.float64()),
     pa.field('title_char_ngram_similarity', pa.float64()),
@@ -59,8 +61,38 @@ _ACCENT_RE = re.compile(r"\\(['`\"^~=.]|[cvuHrkbd](?![A-Za-z]))\s*\{?([A-Za-z])\
 _LATEX_LETTERS = {'ae': 'ae', 'AE': 'AE', 'oe': 'oe', 'OE': 'OE', 'ss': 'ss',
                   'o': 'o', 'O': 'O', 'l': 'l', 'L': 'L', 'i': 'i', 'j': 'j'}
 _FORMAT_RE = re.compile(r'\\(?:textbf|textit|texttt|textsc|emph|mathrm|mathbf|mathit|operatorname|protect|bfseries|itshape)\b')
-_GREEK = {'delta': 'delta', 'lambda': 'lambda', 'alpha': 'alpha',
-          'beta': 'beta', 'gamma': 'gamma', 'theta': 'theta', 'mu': 'mu'}
+MARKUP_TAG = re.compile(r'</?[A-Za-z][^>]*>')
+PREAMBLE_COMMAND = re.compile(r'\\(?:documentclass|usepackage)\b')
+_PREAMBLE = re.compile(PREAMBLE_COMMAND.pattern + r'\s*(?:\[[^\]]*\]\s*)?\{[^{}]*\}'
+                       r'|\\(?:begin|end)\s*\{document\}')
+_MATH = re.compile(r'(?<!\\)\$((?:\\.|[^$\\])*)(?<!\\)\$', re.DOTALL)
+# Extend with verified publisher placeholders in normalized form.
+PLACEHOLDER_TITLES = frozenset({'oup accepted manuscript'})
+
+# Unicode forms and TeX control words share a canonical spelling.
+_GREEK = {}
+for _forms, _name, *_aliases in (
+    ('α', 'alpha'), ('β', 'beta'), ('γ', 'gamma'), ('δ', 'delta'),
+    ('εϵ', 'epsilon', 'varepsilon'), ('ζ', 'zeta'), ('η', 'eta'),
+    ('θϑ', 'theta', 'vartheta'), ('ι', 'iota'), ('κϰ', 'kappa', 'varkappa'),
+    ('λ', 'lambda'), ('μ', 'mu'), ('ν', 'nu'), ('ξ', 'xi'), ('ο', 'omicron'),
+    ('πϖ', 'pi', 'varpi'), ('ρϱ', 'rho', 'varrho'), ('σς', 'sigma', 'varsigma'),
+    ('τ', 'tau'), ('υ', 'upsilon'), ('φϕ', 'phi', 'varphi'), ('χ', 'chi'),
+    ('ψ', 'psi'), ('ω', 'omega'),
+):
+    _GREEK.update(dict.fromkeys((*_forms, _name, *_aliases), _name))
+
+_TEX_COMMAND = re.compile(r'(\\ensuremath\s*)?\\([A-Za-z]+)(\s*)')
+
+
+def _greek_command(match):
+    name = _GREEK.get(match[2].lower())
+    if name is None:
+        return match[0]
+    # A bare control word consumes its delimiter. For an unbraced
+    # \ensuremath argument the following space belongs to the outer title.
+    return name + (match[3] if match[1] else '')
+
 
 
 def _plain(value: str | None) -> str:
@@ -75,29 +107,36 @@ def _plain(value: str | None) -> str:
     return ''.join(c for c in s if not unicodedata.combining(c))
 
 
-def normalize_title(title: str | None) -> str:
-    s = _plain(title)
-    # Braces group text; removing them preserves a word split by TeX grouping.
+def _words(s: str) -> str:
     s = s.replace('{', '').replace('}', '')
     return ' '.join(''.join(c if c.isalnum() else ' ' for c in s).split())
 
 
+def _title_words(title: str | None) -> str:
+    """Normalized title before publisher placeholders are treated as missing."""
+    s = MARKUP_TAG.sub('', html.unescape(title or ''))
+    s = _PREAMBLE.sub('', s)
+    s = _TEX_COMMAND.sub(_greek_command, s)
+    s = re.sub(r'\\ensuremath\b', '', s)
+    s = _MATH.sub(lambda m: re.sub(r'[_^{}\s]', '', _plain(m[1])), s)
+    # Fold again after compatibility decomposition (e.g. mathematical capitals).
+    s = _plain(s).casefold()
+    return _words(''.join(_GREEK.get(c, c) for c in s))
+
+
+def normalize_title(title: str | None) -> str:
+    """Normalize model and labeling titles, treating placeholders as missing."""
+    words = _title_words(title)
+    return '' if words in PLACEHOLDER_TITLES else words
+
+
 def normalize_auto_title(title: str | None) -> str:
-    """Additional math normalization for the automatic rule only."""
-    s = title or ''
-    s = re.sub(r'\\ensuremath\s*\{?\s*\\([A-Za-z]+)\}?',
-               lambda m: _GREEK.get(m[1].lower(), m[0]), s)
-    s = re.sub(r'\\([A-Za-z]+)\b',
-               lambda m: _GREEK.get(m[1].lower(), m[0]), s)
-    s = s.translate(str.maketrans({'δ': 'delta', 'Δ': 'delta',
-                                   'λ': 'lambda', 'Λ': 'lambda',
-                                   'α': 'alpha', 'β': 'beta', 'γ': 'gamma',
-                                   'θ': 'theta', 'μ': 'mu'}))
-    return normalize_title(s)
+    """Compatibility alias for the shared title normalizer."""
+    return normalize_title(title)
 
 
 def normalize_author(name: str | None) -> str:
-    return normalize_title(name)
+    return _words(_plain(name))
 
 
 @lru_cache(maxsize=16384)
@@ -254,7 +293,7 @@ def _same(a, b):
 def _prepared(title, authors, year):
     t = normalize_title(title)
     names = [_surname(a) for a in (authors or [])]
-    return {'title': t, 'auto_title': normalize_auto_title(title), 'raw_authors': authors or [], 'tokens': frozenset(t.split()), 'grams': _trigrams(t),
+    return {'title': t, 'compact': t.replace(' ', ''), 'raw_authors': authors or [], 'tokens': frozenset(t.split()), 'grams': _trigrams(t),
             'first': names[0] if names else None, 'last': names[-1] if names else None,
             'authors': frozenset(n for n in names if n),
             'count': len(names) if names and all(names) else None, 'year': year}
@@ -265,6 +304,7 @@ def _features(e, r, ids, ref_id, rule_ids=None):
     ya, yb = e['year'], r['year']
     ca, cb = e['count'], r['count']
     return {
+        'title_compact_similarity': fuzz.ratio(e['compact'], r['compact']) / 100 if a and b else None,
         'title_similarity': fuzz.ratio(a, b) / 100 if a and b else None,
         'first_author_match': _same(e['first'], r['first']),
         'year_diff': abs(ya-yb) if ya is not None and yb is not None else None,
@@ -280,11 +320,10 @@ def _features(e, r, ids, ref_id, rule_ids=None):
         'author_missing': not (e['authors'] and r['authors']),
         'year_missing': ya is None or yb is None,
         'auto_author_signal': _auto_author_signal(e['raw_authors'], r['raw_authors'])
-                              if e['auto_title'] and e['auto_title'] == r['auto_title']
+                              if a and a == b
                               and (ya is None or yb is None or abs(ya-yb) <= 1)
                               else None,
-        'auto_title_exact_match': (e['auto_title'] == r['auto_title'])
-                                  if e['auto_title'] and r['auto_title'] else None,
+        'auto_title_exact_match': a == b if a and b else None,
         'auto_id_conflict': bool(rule_ids and ref_id not in rule_ids),
         'auto_multiple_ids': len(rule_ids or ()) > 1,
     }

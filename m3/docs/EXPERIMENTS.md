@@ -80,6 +80,10 @@ python -m m3.src.pipeline --stage export \
 
 Bản cuối yêu cầu mỗi entry BibTeX của bài thuộc train, valid hoặc test có đúng một dòng dự đoán, với partition và ground truth khớp đầu vào. `--preview` cho phép tạo bản kiểm tra schema trước khi có dự đoán và ghi trạng thái preview trong manifest.
 
+Sau khi đổi chuẩn hóa tiêu đề, chạy lại `m3.src.pairing` cho bảng gốc và từng mức che vì các file
+`pairs.parquet` cũ không còn hợp lệ. Sau đó chạy lại `m3.src.labeling run` với bảng gốc để cập nhật
+nhãn tự động. Nhãn gán tay được giữ nguyên.
+
 ## 2. Quy tắc chung
 
 - **Q (mẫu đánh giá)** = entry **có nhãn** của bài thuộc partition đánh giá. Entry chưa gán nhãn không nằm trong mẫu số.
@@ -108,6 +112,9 @@ Bản cuối yêu cầu mỗi entry BibTeX của bài thuộc train, valid hoặ
 | `candidate_distribution` | (g) Số ứng viên của các bài test, cộng hai tỉ lệ tín hiệu arXiv ID theo entry (mục 3). |
 | MRR theo pool và thành viên + CI | (f) Nằm trong khối `test` của **mỗi** thí nghiệm. |
 
+- `title_compact_similarity` là tỷ lệ tương đồng RapidFuzz trên hai tiêu đề đã chuẩn hóa và bỏ hết
+  khoảng trắng. Cột này giúp model so khớp từ bị tách bởi xuống dòng quanh MathML và nhận giá trị null
+  khi một phía thiếu tiêu đề. Baseline tiêu đề vẫn dùng `title_similarity`.
 - **Nhóm đặc trưng (ablation, kiểm tra che).** Suy từ tên cột, ánh xạ cột → nhóm ghi trong `ablation.feature_groups`:
   chứa `title` → `title`; `author` → `author`; `year` → `year`; `arxiv_id`/`doi`/`url` → `id`; còn lại → `other`. Cột mới do TV1
   thêm tự rơi vào một nhóm. Chỉ nhóm có cột được dùng mới được ablate; nếu bỏ nhóm mà không còn đặc trưng nào thì ghi `skipped`
