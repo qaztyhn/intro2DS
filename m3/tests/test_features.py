@@ -181,6 +181,11 @@ def test_prepare_pairs(tmp_path):
     assert run_pairing(['--catalog-dir', str(catalog), '--bibtex-path', str(kwargs['bibtex_path']),
                         '--ids-file', str(ids_file), '--output-dir', str(cli_out),
                         '--allow-unverified-snapshot']) == 0
+    with pytest.raises(ValueError, match="BibTeX SHA256 mismatch"):
+        run_pairing(["--catalog-dir", str(catalog), "--bibtex-path", str(kwargs["bibtex_path"]),
+                     "--ids-file", str(ids_file), "--output-dir", str(tmp_path / "unverified"),
+                     "--expected-bibtex-sha256", ""])
+    assert not (tmp_path / "unverified").exists()
     manifest = json.loads((cli_out / 'manifest.json').read_text())
     assert manifest['rule'] == 'auto_rule_v5'
     assert manifest['features'] == FEATURE_NAMES

@@ -61,7 +61,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     ids = read_ids(args.ids_file)
     checksums = bibtex_checksums(args.bibtex_path)
-    if args.expected_bibtex_sha256:
+    if args.expected_bibtex_sha256 is not None:
         if not args.bibtex_path.is_file() or next(iter(checksums.values())) != args.expected_bibtex_sha256.strip().lower():
             raise ValueError('BibTeX SHA256 mismatch; stop and confirm M2 snapshot with TV2')
     if args.expected_bibtex_checksums:

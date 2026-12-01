@@ -805,3 +805,28 @@ def test_labeling_verifies_local_catalog_snapshot(tmp_path, strategy, table):
     with pytest.raises(ValueError, match=f"{table}.parquet checksum"):
         run_labeling(**args, output_dir=tmp_path / "invalid")
     assert not (tmp_path / "invalid").exists()
+
+
+def test_labeling_verifies_review_bibtex_and_uses_one_shot_csv_paths(tmp_path):
+    import json
+    import pyarrow.parquet as pq
+    from m3.src.labeling import run_labeling
+    from m3.src.pairing import sha256
+
+    source, gold = write_runner_inputs(tmp_path)
+    snapshot = tmp_path / "original.parquet"
+    bib = make_table("bibtex", [dict(arxiv_id=P, citation_key="k", title="Same title", year=2020)])
+    pq.write_table(bib, snapshot)
+    path = source / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["bibtex_sha256"] = {snapshot.name: sha256(snapshot)}
+    path.write_text(json.dumps(manifest))
+
+    renamed = tmp_path / "copy.parquet"
+    renamed.write_bytes(snapshot.read_bytes())
+    run_labeling(input_dir=source, manual_csvs=[], bibtex=renamed, output_dir=tmp_path / "copied")
+    pq.write_table(make_table("bibtex", [dict(bib.to_pylist()[0], year=2021)]), renamed)
+    with pytest.raises(ValueError, match="BibTeX snapshot"):
+        run_labeling(input_dir=source, manual_csvs=[], bibtex=renamed, output_dir=tmp_path / "changed")
+    report = run_labeling(input_dir=source, manual_csvs=iter([gold]), output_dir=tmp_path / "once")
+    assert report["complete"]

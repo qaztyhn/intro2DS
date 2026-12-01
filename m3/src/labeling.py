@@ -45,7 +45,7 @@ def file_checksums(paths):
     return result
 
 
-def _check_pairing_manifest(path, source, *, allow_unverified_snapshot):
+def _check_pairing_manifest(path, source, checksums, *, allow_unverified_snapshot):
     """Reject known masked inputs and verify the pairing checksum when supplied."""
     manifest = json.loads(path.read_text(encoding="utf-8"))
     fraction = manifest.get("mask_fraction")
@@ -56,7 +56,7 @@ def _check_pairing_manifest(path, source, *, allow_unverified_snapshot):
                           ("crawl_status.parquet", "catalog_sha256")):
         local = source / name
         expected = manifest.get(section, {}).get(name)
-        if not expected or file_checksums([local])[str(local.resolve())] != expected:
+        if not expected or checksums[str(local.resolve())] != expected:
             raise ValueError(f"[pairing manifest] missing or mismatched {name} checksum")
     if manifest.get("inputs_unchanged_during_run") is False:
         raise ValueError("[pairing manifest] inputs changed during pairing")
@@ -80,19 +80,9 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
     manifest_path = Path(pairing_manifest) if pairing_manifest is not None else source / "manifest.json"
     manifest_verified = manifest_path.is_file()
     pairing_info = None
-    if manifest_verified:
-        pairing_info = _check_pairing_manifest(manifest_path, source,
-                                               allow_unverified_snapshot=allow_unverified_snapshot)
-    elif pairing_manifest is not None or not allow_no_manifest:
+    if not manifest_verified and (pairing_manifest is not None or not allow_no_manifest):
         raise FileNotFoundError(f"[pairing manifest] missing {manifest_path}; supply the original manifest "
                                 "or explicitly use --allow-no-manifest for an unverified diagnostic run")
-    # Check schema before loading the potentially large table.
-    schema = pq.ParquetFile(source / "pairs.parquet").schema_arrow
-    if "auto_id_match" not in schema.names or not pa.types.is_boolean(schema.field("auto_id_match").type):
-        raise ValueError("[pairs] missing or invalid auto_id_match; rerun pairing with --mask-fraction 0")
-    missing_rule_columns = RULE_V5_COLUMNS - set(schema.names)
-    if missing_rule_columns:
-        raise ValueError(f"[pairs] missing {AUTO_RULE_VERSION} columns {sorted(missing_rule_columns)}; rerun TV1 pairing")
     names = (
         "assignments",
         "manual_publications",
@@ -105,24 +95,48 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
         if auto_strategy not in ("random", "match_rate"):
             raise ValueError(f"Unknown auto selection strategy {auto_strategy!r}")
         names = tuple(n for n in names if n != "auto_publications")
-    paths = [source / f"{name}.parquet" for name in names] + list(
-        map(Path, manual_csvs)
-    )
+    manual_csvs = list(map(Path, manual_csvs))
+    paths = [source / f"{name}.parquet" for name in names] + manual_csvs
+    bibtex_files = []
     if bibtex is not None:
         bibtex = Path(bibtex)
-        paths.extend(sorted(bibtex.rglob("*.parquet")) if bibtex.is_dir() else [bibtex])
-    if manifest_path.exists():
+        bibtex_files = sorted(bibtex.rglob("*.parquet")) if bibtex.is_dir() else [bibtex]
+        if not bibtex_files:
+            raise FileNotFoundError(f"No Parquet under {bibtex}")
+        paths.extend(bibtex_files)
+    if manifest_verified:
         paths.append(manifest_path)
+    checksums = file_checksums(paths)
+    if manifest_verified:
+        pairing_info = _check_pairing_manifest(manifest_path, source, checksums,
+                                               allow_unverified_snapshot=allow_unverified_snapshot)
+        if bibtex_files:
+            expected = pairing_info.get("bibtex_sha256")
+            actual = {p.relative_to(bibtex).as_posix() if bibtex.is_dir() else p.name:
+                      checksums[str(p.resolve())] for p in bibtex_files}
+            # A single Parquet file can be renamed when copied.
+            matches = (actual == expected if bibtex.is_dir() else
+                       isinstance(expected, dict) and list(actual.values()) == list(expected.values()))
+            if not matches:
+                raise ValueError("[pairing manifest] missing or mismatched BibTeX snapshot checksum")
+
+    # Check schema before loading the potentially large table.
+    schema = pq.ParquetFile(source / "pairs.parquet").schema_arrow
+    if "auto_id_match" not in schema.names or not pa.types.is_boolean(schema.field("auto_id_match").type):
+        raise ValueError("[pairs] missing or invalid auto_id_match; rerun pairing with --mask-fraction 0")
+    missing_rule_columns = RULE_V5_COLUMNS - set(schema.names)
+    if missing_rule_columns:
+        raise ValueError(f"[pairs] missing {AUTO_RULE_VERSION} columns {sorted(missing_rule_columns)}; rerun TV1 pairing")
     summary_path = manifest_path.parent / "pairing_report.csv"
     use_summary = (auto_strategy == "match_rate" and pairing_info is not None
                    and pairing_info.get("rule") == AUTO_RULE_VERSION
                    and summary_path.is_file())
     if use_summary:
         expected = pairing_info.get("output_sha256", {}).get("pairing_report.csv")
-        if not expected or file_checksums([summary_path])[str(summary_path.resolve())] != expected:
+        checksums.update(file_checksums([summary_path]))
+        if not expected or checksums[str(summary_path.resolve())] != expected:
             raise ValueError("[pairing manifest] mismatched pairing_report.csv checksum")
         paths.append(summary_path)
-    checksums = file_checksums(paths)
     tables = {
         name: canonical_table(name, pq.read_table(source / f"{name}.parquet"))
         for name in names if not (use_summary and name == "pairs")
@@ -175,7 +189,7 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
     metadata = {}
     manual_labels = load_manual_labels(
         manual_csvs, **context, assignments=assignments, manual_publications=manual, metadata=metadata,
-        bibtex=pq.read_table(bibtex, columns=["arxiv_id", "citation_key", "title"]) if bibtex is not None else None
+        bibtex=pq.read_table(bibtex_files, columns=["arxiv_id", "citation_key", "title"]) if bibtex is not None else None
     )
     if auto_strategy is None or use_summary:
         auto = tables["auto_publications"]
