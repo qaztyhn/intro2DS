@@ -26,6 +26,8 @@ Từ lượt labeling đã có splits, dựng đầu vào theo đúng tập pape
 python -m m3.src.tools.prepare_model_input --labeling-dir /data/label-run --pairs-path /data/pairing/pairs.parquet --queries-path /data/catalog/queries.parquet --output-dir /data/model-input --mask-fractions 0 0.25 0.5 1 --bibtex-path /data/m2/bibtex.parquet --catalog-dir /data/catalog
 ```
 
+Ở mỗi mức mask, công cụ đối chiếu từng cặp theo `(arxiv_id, citation_key, ref_arxiv_id)`. Chỉ `arxiv_id_match` của entry được chọn che mới chuyển thành null. Các feature còn lại, kể cả các cột chẩn đoán `auto_*`, phải khớp với pairs gốc của lượt labeling. Khi phát hiện sai khác, công cụ báo mức mask, khóa và tên cột rồi hủy thư mục đầu ra.
+
 Chạy model trên đầu vào vừa tạo:
 
 ```bash

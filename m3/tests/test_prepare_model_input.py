@@ -1,15 +1,17 @@
 import json
+import sqlite3
+from contextlib import closing
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from m3.src.contracts import make_table
-from m3.src.features import prepare_pairs
+from m3.src.contracts import MaskConfig, make_table
+from m3.src.features import PAIR_SCHEMA, prepare_pairs
 from m3.src.labeling import run_labeling
 from m3.src.pairing import sha256
 from m3.src.run_tv3 import run
-from m3.src.tools.prepare_model_input import prepare_model_input
+from m3.src.tools.prepare_model_input import _check_mask, _index_pairs, prepare_model_input
 from m3.tests.test_labels import write_runner_inputs
 
 
@@ -53,6 +55,14 @@ def test_labeling_to_masked_model_run(tmp_path):
                  masked_pairs_dir=model_input / "masked_pairs_dir")
     assert set(pq.read_table(result["predictions"])["arxiv_id"].to_pylist()) == selected
 
+    # A catalog can keep all candidate keys while changing the actual experiment.
+    for row in refs[::2]:
+        row["ref_title"] = "Changed after labeling"
+    pq.write_table(make_table("references", refs), catalog / "references.parquet")
+    with pytest.raises(ValueError, match=r"Mask 1.*title_similarity"):
+        prepare_model_input(**{**args, "mask_fractions": [1]}, output_dir=tmp_path / "drift")
+    assert not (tmp_path / "drift").exists()
+
     # Change one distractor on every paper, including selected publications.
     for row in refs[1::2]:
         row["ref_arxiv_id"] = "2301.99998"
@@ -85,3 +95,30 @@ def test_rejects_mixed_labeling_snapshot(tmp_path, change):
         prepare_model_input(labeling_dir=labeled, pairs_path=pairs,
                             queries_path=source / "queries.parquet", output_dir=output)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("fraction, feature, value", [
+    (0, "arxiv_id_match", None),       # erased on an unmasked entry
+    (1, "arxiv_id_match", True),       # leaked on a masked entry
+    (1, "auto_id_match", None),        # rule diagnostics always use original IDs
+    (1, "title_similarity", None),     # NaN and null remain distinguishable
+])
+def test_mask_preserves_features_by_key(tmp_path, fraction, feature, value):
+    rows = [dict(arxiv_id="2507.00001", citation_key=k, ref_arxiv_id="2301.00001",
+                 arxiv_id_match=True, auto_id_match=True, title_similarity=float("nan"),
+                 title_missing=True, author_missing=True, year_missing=True) for k in ("a", "b")]
+    masked = [dict(r, arxiv_id_match=None if fraction else True) for r in reversed(rows)]
+    mask = MaskConfig(fraction=fraction)
+    with closing(sqlite3.connect(":memory:")) as db:
+        path = tmp_path / "pairs.parquet"
+        pq.write_table(pa.Table.from_pylist(rows, schema=PAIR_SCHEMA), path)
+        _index_pairs(db, path, "original")
+        pq.write_table(pa.Table.from_pylist(masked, schema=PAIR_SCHEMA), path)
+        _index_pairs(db, path, "masked")
+        _check_mask(db, mask)
+        db.execute("DROP TABLE masked")
+        masked[0][feature] = value
+        pq.write_table(pa.Table.from_pylist(masked, schema=PAIR_SCHEMA), path)
+        _index_pairs(db, path, "masked")
+        with pytest.raises(ValueError, match=f"feature mismatch.*{feature}"):
+            _check_mask(db, mask)

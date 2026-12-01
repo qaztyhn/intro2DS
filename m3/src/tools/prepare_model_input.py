@@ -3,16 +3,18 @@ import argparse
 import json
 from contextlib import closing
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 import shutil
 import sqlite3
 import tempfile
 
+import pyarrow as pa
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 
 from m3.src.contracts import KEYS, MaskConfig, validate_table
-from m3.src.features import prepare_pairs
+from m3.src.features import PAIR_SCHEMA, is_masked, prepare_pairs
 from m3.src.pairing import sha256
 
 
@@ -24,15 +26,52 @@ def _filter_papers(source, destination, ids):
             writer.write_batch(batch)
 
 
-def _index_keys(db, path, table):
-    db.execute(f"CREATE TABLE {table} (paper TEXT, citation TEXT, ref TEXT, "
-               "PRIMARY KEY (paper, citation, ref)) WITHOUT ROWID")
-    for batch in pq.ParquetFile(path).iter_batches(columns=KEYS["pairs"], batch_size=32768):
-        rows = zip(*(column.to_pylist() for column in batch.columns))
+PAIR_KEYS = ", ".join(KEYS["pairs"])
+PAIR_FEATURES = [name for name in PAIR_SCHEMA.names if name not in KEYS["pairs"]]
+
+
+def _index_pairs(db, path, table):
+    parquet = pq.ParquetFile(path)
+    schema = parquet.schema_arrow
+    if (sorted(schema.names) != sorted(PAIR_SCHEMA.names) or
+            any(schema.field(f.name).type != f.type for f in PAIR_SCHEMA)):
+        raise ValueError(f"Incompatible pair feature schema in {path}")
+    columns = ", ".join(PAIR_SCHEMA.names)
+    db.execute(f"CREATE TABLE {table} ({columns}, PRIMARY KEY ({PAIR_KEYS})) WITHOUT ROWID")
+    placeholders = ", ".join("?" for _ in PAIR_SCHEMA)
+    for batch in parquet.iter_batches(columns=PAIR_SCHEMA.names, batch_size=8192):
+        # SQLite maps floating NaN to NULL. Index float bits to preserve both.
+        values = [col.view(pa.int64()).to_pylist() if pa.types.is_float64(col.type)
+                  else col.to_pylist() for col in batch.columns]
         try:
-            db.executemany(f"INSERT INTO {table} VALUES (?, ?, ?)", rows)
+            db.executemany(f"INSERT INTO {table} VALUES ({placeholders})", zip(*values))
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"Duplicate or null pair key in {path}") from exc
+
+
+def _check_mask(db, mask):
+    for left, right in (("original", "masked"), ("masked", "original")):
+        difference = db.execute(f"SELECT {PAIR_KEYS} FROM {left} EXCEPT "
+                                f"SELECT {PAIR_KEYS} FROM {right} LIMIT 1")
+        if key := difference.fetchone():
+            raise ValueError(f"Mask {mask.fraction}: pair key mismatch, {key} only in {left}")
+
+    @lru_cache(maxsize=4096)
+    def masked_entry(paper, citation):
+        return is_masked(paper, citation, mask)
+
+    db.create_function("masked_entry", 2, masked_entry)
+    checks = []
+    for name in PAIR_FEATURES:
+        expected = f"o.{name}"
+        if name == "arxiv_id_match":
+            expected = f"CASE WHEN masked_entry(o.arxiv_id, o.citation_key) THEN NULL ELSE {expected} END"
+        checks.append(f"WHEN m.{name} IS NOT ({expected}) THEN '{name}'")
+    mismatch = "CASE " + " ".join(checks) + " END"
+    row = db.execute(f"SELECT {PAIR_KEYS}, {mismatch} AS differing_feature FROM original o "
+                     f"JOIN masked m USING ({PAIR_KEYS}) WHERE differing_feature IS NOT NULL LIMIT 1").fetchone()
+    if row:
+        raise ValueError(f"Mask {mask.fraction}: feature mismatch for {row[:3]} in {row[3]}")
 
 
 def _input_digest(manifest, name):
@@ -79,18 +118,16 @@ def prepare_model_input(*, labeling_dir, pairs_path, queries_path, output_dir,
             with tempfile.TemporaryDirectory(dir=output) as tmp, closing(
                 sqlite3.connect(Path(tmp) / "keys.db")
             ) as db:
-                _index_keys(db, output / "pairs.parquet", "original")
+                _index_pairs(db, output / "pairs.parquet", "original")
                 for f in fractions:
                     suffix = format(Decimal(str(f)).normalize(), "f")
                     folder = output / "masked_pairs_dir" / f"mask_{suffix}"
+                    mask = MaskConfig(fraction=f, seed=seed)
                     prepare_pairs(catalog_dir=catalog_dir, bibtex_path=bibtex_path,
                                   publication_ids=ids, output_dir=folder,
-                                  mask=MaskConfig(fraction=f, seed=seed))
-                    _index_keys(db, folder / "pairs.parquet", "masked")
-                    for left, right in (("original", "masked"), ("masked", "original")):
-                        difference = db.execute(f"SELECT * FROM {left} EXCEPT SELECT * FROM {right} LIMIT 1")
-                        if key := difference.fetchone():
-                            raise ValueError(f"Mask {f}: pair key mismatch, {key} only in {left}")
+                                  mask=mask)
+                    _index_pairs(db, folder / "pairs.parquet", "masked")
+                    _check_mask(db, mask)
                     db.execute("DROP TABLE masked")
     except BaseException:
         shutil.rmtree(output)
