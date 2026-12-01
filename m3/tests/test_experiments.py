@@ -7,6 +7,8 @@ import pyarrow as pa
 import pytest
 
 from m3.src import experiments as ex
+from m3.src.masking import is_masked
+from m3.src.contracts import MaskConfig
 from m3.src.contracts import (make_table, validate_pairs, validate_split_design, validate_splits, validate_table)
 from m3.src.experiments import (bootstrap_ci, expected_random_rr, group_features, run_experiments)
 
@@ -60,18 +62,14 @@ def make_design(seed: int = 11, n_manual: int = 6, n_auto: int = 6):
     return d
 
 
-def masked_versions(pairs: pa.Table, fractions=(0.0, 0.25, 0.5, 1.0), seed: int = 5) -> dict[float, pa.Table]:
-    """Giả lập che bằng cách null hóa cột id/doi theo entry (KHÔNG dùng features.py): chỉ để thử đường chạy masked_pairs."""
+def masked_versions(pairs: pa.Table, fractions=(0.0, 0.25, 0.5, 1.0), seed: int = 2026) -> dict[float, pa.Table]:
+    """Generate ID/DOI masks with the entry selection used by pairing."""
     out = {}
     for f in fractions:
-        rng = random.Random(seed)
-        hide = {}
+        mask = MaskConfig(fraction=f, seed=seed)
         rows = pairs.to_pylist()
         for r in rows:
-            key = (r["arxiv_id"], r["citation_key"])
-            hide.setdefault(key, rng.random() < f)
-        for r in rows:
-            if hide[(r["arxiv_id"], r["citation_key"])]:
+            if is_masked(r["arxiv_id"], r["citation_key"], mask):
                 r["arxiv_id_match"] = r["doi_match"] = None
         out[f] = pa.Table.from_pylist(rows, schema=pairs.schema)
     return out
@@ -347,7 +345,7 @@ def test_no_warning_when_id_group_has_columns_even_if_only_arxiv_id_match(design
     _, r = result
     assert r["mask"]["warnings"] == []                                         # design có arxiv_id_match + doi_match
     only_arxiv = {f: t.drop(["doi_match"]) for f, t in masked_versions(design["pairs"]).items()}
-    r2 = json.loads(run_experiments(pairs=design["pairs"], labels=design["labels"], splits=design["splits"], seed=1,
+    r2 = json.loads(run_experiments(pairs=design["pairs"].drop(["doi_match"]), labels=design["labels"], splits=design["splits"], seed=1,
                                     output_dir=tmp_path, masked_pairs=only_arxiv).read_text())
     assert r2["mask"]["id_columns"] == ["arxiv_id_match"] and r2["mask"]["warnings"] == []   # một cột id là đủ
     assert r2["mask"]["levels"]["1"]["id_feature_nonnull_rate"]["train"]["rate"] == 0.0       # ValueError vẫn canh mức 1.0
@@ -355,7 +353,7 @@ def test_no_warning_when_id_group_has_columns_even_if_only_arxiv_id_match(design
 
 def test_warning_when_no_id_columns_and_no_warning_when_all_three_present(design, tmp_path):
     none = {f: t.drop(["arxiv_id_match", "doi_match"]) for f, t in masked_versions(design["pairs"]).items()}
-    r = json.loads(run_experiments(pairs=design["pairs"], labels=design["labels"], splits=design["splits"], seed=1,
+    r = json.loads(run_experiments(pairs=design["pairs"].drop(["arxiv_id_match", "doi_match"]), labels=design["labels"], splits=design["splits"], seed=1,
                                    output_dir=tmp_path / "n", masked_pairs=none).read_text())
     assert r["mask"]["id_columns"] == [] and "không có cột nhóm id" in r["mask"]["warnings"][0]
     assert r["mask"]["levels"]["1"]["id_feature_nonnull_rate"]["train"]["rate"] == 0.0

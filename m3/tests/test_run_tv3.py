@@ -287,3 +287,17 @@ def test_direct_model_can_verify_legacy_pairs_from_references(design, tmp_path):
         run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED)
     pq.write_table(design["references"], inp / "references.parquet")
     assert run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED)["predictions"]
+
+
+def test_direct_mask_directory_rejects_feature_drift(design, tmp_path):
+    inp = write_inputs(tmp_path / "in", design)
+    folder = tmp_path / "masks" / "mask_0.25"
+    folder.mkdir(parents=True)
+    masked = masked_versions(design["pairs"], fractions=[.25], seed=11)[.25]
+    rows = list(reversed(masked.to_pylist()))
+    rows[0]["title_similarity"] = -1.
+    pq.write_table(pa.Table.from_pylist(rows, schema=masked.schema), folder / "pairs.parquet")
+    with pytest.raises(ValueError, match=r"Mask 0.25.*title_similarity"):
+        run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED,
+            masked_pairs_dir=folder.parent, mask_seed=11)
+    assert not (tmp_path / "out").exists()

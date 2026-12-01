@@ -1,6 +1,4 @@
 import json
-import sqlite3
-from contextlib import closing
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -11,7 +9,8 @@ from m3.src.features import PAIR_SCHEMA, prepare_pairs
 from m3.src.labeling import run_labeling
 from m3.src.pairing import sha256
 from m3.src.run_tv3 import run
-from m3.src.tools.prepare_model_input import _check_mask, _index_pairs, prepare_model_input
+from m3.src.masking import mask_validator
+from m3.src.tools.prepare_model_input import prepare_model_input
 from m3.tests.test_labels import write_runner_inputs
 
 
@@ -111,16 +110,8 @@ def test_mask_preserves_features_by_key(tmp_path, fraction, feature, value):
                  title_missing=True, author_missing=True, year_missing=True) for k in ("a", "b")]
     masked = [dict(r, arxiv_id_match=None if fraction else True) for r in reversed(rows)]
     mask = MaskConfig(fraction=fraction)
-    with closing(sqlite3.connect(":memory:")) as db:
-        path = tmp_path / "pairs.parquet"
-        pq.write_table(pa.Table.from_pylist(rows, schema=PAIR_SCHEMA), path)
-        _index_pairs(db, path, "original")
-        pq.write_table(pa.Table.from_pylist(masked, schema=PAIR_SCHEMA), path)
-        _index_pairs(db, path, "masked")
-        _check_mask(db, mask)
-        db.execute("DROP TABLE masked")
+    with mask_validator(pa.Table.from_pylist(rows, schema=PAIR_SCHEMA), PAIR_SCHEMA) as check:
+        check(pa.Table.from_pylist(masked, schema=PAIR_SCHEMA), mask)
         masked[0][feature] = value
-        pq.write_table(pa.Table.from_pylist(masked, schema=PAIR_SCHEMA), path)
-        _index_pairs(db, path, "masked")
         with pytest.raises(ValueError, match=f"feature mismatch.*{feature}"):
-            _check_mask(db, mask)
+            check(pa.Table.from_pylist(masked, schema=PAIR_SCHEMA), mask)

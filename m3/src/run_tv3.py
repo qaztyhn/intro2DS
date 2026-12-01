@@ -129,7 +129,7 @@ def choose_model(exp: dict) -> tuple[str, str]:
 # ---------------------------------------------------------------------------------------------
 # Hàm chính
 # ---------------------------------------------------------------------------------------------
-def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str = "all_entries", label_meta=None) -> dict:
+def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str = "all_entries", label_meta=None, mask_seed=2026) -> dict:
     """Chạy toàn bộ và ghi 4 file vào `output_dir` (phải chưa tồn tại). Trả dict đường dẫn + metrics. Không ghi đè."""
     if scope not in SCOPES:
         raise ValueError(f"[predictions] scope '{scope}' không thuộc {list(SCOPES)}")
@@ -159,7 +159,8 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
     stage = Path(tempfile.mkdtemp(dir=out_dir.parent, prefix=".run_tv3_"))   # ghi vào thư mục tạm, xong mới đổi tên
     try:
         exp_path = run_experiments(pairs=pairs, labels=labels, splits=splits, seed=seed, output_dir=stage,
-                                   masked_pairs=masked, difficulty=difficulty, queries=queries, references=references)
+                                   masked_pairs=masked, difficulty=difficulty, queries=queries, references=references,
+                                   mask_seed=mask_seed)
         exp = json.loads(exp_path.read_text(encoding="utf-8"))
         name, reason = choose_model(exp)
         chosen = exp[name]
@@ -209,7 +210,7 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
         hashes = {n: _sha256(stage / n) for n in final_files}
         input_hashes = {n: (_sha256(p) if p.is_file() else None) for n, p in input_paths.items()}
         (stage / "handoff_G4.md").write_text(
-            _handoff(out_dir, final_files, rows, hashes, input_paths, input_hashes, tables, seed, scope, masked_pairs_dir, input_dir, label_meta),
+            _handoff(out_dir, final_files, rows, hashes, input_paths, input_hashes, tables, seed, scope, masked_pairs_dir, input_dir, label_meta, mask_seed),
             encoding="utf-8")
         os.chmod(stage, 0o755)
         if os.path.lexists(out_dir):
@@ -224,12 +225,12 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
             "metrics_content": metrics}
 
 
-def _handoff(out_dir, files, rows, hashes, input_paths, input_hashes, tables, seed, scope, masked_dir, input_dir, label_meta=None) -> str:
+def _handoff(out_dir, files, rows, hashes, input_paths, input_hashes, tables, seed, scope, masked_dir, input_dir, label_meta=None, mask_seed=2026) -> str:
     cmd = f"python -m m3.src.run_tv3 --input {Path(input_dir).resolve()} --output {out_dir.resolve()} --seed {seed} --scope {scope}"
     if label_meta is not None:
         cmd += f" --label-meta {Path(label_meta).resolve()}"
     if masked_dir is not None:
-        cmd += f" --masked-pairs-dir {Path(masked_dir).resolve()}"
+        cmd += f" --masked-pairs-dir {Path(masked_dir).resolve()} --mask-seed {mask_seed}"
     lines = ["# Bàn giao G4 (TV3 → TV4): model, predictions, thí nghiệm", "",
              "File này do `m3/src/run_tv3.py` sinh tự động; không có số liệu nào được nhập tay.", "",
              "## Tham số chạy", "", f"- seed: `{seed}`", f"- predictions_scope: `{scope}`",
@@ -259,6 +260,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--input", required=True, help="thư mục chứa pairs, labels, splits, queries (.parquet)")
     p.add_argument("--output", required=True, help="thư mục đầu ra chưa tồn tại; không ghi đè")
     p.add_argument("--seed", type=int, default=2026)
+    p.add_argument("--mask-seed", type=int, default=2026, help="seed dùng để tạo masked pairs")
     p.add_argument("--masked-pairs-dir", default=None, help="thư mục chứa mask_<tỉ lệ>/pairs.parquet (tùy chọn)")
     p.add_argument("--label-meta", type=Path)
     p.add_argument("--scope", default="all_entries", choices=SCOPES)
@@ -269,7 +271,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         info = run(input_dir=args.input, output_dir=args.output, seed=args.seed,
-                   masked_pairs_dir=args.masked_pairs_dir, scope=args.scope, label_meta=args.label_meta)
+                   masked_pairs_dir=args.masked_pairs_dir, mask_seed=args.mask_seed, scope=args.scope, label_meta=args.label_meta)
     except (FileExistsError, FileNotFoundError, ValueError) as e:      # lỗi đầu vào/đầu ra: báo gọn, mã thoát 1
         print(f"Lỗi ({type(e).__name__}): {e}", file=sys.stderr)
         return 1

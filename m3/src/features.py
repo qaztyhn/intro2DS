@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import html
-import json
 import logging
 import math
 import re
@@ -23,6 +21,8 @@ from rapidfuzz import fuzz
 
 from .contracts import (MaskConfig, SCHEMAS, make_table, normalize_arxiv_id,
                         validate_pairs, validate_table)
+
+from .masking import is_masked, validate_mask_config
 
 LOG = logging.getLogger(__name__)
 EXTRA_FEATURES = [
@@ -408,28 +408,6 @@ def extract_entry_arxiv_ids(entry: dict, *, masked_fields=()) -> set[str]:
     return result
 
 
-def _check_mask(mask):
-    if mask is None:
-        return
-    if not isinstance(mask, MaskConfig):
-        raise TypeError('mask must be contracts.MaskConfig or None')
-    if not math.isfinite(mask.fraction) or not 0 <= mask.fraction <= 1:
-        raise ValueError('mask.fraction must be within [0, 1]')
-    if set(mask.fields) - {'url', 'doi', 'arxiv_id'}:
-        raise ValueError('unsupported mask fields')
-
-
-def is_masked(arxiv_id: str, citation_key: str, mask: MaskConfig | None) -> bool:
-    if mask is None:
-        return False
-    _check_mask(mask)
-    # JSON encoding avoids ambiguous concatenations of key components.
-    payload = json.dumps([arxiv_id, citation_key, mask.seed], ensure_ascii=False,
-                         separators=(',', ':')).encode('utf-8')
-    value = int.from_bytes(hashlib.sha256(payload).digest()[:8], 'big')
-    return value < int(mask.fraction * (1 << 64))
-
-
 def _trigrams(text):
     return frozenset(text[i:i+3] for i in range(len(text)-2)) if len(text) >= 3 else frozenset([text]) if text else frozenset()
 
@@ -573,7 +551,7 @@ def _dedup_refs(rows):
 def build_pair_batch(*, arxiv_id, bibtex, references, mask: MaskConfig | None = None) -> PairBatch:
     """For one publication: all m*n candidates, no labels, no mutation."""
     paper = _id(arxiv_id, '[arxiv_id]')
-    _check_mask(mask)
+    validate_mask_config(mask)
     entries = _canonical_rows(bibtex, 'bibtex', paper)
     refs = _dedup_refs(_canonical_rows(references, 'references', paper))
     entries_table = make_table('bibtex', entries)
@@ -669,7 +647,7 @@ def prepare_pairs(*, catalog_dir, bibtex_path, publication_ids, output_dir, mask
     Per-paper validation enforces the complete m*n product. Failed/empty papers
     remain visible in the report; only eligible rows may be used for labeling.
     """
-    _check_mask(mask)
+    validate_mask_config(mask)
     if isinstance(publication_ids, (str, bytes, Path)):
         raise TypeError('publication_ids must be an iterable of IDs, not a filename')
     ids = [_id(a, '[publication_ids]') for a in publication_ids]

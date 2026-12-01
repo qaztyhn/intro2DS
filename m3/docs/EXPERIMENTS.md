@@ -26,7 +26,7 @@ Từ lượt labeling đã có splits, dựng đầu vào theo đúng tập pape
 python -m m3.src.tools.prepare_model_input --labeling-dir /data/label-run --pairs-path /data/pairing/pairs.parquet --queries-path /data/catalog/queries.parquet --output-dir /data/model-input --mask-fractions 0 0.25 0.5 1 --bibtex-path /data/m2/bibtex.parquet --catalog-dir /data/catalog
 ```
 
-Ở mỗi mức mask, công cụ đối chiếu từng cặp theo `(arxiv_id, citation_key, ref_arxiv_id)`. Chỉ `arxiv_id_match` của entry được chọn che mới chuyển thành null. Các feature còn lại, kể cả các cột chẩn đoán `auto_*`, phải khớp với pairs gốc của lượt labeling. Khi phát hiện sai khác, công cụ báo mức mask, khóa và tên cột rồi hủy thư mục đầu ra.
+Cả công cụ chuẩn bị đầu vào và `run_tv3 --masked-pairs-dir` đều thực hiện kiểm tra này. Khi tạo mask bằng seed riêng, truyền cùng giá trị qua `--mask-seed` cho model (mặc định 2026). Ở mỗi mức mask, chương trình đối chiếu từng cặp theo `(arxiv_id, citation_key, ref_arxiv_id)`. Chỉ `arxiv_id_match` của entry được chọn che mới chuyển thành null. Các feature còn lại, kể cả các cột chẩn đoán `auto_*`, phải khớp với pairs gốc của lượt labeling. Khi phát hiện sai khác, công cụ báo mức mask, khóa và tên cột rồi hủy thư mục đầu ra.
 
 Trước khi huấn luyện, model kiểm tra mỗi entry có đủ tập ứng viên của paper theo `candidate_count` do pairing ghi. Với pairs cũ thiếu cột này, hoặc paper trong split có query nhưng không có cặp nào, đặt thêm bảng `references.parquet` của catalog cùng snapshot trong thư mục đầu vào để xác minh tích Descartes.
 

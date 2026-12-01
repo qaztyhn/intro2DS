@@ -33,7 +33,8 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import sklearn
 
-from .contracts import MrrResult, column_rows, make_table, validate_pairs, validate_table
+from .masking import mask_validator
+from .contracts import MaskConfig, MrrResult, column_rows, make_table, validate_pairs, validate_table
 from .evaluate import evaluate_mrr_at_5, per_entry_reciprocal_rank
 from .model import (KEY_COLUMNS, RULE_DIAGNOSTIC_PREFIX, TOP_K, fit_ranker, predict_top5,
                     _training_rows, _candidate_features, _fit_prepared)
@@ -397,14 +398,17 @@ def _id_coverage_warning(cols: list[str]) -> str | None:
     return "pairs không có cột nhóm id: thí nghiệm che không tác động lên đặc trưng nào"
 
 
-def _mask(ctx: _Context, masked_pairs, seed: int, original_pairs: pa.Table) -> dict:
+def _mask(ctx: _Context, masked_pairs, seed: int, original_pairs: pa.Table, mask_seed=2026) -> dict:
     if not masked_pairs:
         return {"status": "skipped",
                 "reason": "run_experiments không nhận masked_pairs: che url/DOI/arXiv ID cần tính lại đặc trưng "
                           "(MaskConfig + build_pair_batch của TV1); xem CONTRACT_PROPOSALS_TV3.md"}
-    original_keys = original_pairs.select(KEY_COLUMNS)
-    sort_keys = [(key, "ascending") for key in KEY_COLUMNS]
-    sorted_original = None
+    with mask_validator(original_pairs, original_pairs.schema,
+                        maskable=("arxiv_id_match", "doi_match", "url_match")) as check:
+        return _mask_levels(ctx, masked_pairs, seed, mask_seed, check)
+
+
+def _mask_levels(ctx, masked_pairs, seed, mask_seed, check):
     levels, all_id_cols = {}, []
     for frac in sorted(masked_pairs):
         if not isinstance(frac, (int, float)) or isinstance(frac, bool) or not 0.0 <= frac <= 1.0:
@@ -412,12 +416,6 @@ def _mask(ctx: _Context, masked_pairs, seed: int, original_pairs: pa.Table) -> d
         source = masked_pairs[frac]
         table = pq.read_table(source) if isinstance(source, (str, Path)) else source
         validate_table("pairs", table)
-        keys = table.select(KEY_COLUMNS)
-        if not keys.equals(original_keys):
-            if sorted_original is None:
-                sorted_original = original_keys.sort_by(sort_keys)
-            if not keys.sort_by(sort_keys).equals(sorted_original):
-                raise ValueError(f"[masked_pairs] mức che {frac:g}: tập cặp entry–reference khác bảng gốc")
         cols = id_columns(table)
         all_id_cols += [c for c in cols if c not in all_id_cols]
         rate = {part: id_nonnull_rate(table, ctx.papers[part], cols) for part in ("train", "valid", "test")}
@@ -429,6 +427,7 @@ def _mask(ctx: _Context, masked_pairs, seed: int, original_pairs: pa.Table) -> d
                     f"(train {rate['train']['rows_with_nonnull_id']}/{rate['train']['rows']}, "
                     f"valid {rate['valid']['rows_with_nonnull_id']}/{rate['valid']['rows']}, "
                     f"test {rate['test']['rows_with_nonnull_id']}/{rate['test']['rows']})")
+        check(table, MaskConfig(fraction=frac, seed=mask_seed))
         lr, lr_model = _fit_select(ctx, table, estimator="logreg", grid=LR_GRID, features=None, seed=seed,
                                    name=f"logistic_regression_mask_{frac:g}")
         features_used = {"logistic_regression": lr_model.features_used_}
@@ -447,12 +446,12 @@ def _mask(ctx: _Context, masked_pairs, seed: int, original_pairs: pa.Table) -> d
             "id_columns_used_by_logistic_regression": [c for c in lr_model.features_used_ if c in cols],
             "id_feature_nonnull_rate": rate,
             "logistic_regression": lr, "lightgbm_ranker": lgbm}
-        del table, keys, lr_model
+        del table, lr_model
         if "lgbm_model" in locals():
             del lgbm_model
     warn = _id_coverage_warning(all_id_cols)
     wanted = (0.0, 0.25, 0.5, 1.0)
-    return {"status": "ok", "models": ["logistic_regression", "lightgbm_ranker"],
+    return {"status": "ok", "mask_seed": mask_seed, "models": ["logistic_regression", "lightgbm_ranker"],
             "applied_to": "train và đánh giá (cùng bảng pairs đã che)", "id_columns": all_id_cols,
             "id_feature_nonnull_rate_definition": ID_RATE_DEFINITION,
             "warnings": [warn] if warn else [],
@@ -561,7 +560,7 @@ def _validate_candidate_matrix(pairs, queries, references, assigned):
 
 def run_experiments(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed: int, output_dir,
                     masked_pairs: dict[float, pa.Table] | None = None, difficulty=None,
-                    queries: pa.Table | None = None, references: pa.Table | None = None) -> Path:
+                    queries: pa.Table | None = None, references: pa.Table | None = None, mask_seed=2026) -> Path:
     """Chạy toàn bộ thí nghiệm và ghi `<output_dir>/experiments.json`; trả đường dẫn file.
 
     `masked_pairs`: {tỉ lệ che: bảng pairs đã tính lại đặc trưng với che}. Không truyền thì mục `mask` là skipped.
@@ -589,7 +588,7 @@ def run_experiments(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed
     except ImportError as e:
         exps["lightgbm_ranker"] = {"status": "skipped", "reason": f"không import được lightgbm: {e}"}
     exps["ablation"] = _ablation(ctx, pairs, lr_model, lr_rec, seed)
-    exps["mask"] = _mask(ctx, masked_pairs, seed, pairs)
+    exps["mask"] = _mask(ctx, masked_pairs, seed, pairs, mask_seed)
     result = {
         "metadata": {"seed": seed, "commit": _git_commit(), "versions": _versions(), "n_bootstrap": N_BOOT,
                      "run_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
