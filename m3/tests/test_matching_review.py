@@ -133,3 +133,22 @@ def test_cv_preflight_with_single_candidate_entries(informative_count, monkeypat
         assert len(folds) == 5
         assert all(f["train_positive"] > 0 and f["train_negative"] > 0 for f in folds)
         assert set().union(*(set(f["held_out_papers"]) for f in folds)) == ctx.papers["train"]
+
+
+def test_checker_streams_shards_and_checks_cross_shard_keys(tmp_path, monkeypatch):
+    from m3.src.export import check_dataset
+    out = tmp_path / "ds"
+    export_dataset(make_inputs(), output_dir=out, publication_ids=ALL, rows_per_shard=1, member="m1")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("checker must not concatenate or read full tables")
+
+    monkeypatch.setattr(pa, "concat_tables", forbidden)
+    monkeypatch.setattr(pq, "read_table", forbidden)
+    assert check_dataset(out, publication_ids=ALL)["ok"]
+    readme = out / "README.md"
+    assert "Member: m1." in readme.read_text(encoding="utf-8")
+    with readme.open("a", encoding="utf-8") as stream:
+        stream.write("\n&lt;điền sau khi chạy&gt;\n")
+    report = check_dataset(out, publication_ids=ALL)
+    assert any("placeholder" in error for error in report["errors"])

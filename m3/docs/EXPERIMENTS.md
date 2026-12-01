@@ -49,7 +49,7 @@ masked_pairs_dir/    # tùy chọn
   mask_0/pairs.parquet   mask_0.25/pairs.parquet   mask_0.5/pairs.parquet   mask_1/pairs.parquet
 ```
 
-Thư mục ra (**phải chưa tồn tại hoặc rỗng; nếu không rỗng thì báo `FileExistsError`, không ghi đè**):
+Thư mục ra (**phải chưa tồn tại; nếu đã tồn tại thì báo `FileExistsError`, không ghi đè**):
 
 ```
 output_dir/
@@ -234,3 +234,5 @@ Test của TV3: `test_evaluate.py` (T3-1, T3-2, đối chiếu tuyệt đối v�
 ### Review safeguards
 
 The TV3 output directory must not already exist, even if empty. CV uses only train publications and distributes publications with both positive and negative candidate pairs across folds. Before grid search it checks that every fold's training set has both classes; if fewer than two informative train publications exist, it fails with actionable counts rather than choosing hyperparameters on valid/test. `selection.cv.fold_class_counts` records the preflight. `data_summary.publication_coverage_by_partition_and_pool` and the valid/test pool blocks report publications with/without labels and the number of entries in Q. An empty auto pool has null MRR, not zero.
+
+Export checker streams projected Parquet batches of at most 8192 rows and uses a temporary SQLite element index. BibTeX/reference/prediction keys still occupy RAM. The export CLI fills dataset card member and assigned ID bounds from assignments; no unverified license is asserted.

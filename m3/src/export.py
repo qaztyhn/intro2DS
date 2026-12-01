@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Iterable
 
 import re
+import sqlite3
+import tempfile
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
@@ -142,17 +144,20 @@ def _write_shards(table: pa.Table, schema: pa.Schema, out: Path, rows_per_shard:
     return n
 
 
-def _dataset_card() -> str:
+def _dataset_card(member: str, ids: list[str]) -> str:
     cfgs = "\n".join(
         f"- config_name: {t}\n  data_files:\n  - split: train\n    path: data/{t}/*.parquet" for t in HF_TABLES)
     return f"""---
+pretty_name: arXiv reference matching
+task_categories:
+- text-ranking
 configs:
 {cfgs}
 ---
 
 # arXiv reference matching dataset
 
-Member: &lt;điền sau khi chạy&gt;. Assigned arXiv ID range: &lt;điền sau khi chạy&gt;.
+Member: {member}. Assigned publication IDs: {ids[0] if ids else 'none'} to {ids[-1] if ids else 'none'} ({len(ids)} assigned IDs; bounds do not imply continuity).
 This export contains the citing publications assigned to one member.
 
 | Configuration | Contents |
@@ -182,7 +187,7 @@ Reference metadata source: [Semantic Scholar Academic Graph](https://www.semanti
 
 def export_dataset(inputs: DatasetInputs, *, output_dir, publication_ids,
                    rows_per_shard: int = 100_000, predictions_scope: str = "all_entries",
-                   preview: bool = False) -> ExportResult:
+                   preview: bool = False, member: str | None = None) -> ExportResult:
     out = Path(output_dir)
     if out.exists():
         raise FileExistsError(f"Thư mục đích phải mới, đã tồn tại: {out}")
@@ -204,38 +209,52 @@ def export_dataset(inputs: DatasetInputs, *, output_dir, publication_ids,
         _check_prediction_coverage(inputs, ids, final["bibtex"], final["predictions"])
     shards = {name: _write_shards(final[name], HF_SCHEMAS[name], out / "data" / name, rows_per_shard)
               for name in HF_TABLES}
-    (out / "README.md").write_text(_dataset_card(), encoding="utf-8")
+    (out / "README.md").write_text(_dataset_card(member or "Unspecified direct export", ids), encoding="utf-8")
     return ExportResult(out, {n: t.num_rows for n, t in final.items()}, shards)
 
 
-def _read_table(root: Path, name: str) -> tuple[pa.Table, int]:
-    """Đọc mọi shard của một bảng; trả về (bảng, tổng dòng theo metadata từng shard)."""
+def _shards(root: Path, name: str):
     files = sorted((root / "data" / name).glob("*.parquet"))
     if not files:
         raise FileNotFoundError(f"[{name}] không có shard parquet nào trong {root / 'data' / name}")
-    meta_rows = sum(pq.ParquetFile(f).metadata.num_rows for f in files)
-    return pa.concat_tables([pq.read_table(f) for f in files]), meta_rows
+    return files
+
+
+def _rows(root: Path, name: str, columns=None):
+    for path in _shards(root, name):
+        for batch in pq.ParquetFile(path).iter_batches(batch_size=8192, columns=columns):
+            yield from batch.to_pylist()
 
 
 def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict:
     """Kiểm tra dataset đã xuất. Trả về {'ok': bool, 'errors': [...], 'row_counts': {...}}."""
     root, ids = Path(output_dir), set(publication_ids)
     errors: list[str] = []
-    T: dict[str, pa.Table] = {}
     counts: dict[str, int] = {}
+    paper_ids: dict[str, set[str]] = {}
 
-    # 1. đọc 6 bảng, schema, tổng dòng shard
     for name in HF_TABLES:
-        t, meta_rows = _read_table(root, name)
-        T[name], counts[name] = t, t.num_rows
-        if t.schema.names != HF_SCHEMAS[name].names or any(
-                t.schema.field(n).type != HF_SCHEMAS[name].field(n).type for n in t.schema.names):
-            errors.append(f"[{name}] sai schema: {t.schema}")
-        if meta_rows != t.num_rows:
-            errors.append(f"[{name}] tổng dòng shard {meta_rows} khác số dòng bảng {t.num_rows}")
-        if not set(t["arxiv_id"].to_pylist()) <= ids:
-            extra = sorted(set(t["arxiv_id"].to_pylist()) - ids)[:5]
-            errors.append(f"[{name}] có arxiv_id ngoài publication_ids: {extra}")
+        counts[name] = 0
+        paper_ids[name] = set()
+        expected = HF_SCHEMAS[name]
+        for path in _shards(root, name):
+            shard = pq.ParquetFile(path)
+            schema = shard.schema_arrow
+            if schema.names != expected.names or any(
+                    schema.field(n).type != expected.field(n).type for n in schema.names):
+                errors.append(f"[{name}] sai schema: {path}: {schema}")
+                continue
+            actual = 0
+            for batch in shard.iter_batches(batch_size=8192, columns=["arxiv_id"]):
+                actual += batch.num_rows
+                paper_ids[name].update(batch.column(0).to_pylist())
+            counts[name] += actual
+            if shard.metadata.num_rows != actual:
+                errors.append(f"[{name}] tổng dòng shard {shard.metadata.num_rows} khác số dòng bảng {actual}")
+        if extra := paper_ids[name] - ids:
+            errors.append(f"[{name}] có arxiv_id ngoài publication_ids: {sorted(extra)[:5]}")
+    if any("sai schema" in error for error in errors):
+        return {"ok": False, "errors": errors[:50], "n_errors": len(errors), "row_counts": counts}
     if not preview and not counts["predictions"]:
         errors.append("[predictions] bản xuất cuối không có dòng dự đoán")
 
@@ -246,29 +265,31 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
     if list(root.rglob("*.py")):
         errors.append("dataset không được chứa script nạp .py")
     readme = (root / "README.md").read_text(encoding="utf-8") if (root / "README.md").exists() else ""
+    if "điền sau khi chạy" in readme.casefold():
+        errors.append("README còn placeholder điền sau khi chạy")
     cfg = re.findall(r"config_name:\s*(\S+)", readme)
     if sorted(cfg) != sorted(HF_TABLES):
         errors.append(f"README phải có đúng 6 config_name {sorted(HF_TABLES)}, nhận {sorted(cfg)}")
 
     # 3. papers bao phủ mọi bài xuất hiện ở bảng khác
-    papers = set(T["papers"]["arxiv_id"].to_pylist())
+    papers = paper_ids["papers"]
     if not preview and (missing_papers := ids - papers):
         errors.append(f"[papers] thiếu {len(missing_papers)} bài được giao: {min(missing_papers)}")
     for name in HF_TABLES:
-        missing = set(T[name]["arxiv_id"].to_pylist()) - papers
+        missing = paper_ids[name] - papers
         if missing:
             errors.append(f"[papers] thiếu {len(missing)} bài có ở bảng {name}: {sorted(missing)[:5]}")
 
     # 4. predictions nối được với bibtex theo (arxiv_id, citation_key)
-    bib_keys = {(r["arxiv_id"], r["citation_key"]) for r in T["bibtex"].select(["arxiv_id", "citation_key"]).to_pylist()}
+    bib_keys = {(r["arxiv_id"], r["citation_key"]) for r in _rows(root, "bibtex", ["arxiv_id", "citation_key"])}
     refs: dict[str, set[str]] = {}
-    for r in T["references"].select(["arxiv_id", "ref_arxiv_id"]).to_pylist():
+    for r in _rows(root, "references", ["arxiv_id", "ref_arxiv_id"]):
         refs.setdefault(r["arxiv_id"], set()).add(r["ref_arxiv_id"])
     candidate_cols = [f"cand_{i}" for i in range(1, 6)]
     cols = ["groundtruth_arxiv_id", *candidate_cols]
     seen_predictions = set()
     paper_partitions = {}
-    for r in T["predictions"].to_pylist():
+    for r in _rows(root, "predictions"):
         key = (r["arxiv_id"], r["citation_key"])
         partition = r["partition"]
         if partition not in {"train", "valid", "test"} or paper_partitions.setdefault(key[0], partition) != partition:
@@ -297,15 +318,32 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
         if missing := expected - seen_predictions:
             errors.append(f"[predictions] thiếu {len(missing)} entry của bài đã xuất: {min(missing)}")
 
-    # 6. hierarchy theo quy ước M2: element_id và parent_id đều là element của chính bài
-    elem = {(r["arxiv_id"], r["element_id"]) for r in T["elements"].select(["arxiv_id", "element_id"]).to_pylist()}
-    for r in T["hierarchy"].to_pylist():
-        a = r["arxiv_id"]
-        for c in ("element_id", "parent_id"):
-            if (a, r[c]) not in elem:
-                errors.append(f"[hierarchy] {a} v{r['version']}: {c}='{r[c]}' không có trong elements")
-    for a, e in elem:
-        if "/" not in a and not e.startswith(a.replace(".", "-") + "#"):
-            errors.append(f"[elements] element_id '{e}' không bắt đầu bằng '{a.replace('.', '-')}#'")
+    # Disk-backed index supports hierarchy references across shards.
+    with tempfile.TemporaryDirectory(prefix="m3-check-") as temp:
+        db = sqlite3.connect(str(Path(temp) / "elements.sqlite"))
+        try:
+            db.execute("CREATE TABLE elements (paper TEXT NOT NULL, element TEXT NOT NULL, "
+                       "PRIMARY KEY (paper, element)) WITHOUT ROWID")
+            for path in _shards(root, "elements"):
+                for batch in pq.ParquetFile(path).iter_batches(
+                        batch_size=8192, columns=["arxiv_id", "element_id"]):
+                    valid = []
+                    for r in batch.to_pylist():
+                        a, e = r["arxiv_id"], r["element_id"]
+                        if a is None or e is None:
+                            errors.append("[elements] null publication or element key")
+                            continue
+                        if "/" not in a and not e.startswith(a.replace(".", "-") + "#"):
+                            errors.append(f"[elements] element_id '{e}' không bắt đầu bằng '{a.replace('.', '-')}#'")
+                        valid.append((a, e))
+                    db.executemany("INSERT OR IGNORE INTO elements VALUES (?, ?)", valid)
+            db.commit()
+            for r in _rows(root, "hierarchy", ["arxiv_id", "version", "element_id", "parent_id"]):
+                a = r["arxiv_id"]
+                for c in ("element_id", "parent_id"):
+                    if db.execute("SELECT 1 FROM elements WHERE paper=? AND element=?", (a, r[c])).fetchone() is None:
+                        errors.append(f"[hierarchy] {a} v{r['version']}: {c}='{r[c]}' không có trong elements")
+        finally:
+            db.close()
 
     return {"ok": not errors, "errors": errors[:50], "n_errors": len(errors), "row_counts": counts}

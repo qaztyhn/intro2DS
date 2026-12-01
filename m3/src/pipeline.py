@@ -127,7 +127,7 @@ def stage_export(cfg: dict, args) -> Path:
         dataset = staging / "dataset"
         result = export_dataset(inputs, output_dir=dataset, publication_ids=ids,
                                 rows_per_shard=args.rows_per_shard, predictions_scope=args.predictions_scope,
-                                preview=args.preview)
+                                preview=args.preview, member=args.member)
         report = check_dataset(dataset, publication_ids=ids, preview=args.preview)
         if not report["ok"]:
             raise ValueError(f"[check_dataset] {report['n_errors']} lỗi, ví dụ: {report['errors'][:5]}")
