@@ -2,7 +2,7 @@
 
 TV2 maintains labeling tools, validates member quotas and builds the shared group split. Each member supplies their own reviewed labels for at least five publications, with at least 20 matching entry–reference pairs per publication and 100 pairs in total.
 
-The implementation follows the supplied M3 contract v6 and the instructor's QA reply supplied on 28 November 2026. The instructor clarified that labels represent matching pairs, entries without a matching reference are excluded from evaluation, and a publication used for manual labeling cannot enter the automatic pool. These clarifications resolve the broader all-negative-row wording on the current lab page. Unmatched or ambiguous entries therefore have no row in `labels`. Automatic predictions on reviewed manual entries are used only for the rule audit.
+The implementation follows the supplied M3 contract v6 and the instructor's QA reply supplied on 28 November 2026. The instructor clarified that labels represent matching pairs, entries without a matching reference are excluded from evaluation, and a publication used for manual labeling cannot enter the automatic pool. This is the team's recorded interpretation of the Q&A, not a verified verbatim quotation. The original reply is not stored in this repository; the published lab statement explicitly describes all-negative rows and every entry of an automatic publication. Until the original reply is attached and checked, compliance with that conflicting requirement remains open. We retain the existing positive-only contract to avoid treating heuristic abstentions as verified negatives. Unmatched or ambiguous entries therefore have no row in `labels`. Automatic predictions on reviewed manual entries are used only for the rule audit.
 
 Sources are the supplied `Intro2DS_Project (1).md`, `Intro2DS_Project (2).md`, the instructor QA reply, and the [matching lab](https://hcmus-cs-ta.github.io/lab-book/intro-ds/statement/matching/).
 
@@ -49,7 +49,7 @@ python -m m3.src.labeling run \
 
 Packets include a 12-digit SHA-1 prefix of the normalized entry title. Supply the current BibTeX for fingerprint verification. Older CSVs without fingerprints are accepted. Optional columns record difficulty (easy/hard), reason, evidence_url and assisted_by.
 
-The command writes `label_meta.csv`, `labels.parquet`, `auto_rule_report.json`, `coverage_by_paper.csv`, `quota_report.json` and `manifest.json`. Complete runs also write `splits.parquet`. Incomplete quotas produce a diagnostic run with exit status 2 and a specific quota report. Invalid labels or input schemas fail before publication of a run. A new output directory is required. Inputs are hashed before and after processing. Output files have hashes, seed and commit provenance in the manifest.
+The command writes `auto_entry_audit.csv` (one diagnostic row per query in the auto registry: `matched`, `abstained`, or `no_candidates`), `label_meta.csv`, `labels.parquet`, `auto_rule_report.json`, `coverage_by_paper.csv`, `quota_report.json` and `manifest.json`. Complete runs also write `splits.parquet`. Incomplete quotas produce a diagnostic run with exit status 2 and a specific quota report. Invalid labels or input schemas fail before publication of a run. A new output directory is required. Inputs are hashed before and after processing. Output files have hashes, seed and commit provenance in the manifest.
 
 ## Automatic rule and quota
 
@@ -63,7 +63,7 @@ Rule precision is correct predictions divided by predictions on reviewed gold en
 
 ## Splits
 
-The split is performed jointly at publication level. For each member and each pool, one publication goes to test and one to valid, using seed 2026 by default. The split prefers auto papers with matches for evaluation. If too few have matches, it fills the remaining auto slots from registered papers without matches (Q&A 8.2). These papers have predictions but contribute zero entries to the MRR denominator. Remaining publications go to train. The complete manual registry remains separate from the auto registry, including manually selected papers with zero labels. Labels, pool and owner are validated before splitting. Quota validation is performed by the run command before final split publication.
+The split is performed jointly at publication level. For each member and each pool, one publication goes to test and one to valid, using seed 2026 by default. The split prefers auto papers with matches for evaluation. If too few have matches, it fills the remaining auto slots from registered papers without matches (Q&A 8.2). These papers have predictions but contribute zero entries to the MRR denominator. The TV3 experiment/metrics reports include total publications, publications with/without confirmed labels, unlabeled publication IDs and evaluated entry counts by pool. If the auto pool has no confirmed matches, its MRR is null, not zero. The diagnostic CSV does not change the label schema, training targets or Q. Remaining publications go to train. The complete manual registry remains separate from the auto registry, including manually selected papers with zero labels. Labels, pool and owner are validated before splitting. Quota validation is performed by the run command before final split publication.
 
 ## Verification and pilot on 28 November 2026
 
@@ -108,3 +108,5 @@ the 10% quota with a minimum of two papers per member for the split. Explicit
 `--auto-strategy random` samples eligible papers using the seed. Omitting the flag
 uses the supplied registry as before. The manifest records the strategy and selected IDs.
 Match-rate selection favors papers on which the rule can produce labels.
+
+**Publication output:** TV2 and TV3 require a destination that does not exist (an empty existing directory is rejected). Staging is renamed directly to the new path on success. Do not run two writers against the same output path.

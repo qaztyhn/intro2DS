@@ -443,3 +443,28 @@ def coverage_by_paper(*, queries, labels, publication_ids):
         )
         for a in normalize_publications(publication_ids)
     ]
+
+
+def automatic_entry_audit(*, queries, pairs, auto_labels, publication_ids):
+    """Record every selected query without inventing negative ground truth.
+
+    "abstained" means the rule did not identify a unique match, not that
+    a correct reference is known to be absent. This is a diagnostic, not labels.
+    """
+    queries = canonical_table("queries", queries)
+    pairs = canonical_table("pairs", pairs)
+    auto_labels = canonical_table("labels", auto_labels)
+    selected = set(normalize_publications(publication_ids))
+    keys = {(a, k) for a, k in column_rows(queries, KEYS["queries"]) if a in selected}
+    counts = Counter((a, k) for a, k in column_rows(pairs, KEYS["queries"]) if a in selected)
+    matches = {(r["arxiv_id"], r["citation_key"]): r["groundtruth_arxiv_id"]
+               for r in auto_labels.to_pylist()}
+    if any(r["label_source"] != "auto" for r in auto_labels.to_pylist()) or matches.keys() - keys:
+        raise ValueError("[auto audit] unexpected auto label")
+    return [
+        dict(arxiv_id=a, citation_key=k, candidate_count=counts[a, k],
+             status=("matched" if (a, k) in matches else
+                     "abstained" if counts[a, k] else "no_candidates"),
+             groundtruth_arxiv_id=matches.get((a, k)))
+        for a, k in sorted(keys)
+    ]

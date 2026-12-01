@@ -121,10 +121,14 @@ def test_handoff_has_paths_rows_sha256_and_checklist(full_run):
     assert sha(inp / "pairs.parquet") in text
 
 
-def test_same_seed_gives_identical_predictions_and_empty_existing_dir_is_allowed(full_run, design, tmp_path):
+def test_same_seed_gives_identical_predictions_and_empty_existing_dir_is_rejected(full_run, design, tmp_path):
     base, inp, _ = full_run
     out2 = tmp_path / "out2"
-    out2.mkdir()                                             # thư mục đã tồn tại nhưng rỗng: được phép
+    out2.mkdir()
+    with pytest.raises(FileExistsError, match="không ghi đè"):
+        run(input_dir=inp, output_dir=out2, seed=SEED)
+    assert list(out2.iterdir()) == []
+    out2.rmdir()
     run(input_dir=inp, output_dir=out2, seed=SEED)           # lần này không có masked_pairs
     assert sha(out2 / "predictions.parquet") == sha(base / "out" / "predictions.parquet")
     a, b = (json.loads((d / "metrics.json").read_text()) for d in (base / "out", out2))

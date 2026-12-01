@@ -230,3 +230,7 @@ python -I m3/src/contracts.py
 Test của TV3: `test_evaluate.py` (T3-1, T3-2, đối chiếu tuyệt đối với `contracts.evaluate_mrr_at_5`), `test_model.py`
 (T3-3, T3-4, T3-5, T3-7), `test_offline.py` (T3-6), `test_experiments.py` (T3-8, che), `test_integration_tv3.py`
 (fixture → 0.75), `test_run_tv3.py` (end-to-end, chặn socket).
+
+### Review safeguards
+
+The TV3 output directory must not already exist, even if empty. CV uses only train publications and distributes publications with both positive and negative candidate pairs across folds. Before grid search it checks that every fold's training set has both classes; if fewer than two informative train publications exist, it fails with actionable counts rather than choosing hyperparameters on valid/test. `selection.cv.fold_class_counts` records the preflight. `data_summary.publication_coverage_by_partition_and_pool` and the valid/test pool blocks report publications with/without labels and the number of entries in Q. An empty auto pool has null MRR, not zero.

@@ -147,6 +147,18 @@ class _Context:
         kw = dict(predictions=preds, labels=self.labels_in[part], splits=self.splits_eval[part])
         return (evaluate_mrr_at_5(manual=self.manual, **kw), per_entry_reciprocal_rank(**kw))
 
+    def pool_coverage(self, part: str) -> dict:
+        counts = {}
+        labeled = set(self.labels['arxiv_id'].to_pylist())
+        for pool, papers in (("all", self.papers[part]),
+                             ("manual", self.papers[part] & self.manual_papers),
+                             ("auto", self.papers[part] - self.manual_papers)):
+            with_labels = papers & labeled
+            counts[pool] = {"papers_total": len(papers), "papers_with_labels": len(with_labels),
+                            "papers_without_labels": len(papers - labeled),
+                            "unlabeled_publication_ids": sorted(papers - labeled)}
+        return counts
+
     def summarize(self, result: MrrResult, scores: pa.Table, seed: int, part: str) -> dict:
         a = scores.column("arxiv_id").to_pylist()
         k = scores.column("citation_key").to_pylist()
@@ -173,6 +185,11 @@ class _Context:
 
         out = block(np.ones(s.size, dtype=bool))
         out["manual"], out["auto"] = block(is_manual), block(~is_manual)
+        coverage = self.pool_coverage(part)
+        for pool, blk in (("all", out), ("manual", out["manual"]), ("auto", out["auto"])):
+            blk.update(coverage[pool], evaluated_entries=blk["entries"])
+            if not blk["entries"]:
+                blk["mrr_unavailable_reason"] = "No confirmed positive labels in this pool; no entries in Q."
         for blk, value, n in ((out, result.mrr_at_5, result.evaluated_entries),     # số chính thức lấy từ evaluate_mrr_at_5
                               (out["manual"], result.manual_mrr_at_5, result.manual_entries),
                               (out["auto"], result.auto_mrr_at_5, result.auto_entries)):
@@ -215,11 +232,33 @@ def _fit_select(ctx: _Context, pairs: pa.Table, *, estimator: str, grid: list[di
         raise ValueError("CV cần ít nhất hai paper train có nhãn")
     training_labels = _subset(ctx.labels, set(papers))
     training_pairs = _subset(pairs, set(papers))
-    folds = []
+    # Only candidates of entries with confirmed ground truth may supply negatives.
+    truth = {(r["arxiv_id"], r["citation_key"]): r["groundtruth_arxiv_id"]
+             for r in training_labels.to_pylist()}
+    counts = {p: [0, 0] for p in papers}  # positive, negative
+    for a, key, ref in column_rows(training_pairs, KEY_COLUMNS):
+        if (a, key) in truth:
+            counts[a][int(ref != truth[a, key])] += 1
+    informative = [p for p in papers if all(counts[p])]
+    if len(informative) < 2:
+        raise ValueError("[CV] cần ít nhất hai paper train có cả mẫu dương và âm để giữ hai lớp "
+                         f"trong mọi fold; informative={len(informative)}, "
+                         f"positive={sum(v[0] for v in counts.values())}, "
+                         f"negative={sum(v[1] for v in counts.values())}. "
+                         "Bổ sung paper train có entry đã match và ít nhất hai candidates; không dùng valid/test.")
+    # Seeded round-robin, distributing informative papers before singleton-only papers.
+    informative_set = set(informative)
+    papers = informative + [p for p in papers if p not in informative_set]
+    folds, fold_counts = [], []
     for i in range(k):
         held = set(papers[i::k])
         splits = make_table("splits", [{"arxiv_id": p, "partition": "valid" if p in held else "train"}
                                        for p in papers])
+        train_counts = [sum(counts[p][j] for p in papers if p not in held) for j in (0, 1)]
+        if not all(train_counts):
+            raise ValueError(f"[CV] fold {i} thiếu lớp: positive={train_counts[0]}, negative={train_counts[1]}")
+        fold_counts.append({"fold": i, "train_positive": train_counts[0], "train_negative": train_counts[1],
+                            "held_out_papers": sorted(held)})
         folds.append(_Context(training_labels, splits, partitions=("valid",)))
     tried = []
     for params in grid:
@@ -245,7 +284,7 @@ def _fit_select(ctx: _Context, pairs: pa.Table, *, estimator: str, grid: list[di
                                    "random_state", "n_jobs", "deterministic")}
     rec = _record(ctx, name=name, model=model, features=model.features_used_, hyper=hyper, valid=valid, test=test,
                   selection={"rule": SELECTION_RULE, "grid": tried, "chosen_index": idx,
-                             "cv": {"n_folds": k, "mrr_at_5": [t["cv_mrr_at_5"] for t in tried]},
+                             "cv": {"n_folds": k, "fold_class_counts": fold_counts, "mrr_at_5": [t["cv_mrr_at_5"] for t in tried]},
                              "cv_mrr_at_5": tried[idx]["cv_mrr_at_5"]}, seed=seed)
     rec["features_dropped_all_null"] = list(model.features_dropped_)
     rec["train_counts"] = dict(model.train_counts_)
@@ -448,7 +487,8 @@ def _random_baseline(ctx: _Context, pairs: pa.Table) -> dict:
 
 def _data_summary(ctx: _Context) -> dict:
     rows = ctx.labels.to_pylist()
-    out = {"papers_by_partition": {p: len(v) for p, v in ctx.papers.items()}}
+    out = {"papers_by_partition": {p: len(v) for p, v in ctx.papers.items()},
+           "publication_coverage_by_partition_and_pool": {p: ctx.pool_coverage(p) for p in ctx.papers}}
     out["labeled_entries_by_partition"] = {
         p: sum(1 for r in rows if ctx.part_of.get(r["arxiv_id"]) == p) for p in ("train", "valid", "test")}
     out["labeled_entries_by_partition_and_pool"] = {

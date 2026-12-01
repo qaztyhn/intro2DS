@@ -76,3 +76,60 @@ def test_entirely_nan_feature_is_reported_as_missing_on_train():
     model = fit(design)
     assert "dead_score" in model.features_dropped_
     assert "dead_score" not in model.features_used_
+
+
+def test_auto_audit_reports_abstentions_without_negative_labels():
+    from m3.src.labels import automatic_entry_audit
+    queries = make_table("queries", [dict(arxiv_id=P, citation_key=k) for k in ("a", "b", "c")])
+    pairs = make_table("pairs", [dict(arxiv_id=P, citation_key=k, ref_arxiv_id="2301.00001")
+                                 for k in ("a", "b")])
+    labels = make_table("labels", [dict(arxiv_id=P, citation_key="a", groundtruth_arxiv_id="2301.00001",
+                                         member_id="m", label_source="auto")])
+    rows = automatic_entry_audit(queries=queries, pairs=pairs, auto_labels=labels, publication_ids=[P])
+    assert [r["status"] for r in rows] == ["matched", "abstained", "no_candidates"]
+    assert [r["groundtruth_arxiv_id"] for r in rows] == ["2301.00001", None, None]
+    assert labels.num_rows == 1
+
+
+def test_zero_label_auto_pool_is_visible_in_test_metrics():
+    from m3.src.experiments import _Context, ColumnScoreModel
+    from m3.tests.test_experiments import make_design
+    d = make_design()
+    labels = make_table("labels", [r for r in d["labels"].to_pylist() if r["label_source"] == "manual"])
+    ctx = _Context(labels, d["splits"])
+    result, scores = ctx.evaluate(ColumnScoreModel("title_similarity"), d["pairs"], "test")
+    report = ctx.summarize(result, scores, 2026, "test")
+    assert report["auto"]["papers_total"] == 2
+    assert report["auto"]["papers_without_labels"] == 2
+    assert report["auto"]["papers_with_labels"] == report["auto"]["evaluated_entries"] == 0
+    assert report["auto"]["mrr_at_5"] is None
+    assert report["auto"]["mrr_unavailable_reason"]
+    assert report["entries"] == report["manual"]["entries"]
+
+
+@pytest.mark.parametrize("informative_count", [0, 1, 2])
+def test_cv_preflight_with_single_candidate_entries(informative_count, monkeypatch):
+    from m3.src import experiments as ex
+    from m3.tests.test_experiments import make_design
+    d = make_design()
+    ctx = ex._Context(d["labels"], d["splits"])
+    informative = set(sorted(ctx.papers["train"])[:informative_count])
+    truth = {(r["arxiv_id"], r["citation_key"]): r["groundtruth_arxiv_id"]
+             for r in d["labels"].to_pylist()}
+    rows = [r for r in d["pairs"].to_pylist()
+            if r["arxiv_id"] not in ctx.papers["train"] or r["arxiv_id"] in informative
+            or r["ref_arxiv_id"] == truth[r["arxiv_id"], r["citation_key"]]]
+    pairs = pa.Table.from_pylist(rows, schema=d["pairs"].schema)
+    kwargs = dict(estimator="logreg", grid=[{"C": 1}], features=None, seed=2026, name="test")
+    if informative_count < 2:
+        def must_not_fit(**kwargs):
+            pytest.fail("CV must reject invalid folds before fitting")
+        monkeypatch.setattr(ex, "fit_ranker", must_not_fit)
+        with pytest.raises(ValueError, match=r"\[CV\].*informative="):
+            ex._fit_select(ctx, pairs, **kwargs)
+    else:
+        report, _ = ex._fit_select(ctx, pairs, **kwargs)
+        folds = report["selection"]["cv"]["fold_class_counts"]
+        assert len(folds) == 5
+        assert all(f["train_positive"] > 0 and f["train_negative"] > 0 for f in folds)
+        assert set().union(*(set(f["held_out_papers"]) for f in folds)) == ctx.papers["train"]

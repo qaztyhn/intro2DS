@@ -10,7 +10,7 @@ hoặc từ dòng lệnh (Colab):
     python -m m3.src.run_tv3 --input <thư mục> --output <thư mục mới> [--seed 2026] [--masked-pairs-dir <thư mục>] [--scope all_entries]
 
 Đầu vào: `input_dir/{pairs,labels,splits,queries}.parquet` (hoặc thư mục shard cùng tên); `masked_pairs_dir/mask_<tỉ lệ>/pairs.parquet`.
-Đầu ra (thư mục phải chưa tồn tại hoặc rỗng; không bao giờ ghi đè): predictions.parquet, metrics.json, experiments.json, handoff_G4.md.
+Đầu ra (thư mục phải chưa tồn tại; không bao giờ ghi đè): predictions.parquet, metrics.json, experiments.json, handoff_G4.md.
 Chạy offline (D9): chỉ dùng pyarrow, numpy, pandas, scikit-learn, lightgbm.
 """
 from __future__ import annotations
@@ -51,7 +51,7 @@ T3_TESTS = (
     ("T3-8", "experiments.json đầy đủ (baseline, LR, LGBM, ablation, mask, pool/thành viên, CI, phân bố ứng viên)",
      "m3/tests/test_experiments.py"),
     ("Tích hợp", "fixture pairs → labels → splits → fit → predict → evaluate = 0.75", "m3/tests/test_integration_tv3.py"),
-    ("run_tv3", "run() end-to-end: 4 file, predictions hợp lệ, tất định, thư mục output không rỗng thì lỗi, chặn socket",
+    ("run_tv3", "run() end-to-end: 4 file, predictions hợp lệ, tất định, thư mục output đã tồn tại thì lỗi, chặn socket",
      "m3/tests/test_run_tv3.py"),
 )
 
@@ -131,12 +131,12 @@ def choose_model(exp: dict) -> tuple[str, str]:
 # Hàm chính
 # ---------------------------------------------------------------------------------------------
 def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str = "all_entries", label_meta=None) -> dict:
-    """Chạy toàn bộ và ghi 4 file vào `output_dir` (mới hoặc rỗng). Trả dict đường dẫn + metrics. Không ghi đè."""
+    """Chạy toàn bộ và ghi 4 file vào `output_dir` (phải chưa tồn tại). Trả dict đường dẫn + metrics. Không ghi đè."""
     if scope not in SCOPES:
         raise ValueError(f"[predictions] scope '{scope}' không thuộc {list(SCOPES)}")
     input_dir, out_dir = Path(input_dir), Path(output_dir)
-    if out_dir.exists() and (not out_dir.is_dir() or any(out_dir.iterdir())):
-        raise FileExistsError(f"Thư mục đầu ra đã tồn tại và không rỗng, không ghi đè: {out_dir}")
+    if os.path.lexists(out_dir):
+        raise FileExistsError(f"Thư mục đầu ra đã tồn tại, không ghi đè: {out_dir}")
     tables, input_paths = _read_inputs(input_dir)
     masked = _read_masked(Path(masked_pairs_dir)) if masked_pairs_dir is not None else None
     pairs, labels, splits, queries = (tables[n] for n in INPUT_TABLES)
@@ -208,7 +208,9 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
             _handoff(out_dir, final_files, rows, hashes, input_paths, input_hashes, tables, seed, scope, masked_pairs_dir, input_dir, label_meta),
             encoding="utf-8")
         os.chmod(stage, 0o755)
-        os.replace(stage, out_dir)
+        if os.path.lexists(out_dir):
+            raise FileExistsError(f"Thư mục đầu ra đã tồn tại, không ghi đè: {out_dir}")
+        os.rename(stage, out_dir)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise
@@ -251,7 +253,7 @@ def _handoff(out_dir, files, rows, hashes, input_paths, input_hashes, tables, se
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m m3.src.run_tv3", description=__doc__.split("\n")[0])
     p.add_argument("--input", required=True, help="thư mục chứa pairs, labels, splits, queries (.parquet)")
-    p.add_argument("--output", required=True, help="thư mục đầu ra mới (hoặc rỗng); không ghi đè")
+    p.add_argument("--output", required=True, help="thư mục đầu ra chưa tồn tại; không ghi đè")
     p.add_argument("--seed", type=int, default=2026)
     p.add_argument("--masked-pairs-dir", default=None, help="thư mục chứa mask_<tỉ lệ>/pairs.parquet (tùy chọn)")
     p.add_argument("--label-meta", type=Path)

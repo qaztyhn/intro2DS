@@ -16,6 +16,7 @@ from .contracts import auto_quota, make_table, validate_labels, validate_registr
 from .labels import (
     META_FIELDS,
     audit_auto_rule,
+    automatic_entry_audit,
     canonical_table,
     check_manual_quota,
     choose_auto_publications,
@@ -42,7 +43,7 @@ def file_checksums(paths):
 def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, auto_strategy=None):
     """Write one atomic, independently inspectable TV2 run from TV1's tables."""
     source, output = Path(input_dir), Path(output_dir)
-    if output.exists():
+    if os.path.lexists(output):
         raise FileExistsError(output)
     names = (
         "assignments",
@@ -164,10 +165,17 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
     coverage = coverage_by_paper(
         queries=tables["queries"], labels=labels, publication_ids=selected
     )
+    auto_audit = automatic_entry_audit(queries=tables['queries'], pairs=tables['pairs'],
+                                       auto_labels=auto_labels, publication_ids=auto['arxiv_id'].to_pylist())
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".labeling-", dir=output.parent))
     try:
         pq.write_table(labels, staging / "labels.parquet")
+        with (staging / "auto_entry_audit.csv").open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=["arxiv_id", "citation_key", "candidate_count",
+                                                        "status", "groundtruth_arxiv_id"])
+            writer.writeheader()
+            writer.writerows(auto_audit)
         with (staging / "label_meta.csv").open("w", encoding="utf-8", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=["arxiv_id", "citation_key", "member_id", *META_FIELDS])
             writer.writeheader()
@@ -204,6 +212,9 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
             commit=git_commit(),
             rule="auto_rule_v2",
             labels=len(labels),
+            auto_entry_audit={"entries": len(auto_audit), **{
+                status: sum(row['status'] == status for row in auto_audit)
+                for status in ('matched', 'abstained', 'no_candidates')}},
             selected_papers=len(selected),
             auto_strategy=auto_strategy or "registered",
             auto_publications=auto.to_pylist(),
@@ -219,9 +230,10 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
         (staging / "manifest.json").write_text(
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
         )
-        # mkdir reserves the destination against simultaneous writers.
-        output.mkdir()
-        os.replace(staging, output)
+        # Rename into a new destination; replacing an existing directory fails on Windows.
+        if os.path.lexists(output):
+            raise FileExistsError(output)
+        os.rename(staging, output)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise

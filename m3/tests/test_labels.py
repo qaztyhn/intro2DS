@@ -295,9 +295,17 @@ def test_runner_complete_and_pending(tmp_path):
     from m3.src.labeling import run_labeling
 
     inputs, path = write_runner_inputs(tmp_path)
+    empty_output = tmp_path / "existing-empty"
+    empty_output.mkdir()
+    with pytest.raises(FileExistsError):
+        run_labeling(input_dir=inputs, manual_csvs=[path], output_dir=empty_output)
+    assert list(empty_output.iterdir()) == []
     result = run_labeling(
         input_dir=inputs, manual_csvs=[path], output_dir=tmp_path / "complete"
     )
+    audit = list(csv.DictReader((tmp_path / "complete" / "auto_entry_audit.csv").open()))
+    assert len(audit) == result["auto_entry_audit"]["entries"]
+    assert all(row["status"] in {"matched", "abstained", "no_candidates"} for row in audit)
     assert result["complete"] is True and result["labels"] == 103
     assert len(pq.read_table(tmp_path / "complete/splits.parquet")) == 8
     assert (
