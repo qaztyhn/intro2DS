@@ -382,10 +382,12 @@ def write_runner_inputs(tmp_path):
     )
     for name, table in tables.items():
         pq.write_table(table, inputs / f"{name}.parquet")
-    import hashlib
+    from m3.src.pairing import sha256
     import json
-    (inputs / "manifest.json").write_text(json.dumps({"mask_fraction": 0.0, "snapshot_verified_against_tv2": True, "output_sha256": {
-        "pairs.parquet": hashlib.sha256((inputs / "pairs.parquet").read_bytes()).hexdigest()}}))
+    (inputs / "manifest.json").write_text(json.dumps({"mask_fraction": 0.0, "snapshot_verified_against_tv2": True,
+        "catalog_sha256": {name: sha256(inputs / name) for name in ("queries.parquet", "crawl_status.parquet")},
+        "output_sha256": {
+        "pairs.parquet": sha256(inputs / "pairs.parquet")}}))
     path = tmp_path / "gold.csv"
     with path.open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=manual_rows[0])
@@ -778,3 +780,28 @@ def test_pairing_snapshot_verification(tmp_path, verified):
     path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="pairs.parquet checksum"):
         run_labeling(**{**args, "output_dir": tmp_path / "bad"}, allow_unverified_snapshot=True)
+
+
+@pytest.mark.parametrize("strategy", [None, "random", "match_rate"])
+@pytest.mark.parametrize("table", ["queries", "crawl_status"])
+def test_labeling_verifies_local_catalog_snapshot(tmp_path, strategy, table):
+    import shutil
+    import pyarrow.parquet as pq
+    from m3.src.labeling import run_labeling
+
+    original, gold = write_runner_inputs(tmp_path)
+    source = tmp_path / "copied"
+    shutil.copytree(original, source)
+    args = dict(input_dir=source, pairing_manifest=original / "manifest.json",
+                manual_csvs=[gold], auto_strategy=strategy)
+    assert run_labeling(**args, output_dir=tmp_path / "ok")["complete"]
+    path = source / f"{table}.parquet"
+    rows = pq.read_table(path).to_pylist()
+    if table == "queries":
+        rows.append(dict(rows[0], citation_key="new-entry"))
+    else:
+        rows[0]["candidate_count"] += 1
+    pq.write_table(make_table(table, rows), path)
+    with pytest.raises(ValueError, match=f"{table}.parquet checksum"):
+        run_labeling(**args, output_dir=tmp_path / "invalid")
+    assert not (tmp_path / "invalid").exists()

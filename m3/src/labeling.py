@@ -45,15 +45,19 @@ def file_checksums(paths):
     return result
 
 
-def _check_pairing_manifest(path, pairs_path, *, allow_unverified_snapshot):
+def _check_pairing_manifest(path, source, *, allow_unverified_snapshot):
     """Reject known masked inputs and verify the pairing checksum when supplied."""
     manifest = json.loads(path.read_text(encoding="utf-8"))
     fraction = manifest.get("mask_fraction")
     if not isinstance(fraction, (int, float)) or isinstance(fraction, bool) or fraction != 0:
         raise ValueError(f"[pairing manifest] expected mask_fraction=0, got {fraction!r}")
-    expected = manifest.get("output_sha256", {}).get("pairs.parquet")
-    if not expected or file_checksums([pairs_path])[str(pairs_path.resolve())] != expected:
-        raise ValueError("[pairing manifest] missing or mismatched pairs.parquet checksum")
+    for name, section in (("pairs.parquet", "output_sha256"),
+                          ("queries.parquet", "catalog_sha256"),
+                          ("crawl_status.parquet", "catalog_sha256")):
+        local = source / name
+        expected = manifest.get(section, {}).get(name)
+        if not expected or file_checksums([local])[str(local.resolve())] != expected:
+            raise ValueError(f"[pairing manifest] missing or mismatched {name} checksum")
     if manifest.get("inputs_unchanged_during_run") is False:
         raise ValueError("[pairing manifest] inputs changed during pairing")
     verified = manifest.get("snapshot_verified_against_tv2")
@@ -77,7 +81,7 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
     manifest_verified = manifest_path.is_file()
     pairing_info = None
     if manifest_verified:
-        pairing_info = _check_pairing_manifest(manifest_path, source / "pairs.parquet",
+        pairing_info = _check_pairing_manifest(manifest_path, source,
                                                allow_unverified_snapshot=allow_unverified_snapshot)
     elif pairing_manifest is not None or not allow_no_manifest:
         raise FileNotFoundError(f"[pairing manifest] missing {manifest_path}; supply the original manifest "
