@@ -323,6 +323,8 @@ def test_model_manifest_records_actual_input_and_output_hashes(full_run):
         assert manifest["output_sha256"][name] == sha(out / name)
     assert len(manifest["masked_pairs_sha256"]) == 4
     assert manifest["prepared_input"] is None
+    assert manifest["prepared_input_manifest_json"] is None
+    assert manifest["prepared_input_manifest_sha256"] is None
 
 
 def test_rejects_changed_prepared_model_input_before_fit(design, tmp_path):

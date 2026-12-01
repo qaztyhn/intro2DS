@@ -1,5 +1,6 @@
 """Test cho export.py: xuất dataset Hugging Face và kiểm tra bằng check_dataset."""
 import json
+import hashlib
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -169,7 +170,7 @@ def export_run(tmp_path):
         pq.write_table(fixture()[name], work / f"{name}.parquet")
     pairing = tmp_path / "pairing.json"
     pairing.write_text(json.dumps({"snapshot_verified_against_tv2": True, "bibtex_sha256": bibtex_checksums(m2 / "bibtex.parquet"),
-                                   "catalog_sha256": {"references.parquet": sha256(work / "references.parquet")}}))
+                                   "catalog_sha256": {name: sha256(work / name) for name in ("papers.parquet", "references.parquet")}}))
     (labeling / "manifest.json").write_text(json.dumps({
         "complete": True, "pairing_manifest_verified": True, "snapshot_verified_against_tv2": True,
         "input_table_sha256": {name: sha256(work / name) for name in ("pairs.parquet", "queries.parquet")},
@@ -192,6 +193,8 @@ def write_model_fixture(tmp_path, predictions):
                 "source_sha256": source, "output_sha256": dict(source)}
     manifest = {"stage": "run_tv3", "version": 1, "complete": True, "scope": "all_entries",
                 "prepared_input": prepared,
+                "prepared_input_manifest_json": json.dumps(prepared, indent=2, sort_keys=True) + "\n",
+                "prepared_input_manifest_sha256": hashlib.sha256((json.dumps(prepared, indent=2, sort_keys=True) + "\n").encode("utf-8")).hexdigest(),
                 "input_sha256": {name.removesuffix(".parquet"): {name: digest} for name, digest in source.items()},
                 "output_sha256": {name: sha256(model / name) for name in
                                   ("predictions.parquet", "metrics.json", "experiments.json", "handoff_G4.md")}}
@@ -208,10 +211,13 @@ def test_export_cli_connects_labeling_and_model_outputs(tmp_path, export_run):
     write_model_fixture(tmp_path, inputs.predictions)
     main(args)
     assert check_dataset(target / "dataset", publication_ids=ALL)["row_counts"]["predictions"] == 3
+    exported = json.loads((target / "manifest.json").read_bytes())
+    assert exported["matching_snapshot"]["papers_sha256"] == sha256(tmp_path / "work/papers.parquet")
+    assert exported["prepared_input_manifest_sha256"] == json.loads((model / "manifest.json").read_bytes())["prepared_input_manifest_sha256"]
 
 
 @pytest.mark.parametrize("name,parent,field", [
-    ("references", "work", "ref_title"), ("bibtex", "m2", "title"),
+    ("papers", "work", "title"), ("references", "work", "ref_title"), ("bibtex", "m2", "title"),
 ])
 def test_final_export_rejects_changed_metadata_with_same_keys(tmp_path, export_run, name, parent, field):
     args, target, inputs = export_run
@@ -244,6 +250,7 @@ def test_export_from_embedded_snapshot_checks_all_bibtex_shards(tmp_path, export
     manifest["matching_snapshot"] = {
         "pairing_manifest_sha256": sha256(pairing),
         "references_sha256": sha256(tmp_path / "work/references.parquet"),
+        "papers_sha256": sha256(tmp_path / "work/papers.parquet"),
         "bibtex_sha256": bibtex_checksums(path),
     }
     label_path.write_text(json.dumps(manifest))
@@ -363,5 +370,69 @@ def test_final_export_rejects_mixed_model_run(tmp_path, export_run, change):
         manifest["input_sha256"][change][change + ".parquet"] = "0" * 64
     path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="checksum"):
+        main(args)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("change", ["missing_digest", "wrong_digest", "embedded_content", "raw_text"])
+def test_final_export_rejects_inconsistent_prepared_manifest(tmp_path, export_run, change):
+    args, target, inputs = export_run
+    manifest = write_model_fixture(tmp_path, inputs.predictions)
+    if change == "missing_digest":
+        del manifest["prepared_input_manifest_sha256"]
+    elif change == "wrong_digest":
+        manifest["prepared_input_manifest_sha256"] = "0" * 64
+    elif change == "embedded_content":
+        manifest["prepared_input"]["extra"] = "changed"
+    else:
+        manifest["prepared_input_manifest_json"] += "\n"
+    (tmp_path / "model/manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="prepared.input.manifest"):
+        main(args)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_legacy_model_manifest_checks_original_writer_hash(tmp_path, export_run, newline):
+    args, target, inputs = export_run
+    manifest = write_model_fixture(tmp_path, inputs.predictions)
+    raw = manifest.pop("prepared_input_manifest_json").replace("\n", newline)
+    manifest["prepared_input_manifest_sha256"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    (tmp_path / "model/manifest.json").write_text(json.dumps(manifest))
+    main(args)
+    assert target.exists()
+
+
+def test_legacy_snapshot_requires_original_pairing_to_recover_papers_checksum(tmp_path, export_run):
+    args, target, inputs = export_run
+    label_path = tmp_path / "labeling/manifest.json"
+    manifest = json.loads(label_path.read_bytes())
+    pairing = tmp_path / "pairing.json"
+    manifest["matching_snapshot"] = {
+        "pairing_manifest_sha256": sha256(pairing),
+        "references_sha256": sha256(tmp_path / "work/references.parquet"),
+        "bibtex_sha256": bibtex_checksums(tmp_path / "m2/bibtex.parquet"),
+    }
+    label_path.write_text(json.dumps(manifest))
+    write_model_fixture(tmp_path, inputs.predictions)
+    with pytest.raises(ValueError, match="papers checksum"):
+        main(args[:args.index("--pairing-manifest")])
+    assert not target.exists()
+    main(args)
+    assert json.loads((target / "manifest.json").read_bytes())["matching_snapshot"]["papers_sha256"] == sha256(tmp_path / "work/papers.parquet")
+
+
+def test_pairing_without_papers_checksum_cannot_be_exported_as_final(tmp_path, export_run):
+    args, target, inputs = export_run
+    pairing = tmp_path / "pairing.json"
+    data = json.loads(pairing.read_bytes())
+    del data["catalog_sha256"]["papers.parquet"]
+    pairing.write_text(json.dumps(data))
+    label_path = tmp_path / "labeling/manifest.json"
+    manifest = json.loads(label_path.read_bytes())
+    manifest["input_sha256"][str(pairing)] = sha256(pairing)
+    label_path.write_text(json.dumps(manifest))
+    write_model_fixture(tmp_path, inputs.predictions)
+    with pytest.raises(ValueError, match="papers checksum"):
         main(args)
     assert not target.exists()

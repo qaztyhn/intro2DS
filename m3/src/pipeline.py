@@ -18,7 +18,8 @@ import yaml
 
 from m3.src.contracts import SCHEMAS, validate_table
 from m3.src.export import DatasetInputs, check_dataset, export_dataset
-from m3.src.provenance import bibtex_checksums, git_commit, git_dirty, matching_snapshot, sha256
+from m3.src.provenance import (bibtex_checksums, git_commit, git_dirty, matching_snapshot, sha256,
+                               verify_prepared_manifest)
 
 # ---------------------------------------------------------------- tiện ích chung
 def load_config(path) -> dict:
@@ -92,11 +93,19 @@ def _export_snapshot(labeling_dir, pairing_path):
         if pairing.get("snapshot_verified_against_tv2") is not True:
             raise ValueError("[export] pairing snapshot_verified_against_tv2 must be true")
         original = matching_snapshot(pairing, digest)
-        if snapshot is not None and snapshot != original:
-            raise ValueError("[export] pairing manifest differs from recorded matching snapshot")
+        if snapshot is not None:
+            # A legacy snapshot may lack papers_sha256. Only the original,
+            # checksum-linked pairing manifest can supply that missing field.
+            comparable = original if "papers_sha256" in snapshot else {
+                k: v for k, v in original.items() if k != "papers_sha256"}
+            if snapshot != comparable:
+                raise ValueError("[export] pairing manifest differs from recorded matching snapshot")
         snapshot = original
     if not snapshot:
         raise ValueError("[export] cần --pairing-manifest của lượt labeling này")
+    if not snapshot.get("papers_sha256"):
+        raise ValueError("[export] missing papers checksum (papers_sha256); supply original --pairing-manifest "
+                         "or rerun pairing/labeling if the original has no papers checksum")
     return snapshot, manifest, hashlib.sha256(label_raw).hexdigest()
 
 
@@ -130,6 +139,8 @@ def _verify_model_run(model_dir, labeling_manifest, labeling_digest, snapshot):
     prepared = manifest.get("prepared_input")
     if not isinstance(prepared, dict) or prepared.get("stage") != "prepare_model_input" or prepared.get("version") != 1:
         raise ValueError("[export] model needs verified prepare_model_input provenance")
+    verify_prepared_manifest(prepared, manifest.get("prepared_input_manifest_sha256"),
+                             raw_json=manifest.get("prepared_input_manifest_json"))
     if prepared.get("labeling_manifest_sha256") != labeling_digest:
         raise ValueError("[export] model labeling manifest checksum differs")
     source = prepared.get("source_sha256", {})
@@ -181,6 +192,7 @@ def stage_export(cfg: dict, args) -> Path:
                 raise
             labels = SCHEMAS["labels"].empty_table()
         splits = read_table(find_table(labeling_dir, "splits"), ids)
+        papers = read_table(find_table(work, "papers"), ids)
         references = read_table(find_table(work, "references"), ids)
         bibtex = read_table(find_table(m2, "bibtex"), ids)
     else:
@@ -192,11 +204,12 @@ def stage_export(cfg: dict, args) -> Path:
         outputs = label_manifest.get("output_sha256", {})
         labels = _read_verified_table(labeling_dir, "labels", ids, outputs.get("labels.parquet"))
         splits = _read_verified_table(labeling_dir, "splits", ids, outputs.get("splits.parquet"))
+        papers = _read_verified_table(work, "papers", ids, snapshot["papers_sha256"])
         references = _read_verified_table(work, "references", ids, snapshot.get("references_sha256"))
         bibtex = _read_verified_table(m2, "bibtex", ids, snapshot.get("bibtex_sha256"))
 
     inputs = DatasetInputs(
-        papers=read_table(find_table(work, "papers"), ids),
+        papers=papers,
         references=references,
         elements=read_table(find_table(m2, "elements"), ids),
         hierarchy=read_table(find_table(m2, "hierarchy"), ids),
@@ -226,6 +239,7 @@ def stage_export(cfg: dict, args) -> Path:
                        files_root=dataset,
                        extra={"matching_snapshot": snapshot, "snapshot_verified_against_tv2": not args.preview,
                               "labeling_manifest_sha256": labeling_digest, "model_manifest_sha256": model_digest,
+                              "prepared_input_manifest_sha256": model_manifest["prepared_input_manifest_sha256"] if not args.preview else None,
                               "model_predictions_sha256": model_manifest["output_sha256"]["predictions.parquet"] if not args.preview else None,
                               "member": args.member, "n_publications": len(ids), "preview": args.preview,
                               "predictions_scope": args.predictions_scope, "row_counts": result.row_counts})

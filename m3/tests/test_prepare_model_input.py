@@ -62,6 +62,7 @@ def test_labeling_to_masked_model_run(tmp_path):
     model_manifest = json.loads(Path(result["manifest"]).read_bytes())
     assert model_manifest["prepared_input"] == prepared
     assert model_manifest["prepared_input_manifest_sha256"] == sha256(model_input / "manifest.json")
+    assert model_manifest["prepared_input_manifest_json"].encode("utf-8") == (model_input / "manifest.json").read_bytes()
 
     # A catalog can keep all candidate keys while changing the actual experiment.
     for row in refs[::2]:

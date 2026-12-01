@@ -239,6 +239,8 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
             "input_sha256": input_hashes, "masked_pairs_sha256": mask_hashes,
             "label_meta_sha256": meta_hash, "prepared_input_manifest_sha256": prepared_hash,
             "prepared_input": prepared,
+            # Preserve exact UTF-8 bytes (including original newline style) for export verification.
+            "prepared_input_manifest_json": prepared_bytes.decode("utf-8") if prepared_bytes is not None else None,
             "output_sha256": {p.name: _sha256(p) for p in sorted(stage.iterdir()) if p.is_file()},
         })
         os.chmod(stage, 0o755)
