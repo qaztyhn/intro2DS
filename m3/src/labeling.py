@@ -18,6 +18,7 @@ from .labels import (
     audit_auto_rule,
     canonical_table,
     check_manual_quota,
+    choose_auto_publications,
     coverage_by_paper,
     label_automatically,
     load_manual_labels,
@@ -38,7 +39,7 @@ def file_checksums(paths):
     return result
 
 
-def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None):
+def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, auto_strategy=None):
     """Write one atomic, independently inspectable TV2 run from TV1's tables."""
     source, output = Path(input_dir), Path(output_dir)
     if output.exists():
@@ -51,6 +52,10 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None):
         "pairs",
         "crawl_status",
     )
+    if auto_strategy is not None:
+        if auto_strategy not in ("random", "match_rate"):
+            raise ValueError(f"Unknown auto selection strategy {auto_strategy!r}")
+        names = tuple(n for n in names if n != "auto_publications")
     paths = [source / f"{name}.parquet" for name in names] + list(
         map(Path, manual_csvs)
     )
@@ -62,14 +67,26 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None):
         name: canonical_table(name, pq.read_table(source / f"{name}.parquet"))
         for name in names
     }
-    assignments, manual, auto = (tables[n] for n in names[:3])
-    validate_registry(assignments, manual, auto)
+    assignments, manual = tables["assignments"], tables["manual_publications"]
     context = {n: tables[n] for n in ("queries", "pairs", "crawl_status")}
     metadata = {}
     manual_labels = load_manual_labels(
         manual_csvs, **context, assignments=assignments, manual_publications=manual, metadata=metadata,
         bibtex=pq.read_table(bibtex, columns=["arxiv_id", "citation_key", "title"]) if bibtex is not None else None
     )
+    if auto_strategy is None:
+        auto = tables["auto_publications"]
+    else:
+        selection = []
+        for member in sorted(set(assignments["member_id"].to_pylist())):
+            assigned = [a for a, m in zip(assignments["arxiv_id"].to_pylist(), assignments["member_id"].to_pylist())
+                        if m == member]
+            selected_ids = choose_auto_publications(
+                **context, assigned_publication_ids=assigned, manual_labels=manual_labels,
+                manual_publications=manual, fraction=0.10, seed=seed, strategy=auto_strategy, min_papers=2)
+            selection.extend(dict(arxiv_id=a, member_id=member) for a in selected_ids)
+        auto = make_table("auto_publications", selection)
+    validate_registry(assignments, manual, auto)
     auto_labels = label_automatically(
         **context,
         publication_ids=auto["arxiv_id"].to_pylist(),
@@ -188,6 +205,8 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None):
             rule="auto_rule_v2",
             labels=len(labels),
             selected_papers=len(selected),
+            auto_strategy=auto_strategy or "registered",
+            auto_publications=auto.to_pylist(),
             complete=splits is not None,
             git_dirty=git_dirty(),
             output_sha256={
@@ -221,6 +240,7 @@ def main(argv=None):
     run.add_argument("--input-dir", required=True, type=Path)
     run.add_argument("--manual-csv", nargs="*", default=[])
     run.add_argument("--output-dir", required=True, type=Path)
+    run.add_argument("--auto-strategy", choices=("random", "match_rate"))
     run.add_argument("--bibtex", type=Path)
     run.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args(argv)
@@ -239,7 +259,7 @@ def main(argv=None):
         input_dir=args.input_dir,
         manual_csvs=args.manual_csv,
         output_dir=args.output_dir,
-        seed=args.seed, bibtex=args.bibtex,
+        seed=args.seed, bibtex=args.bibtex, auto_strategy=args.auto_strategy,
     )
     print(json.dumps(result, indent=2))
     return 0 if result["complete"] else 2

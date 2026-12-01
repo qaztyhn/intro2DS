@@ -99,3 +99,12 @@ HF has no authoritative crawl status. The sensitivity pilot assumed `ok` for non
 The supplied four-member ID lists each have five manual and 500 automatic papers, disjoint manual/auto selections, consistent selected lists and no cross-member selected-ID overlap. This verifies those files structurally. It does not establish full-range ownership or other members' data readiness.
 
 TV2 tooling is implemented and tested. The real-data G3 handoff remains pending authoritative crawl status, eligible replacements, reviewed manual labels and the final joint group run. `labels.parquet` and `splits.parquet` for the complete group require those inputs. Model fitting, MRR evaluation of a trained model and HF publication belong to the other assigned roles.
+
+
+With `--auto-strategy match_rate`, the runner builds the auto registry separately for each
+member from eligible assigned papers. It ranks the fraction of all query entries that
+receive a unique auto_rule_v2 match, descending, breaking ties by arXiv ID. It takes
+the 10% quota with a minimum of two papers per member for the split. Explicit
+`--auto-strategy random` samples eligible papers using the seed. Omitting the flag
+uses the supplied registry as before. The manifest records the strategy and selected IDs.
+Match-rate selection favors papers on which the rule can produce labels.

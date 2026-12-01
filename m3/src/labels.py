@@ -259,6 +259,8 @@ def choose_auto_publications(
     fraction,
     seed,
     manual_publications,
+    strategy="random",
+    min_papers=0,
 ):
     assigned = set(normalize_publications(assigned_publication_ids))
     manual = canonical_table("manual_publications", manual_publications)
@@ -275,25 +277,39 @@ def choose_auto_publications(
     eligible = sorted(
         (assigned - registered) & {a for a, _ in keys} & usable & candidates
     )
-    count = auto_quota(len(assigned), len(assigned & registered), fraction)
+    count = max(min_papers, auto_quota(len(assigned), len(assigned & registered), fraction))
     if len(eligible) < count:
         raise ValueError(
             f"[quota] need {count}, eligible {len(eligible)}, missing {count-len(eligible)}"
         )
-    return sorted(random.Random(seed).sample(eligible, count))
+    if strategy == "random":
+        return sorted(random.Random(seed).sample(eligible, count))
+    if strategy != "match_rate":
+        raise ValueError(f"Unknown auto selection strategy {strategy!r}")
+    totals = Counter(paper for paper, _ in keys)
+    hits = Counter(paper for paper, _, _ in _rule_matches(pairs, set(eligible), title_threshold=0.95))
+    return sorted(eligible, key=lambda paper: (-hits[paper] / totals[paper], paper))[:count]
 
 
 def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_threshold):
     keys, pairs, usable = _context(queries, pairs, crawl_status)
     if not math.isfinite(title_threshold) or not 0 <= title_threshold <= 1:
         raise ValueError("[labels] invalid title_threshold")
-    required = {"arxiv_id_match", "title_similarity", "first_author_match", "year_diff"}
-    if not required <= set(pairs.column_names):
-        raise ValueError("[pairs] missing auto rule features")
     if set(selected) - usable:
         raise ValueError(f"[labels] unusable crawl: {sorted(set(selected)-usable)}")
     if set(selected) - owners.keys():
         raise ValueError("[assignments] selected publication has no owner")
+    result = [dict(arxiv_id=paper, citation_key=key, groundtruth_arxiv_id=target,
+                   label_source="auto", member_id=owners[paper])
+              for paper, key, target in _rule_matches(pairs, selected, title_threshold)]
+    return _sorted_table("labels", result)
+
+
+def _rule_matches(pairs, selected, title_threshold):
+    """Yield the same unique matches for labeling and match-rate selection."""
+    required = {"arxiv_id_match", "title_similarity", "first_author_match", "year_diff"}
+    if not required <= set(pairs.column_names):
+        raise ValueError("[pairs] missing auto rule features")
     groups = defaultdict(list)
     rule_columns = required | {"title_exact_match", "auto_multiple_ids", "auto_id_conflict",
                                "auto_title_exact_match", "auto_author_signal"}
@@ -302,7 +318,6 @@ def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_thresho
         paper, key = values[:2]
         if paper in selected:
             groups[paper, key].append(dict(zip(columns[2:], values[2:])))
-    result = []
     for (paper, key), candidates in sorted(groups.items()):
         if any(r.get('auto_multiple_ids') is True for r in candidates):
             continue
@@ -336,16 +351,7 @@ def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_thresho
                            and r['first_author_match'] is True
                            and r['year_diff'] in (None, 0)]
         if len(matches) == 1:
-            result.append(
-                dict(
-                    arxiv_id=paper,
-                    citation_key=key,
-                    groundtruth_arxiv_id=matches[0]["ref_arxiv_id"],
-                    label_source="auto",
-                    member_id=owners[paper],
-                )
-            )
-    return _sorted_table("labels", result)
+            yield paper, key, matches[0]["ref_arxiv_id"]
 
 
 def label_automatically(

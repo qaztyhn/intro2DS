@@ -428,3 +428,28 @@ def test_fingerprint_metadata_and_diff(tmp_path):
     assert manifest["output_sha256"]["label_meta.csv"] == hashlib.sha256((output / "label_meta.csv").read_bytes()).hexdigest()
     quota = json.loads((output / "quota_report.json").read_text())
     assert sum(q["by_difficulty"]["unspecified"] for q in quota.values()) == 100
+
+
+def test_match_rate_selection_and_ties():
+    papers = ["2507.00001", "2507.00002", "2507.00003", "2507.00004"]
+    queries, pairs = [], []
+    for paper, hits, total in zip(papers, [1, 2, 1, 0], [2, 2, 2, 1]):
+        for i in range(total):
+            queries.append(dict(arxiv_id=paper, citation_key=str(i)))
+            pairs.append(dict(**queries[-1], ref_arxiv_id=R, arxiv_id_match=i < hits))
+    options = dict(assigned_publication_ids=papers, manual_publications=make_table("manual_publications", []),
+                   manual_labels=make_table("labels", []), queries=make_table("queries", queries),
+                   pairs=make_table("pairs", pairs), fraction=.5, strategy="match_rate",
+                   crawl_status=make_table("crawl_status", [dict(arxiv_id=a, status="ok", candidate_count=1) for a in papers]))
+    for seed in (1, 99):
+        assert choose_auto_publications(**options, seed=seed) == [papers[1], papers[0]]
+
+
+def test_runner_selects_auto_registry(tmp_path):
+    from m3.src.labeling import run_labeling
+
+    inputs, gold = write_runner_inputs(tmp_path)
+    (inputs / "auto_publications.parquet").unlink()
+    result = run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=tmp_path / "selected", auto_strategy="match_rate")
+    assert result["complete"] and result["auto_strategy"] == "match_rate"
+    assert len(result["auto_publications"]) == 2
