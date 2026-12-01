@@ -235,6 +235,19 @@ def test_export_from_embedded_snapshot_checks_all_bibtex_shards(tmp_path, export
         main(args)
 
 
+@pytest.mark.parametrize("first_owner", ["24120058", "another-member"])
+def test_export_rejects_conflicting_owners_before_member_filter(tmp_path, export_run, first_owner):
+    args, target, inputs = export_run
+    pq.write_table(inputs.predictions, tmp_path / "model/predictions.parquet")
+    rows = fixture()["assignments"].to_pylist()
+    rows[-1]["member_id"] = first_owner
+    rows.append(dict(rows[-1], member_id="third-member"))
+    pq.write_table(make_table("assignments", rows), tmp_path / "work/assignments.parquet")
+    with pytest.raises(ValueError, match=r"\[assignments\].*2507\.00003"):
+        main(args)
+    assert not target.exists()
+
+
 def test_export_rejects_unlinked_pairing_manifest(tmp_path, export_run):
     args, target, inputs = export_run
     pq.write_table(inputs.predictions, tmp_path / "model/predictions.parquet")

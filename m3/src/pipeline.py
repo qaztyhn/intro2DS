@@ -16,7 +16,7 @@ import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 import yaml
 
-from m3.src.contracts import SCHEMAS
+from m3.src.contracts import SCHEMAS, validate_table
 from m3.src.export import DatasetInputs, check_dataset, export_dataset
 from m3.src.provenance import bibtex_checksums, git_commit, git_dirty, matching_snapshot, sha256
 
@@ -67,6 +67,7 @@ def write_manifest(path: Path, *, stage: str, seed: int, run_id: str, files_root
 
 # ---------------------------------------------------------------- stage export
 def member_publication_ids(assignments: pa.Table, member_id: str) -> list[str]:
+    validate_table("assignments", assignments)
     rows = assignments.to_pylist()
     ids = sorted(r["arxiv_id"] for r in rows if r["member_id"] == member_id)
     if not ids:
