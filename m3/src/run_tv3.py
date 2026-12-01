@@ -91,7 +91,10 @@ def _read_masked(masked_dir: Path) -> dict[float, Path]:
         p = _locate(d, "pairs")
         if p is None:
             raise FileNotFoundError(f"Thiếu {d / 'pairs.parquet'}")
-        out[float(m.group(1))] = p
+        fraction = float(m.group(1))
+        if fraction in out:
+            raise ValueError(f"[masked_pairs] duplicate mask fraction {fraction}: {out[fraction].parent} and {d}")
+        out[fraction] = p
     if not out:
         raise FileNotFoundError(f"{masked_dir} không có thư mục mask_<tỉ lệ>/pairs.parquet nào")
     return out

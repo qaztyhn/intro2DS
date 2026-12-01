@@ -1,7 +1,6 @@
 """Build run_tv3 inputs for the publications in a completed labeling split."""
 import argparse
 import json
-from decimal import Decimal
 from pathlib import Path, PureWindowsPath
 import shutil
 
@@ -12,7 +11,7 @@ import pyarrow.parquet as pq
 from m3.src.contracts import MaskConfig, validate_table
 from m3.src.features import PAIR_SCHEMA, prepare_pairs
 from m3.src.labels import canonical_table, selected_publication_batches
-from m3.src.masking import mask_validator
+from m3.src.masking import mask_fraction_name, mask_validator
 from m3.src.pairing import sha256
 
 
@@ -68,7 +67,7 @@ def prepare_model_input(*, labeling_dir, pairs_path, queries_path, output_dir,
         if fractions:
             with mask_validator(output / "pairs.parquet", PAIR_SCHEMA, temp_dir=output) as check:
                 for f in fractions:
-                    suffix = format(Decimal(str(f)).normalize(), "f")
+                    suffix = mask_fraction_name(f)
                     folder = output / "masked_pairs_dir" / f"mask_{suffix}"
                     mask = MaskConfig(fraction=f, seed=seed)
                     prepare_pairs(catalog_dir=catalog_dir, bibtex_path=bibtex_path,

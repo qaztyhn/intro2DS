@@ -301,3 +301,12 @@ def test_direct_mask_directory_rejects_feature_drift(design, tmp_path):
         run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED,
             masked_pairs_dir=folder.parent, mask_seed=11)
     assert not (tmp_path / "out").exists()
+
+
+def test_mask_fraction_directory_aliases_are_ambiguous(tmp_path):
+    for name in ("mask_0.5", "mask_0.50"):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "pairs.parquet").touch()
+    with pytest.raises(ValueError, match="duplicate mask fraction"):
+        run_tv3._read_masked(tmp_path)

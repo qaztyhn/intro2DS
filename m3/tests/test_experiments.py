@@ -472,3 +472,11 @@ def test_model_rejects_conflicting_paper_labels(design, field, value):
     rows[0][field] = value
     with pytest.raises(ValueError, match=rows[0]["arxiv_id"]):
         ex._Context(make_table("labels", rows), design["splits"])
+
+
+def test_close_mask_fractions_keep_separate_results(design):
+    ctx = ex._Context(design["labels"], design["splits"])
+    masks = masked_versions(design["pairs"], fractions=[-0., .25, .25000001])
+    result = ex._mask(ctx, masks, 2026, design["pairs"])
+    assert set(result["levels"]) == {"0", "0.25", "0.25000001"}
+    assert result["missing_levels"] == [.5, 1.]

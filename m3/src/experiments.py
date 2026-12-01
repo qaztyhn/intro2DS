@@ -33,7 +33,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import sklearn
 
-from .masking import mask_validator
+from .masking import mask_fraction_name, mask_validator
 from .contracts import MaskConfig, MrrResult, column_rows, make_table, validate_pairs, validate_table
 from .evaluate import evaluate_mrr_at_5, per_entry_reciprocal_rank
 from .model import (KEY_COLUMNS, RULE_DIAGNOSTIC_PREFIX, TOP_K, fit_ranker, predict_top5,
@@ -416,6 +416,7 @@ def _mask_levels(ctx, masked_pairs, seed, mask_seed, check):
     for frac in sorted(masked_pairs):
         if not isinstance(frac, (int, float)) or isinstance(frac, bool) or not 0.0 <= frac <= 1.0:
             raise ValueError(f"[masked_pairs] tỉ lệ che phải là số trong [0, 1], nhận {frac!r}")
+        level = mask_fraction_name(frac)
         source = masked_pairs[frac]
         table = pq.read_table(source) if isinstance(source, (str, Path)) else source
         validate_table("pairs", table)
@@ -432,19 +433,19 @@ def _mask_levels(ctx, masked_pairs, seed, mask_seed, check):
                     f"test {rate['test']['rows_with_nonnull_id']}/{rate['test']['rows']})")
         check(table, MaskConfig(fraction=frac, seed=mask_seed))
         lr, lr_model = _fit_select(ctx, table, estimator="logreg", grid=LR_GRID, features=None, seed=seed,
-                                   name=f"logistic_regression_mask_{frac:g}")
+                                   name=f"logistic_regression_mask_{level}")
         features_used = {"logistic_regression": lr_model.features_used_}
         try:
             lgbm, lgbm_model = _fit_select(ctx, table, estimator="lgbm_ranker", grid=LGBM_GRID, features=None,
-                                           seed=seed, name=f"lightgbm_lambdarank_mask_{frac:g}")
+                                           seed=seed, name=f"lightgbm_lambdarank_mask_{level}")
             features_used["lightgbm_ranker"] = lgbm_model.features_used_
         except ImportError as e:
             lgbm = {"status": "skipped", "reason": f"không import được lightgbm: {e}"}
         for name, columns in features_used.items():
             leaked = [c for c in columns if c.startswith(RULE_DIAGNOSTIC_PREFIX)]
             if leaked:
-                raise ValueError(f"[masked_pairs] mức che {frac:g}: {name} dùng cột chẩn đoán luật {leaked}")
-        levels[f"{frac:g}"] = {
+                raise ValueError(f"[masked_pairs] mức che {level}: {name} dùng cột chẩn đoán luật {leaked}")
+        levels[level] = {
             "mask_fraction": float(frac), "id_columns": cols, "features_used": features_used,
             "id_columns_used_by_logistic_regression": [c for c in lr_model.features_used_ if c in cols],
             "id_feature_nonnull_rate": rate,
@@ -458,7 +459,7 @@ def _mask_levels(ctx, masked_pairs, seed, mask_seed, check):
             "applied_to": "train và đánh giá (cùng bảng pairs đã che)", "id_columns": all_id_cols,
             "id_feature_nonnull_rate_definition": ID_RATE_DEFINITION,
             "warnings": [warn] if warn else [],
-            "levels": levels, "missing_levels": [w for w in wanted if f"{w:g}" not in levels]}
+            "levels": levels, "missing_levels": [w for w in wanted if w not in masked_pairs]}
 
 
 def _candidate_distribution(ctx: _Context, pairs: pa.Table) -> dict:

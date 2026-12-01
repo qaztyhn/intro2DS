@@ -1,5 +1,6 @@
 """Entry-level ID masking and disk-backed comparison of pair features."""
 from contextlib import closing, contextmanager
+from decimal import Decimal
 from functools import lru_cache
 import hashlib
 import json
@@ -15,6 +16,11 @@ import pyarrow.parquet as pq
 from .contracts import KEYS, MaskConfig
 
 PAIR_KEYS = ", ".join(KEYS["pairs"])
+
+
+def mask_fraction_name(fraction):
+    """Stable decimal name shared by mask directories and experiment reports."""
+    return format(Decimal(str(fraction)).normalize(), "f") if fraction else "0"
 
 
 def validate_mask_config(mask):
