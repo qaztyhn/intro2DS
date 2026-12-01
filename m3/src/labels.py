@@ -266,8 +266,10 @@ def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_thresho
             # overridden by a plausible title match.
             if any(r.get('auto_id_conflict') is True for r in candidates):
                 continue
-            exact = [r for r in candidates if r.get('title_exact_match') is True
-                     or r.get('title_similarity') == 1.0]
+            exact = [r for r in candidates if r.get('auto_title_exact_match') is True
+                     or ('auto_title_exact_match' not in r
+                         and (r.get('title_exact_match') is True
+                              or r.get('title_similarity') == 1.0))]
             if exact:
                 matches = [r for r in exact if
                            (r.get('year_diff') in (0, 1)

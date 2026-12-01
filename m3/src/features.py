@@ -36,6 +36,7 @@ EXTRA_FEATURES = [
     pa.field('year_missing', pa.bool_(), nullable=False),
 ]
 RULE_FEATURES = [pa.field('auto_author_signal', pa.string()),
+                 pa.field('auto_title_exact_match', pa.bool_()),
                  pa.field('auto_id_conflict', pa.bool_()),
                  pa.field('auto_multiple_ids', pa.bool_())]
 PAIR_SCHEMA = pa.schema(list(SCHEMAS['pairs']) + EXTRA_FEATURES + RULE_FEATURES)
@@ -75,6 +76,14 @@ def _plain(value: str | None) -> str:
 
 
 def normalize_title(title: str | None) -> str:
+    s = _plain(title)
+    # Braces group text; removing them preserves a word split by TeX grouping.
+    s = s.replace('{', '').replace('}', '')
+    return ' '.join(''.join(c if c.isalnum() else ' ' for c in s).split())
+
+
+def normalize_auto_title(title: str | None) -> str:
+    """Additional math normalization for the automatic rule only."""
     s = title or ''
     s = re.sub(r'\\ensuremath\s*\{?\s*\\([A-Za-z]+)\}?',
                lambda m: _GREEK.get(m[1].lower(), m[0]), s)
@@ -84,10 +93,7 @@ def normalize_title(title: str | None) -> str:
                                    'λ': 'lambda', 'Λ': 'lambda',
                                    'α': 'alpha', 'β': 'beta', 'γ': 'gamma',
                                    'θ': 'theta', 'μ': 'mu'}))
-    s = _plain(s)
-    # Braces group text; removing them preserves a word split by TeX grouping.
-    s = s.replace('{', '').replace('}', '')
-    return ' '.join(''.join(c if c.isalnum() else ' ' for c in s).split())
+    return normalize_title(s)
 
 
 def normalize_author(name: str | None) -> str:
@@ -248,7 +254,7 @@ def _same(a, b):
 def _prepared(title, authors, year):
     t = normalize_title(title)
     names = [_surname(a) for a in (authors or [])]
-    return {'title': t, 'raw_authors': authors or [], 'tokens': frozenset(t.split()), 'grams': _trigrams(t),
+    return {'title': t, 'auto_title': normalize_auto_title(title), 'raw_authors': authors or [], 'tokens': frozenset(t.split()), 'grams': _trigrams(t),
             'first': names[0] if names else None, 'last': names[-1] if names else None,
             'authors': frozenset(n for n in names if n),
             'count': len(names) if names and all(names) else None, 'year': year}
@@ -274,8 +280,11 @@ def _features(e, r, ids, ref_id, rule_ids=None):
         'author_missing': not (e['authors'] and r['authors']),
         'year_missing': ya is None or yb is None,
         'auto_author_signal': _auto_author_signal(e['raw_authors'], r['raw_authors'])
-                              if a and a == b and (ya is None or yb is None or abs(ya-yb) <= 1)
+                              if e['auto_title'] and e['auto_title'] == r['auto_title']
+                              and (ya is None or yb is None or abs(ya-yb) <= 1)
                               else None,
+        'auto_title_exact_match': (e['auto_title'] == r['auto_title'])
+                                  if e['auto_title'] and r['auto_title'] else None,
         'auto_id_conflict': bool(rule_ids and ref_id not in rule_ids),
         'auto_multiple_ids': len(rule_ids or ()) > 1,
     }

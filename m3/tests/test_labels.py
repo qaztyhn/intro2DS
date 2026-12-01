@@ -168,9 +168,9 @@ def test_rule_fallback_and_manual_guard():
 
 
 def test_auto_rule_v2_title_author_year_and_id_guard():
-    from m3.src.features import build_pair_batch, normalize_title
+    from m3.src.features import build_pair_batch, normalize_auto_title
 
-    assert normalize_title(r'KIC: \ensuremath\delta Sct') == normalize_title('KIC: \u03b4 Sct')
+    assert normalize_auto_title(r'KIC: \ensuremath\delta Sct') == normalize_auto_title('KIC: \u03b4 Sct')
 
     def predict(entry, references):
         bib = make_table('bibtex', [dict(arxiv_id=P, citation_key='k',
