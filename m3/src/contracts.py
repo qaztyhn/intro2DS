@@ -175,6 +175,13 @@ def validate_registry(assignments: pa.Table, manual: pa.Table, auto: pa.Table) -
         raise ValueError(f"[auto_publications] bài gán tay không được qua gán tự động: {sorted(both)}")
 
 
+def validate_ground_truth_candidates(labels: pa.Table, pairs: pa.Table) -> None:
+    unmatched = set(column_rows(labels, ("arxiv_id", "citation_key", "groundtruth_arxiv_id")))
+    unmatched.difference_update(column_rows(pairs, KEYS["pairs"]))
+    if unmatched:
+        raise ValueError(f"[labels] ground truth không thuộc ứng viên của entry: {min(unmatched)}")
+
+
 def validate_pairs(queries: pa.Table, references: pa.Table, pairs: pa.Table) -> None:
     """Mỗi bài có m entry và n ứng viên thì có đúng m*n dòng pairs; mọi cặp thuộc đúng bài của nó."""
     for n, t in (("queries", queries), ("references", references), ("pairs", pairs)):

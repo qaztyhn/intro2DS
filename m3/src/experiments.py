@@ -34,7 +34,7 @@ import pyarrow.parquet as pq
 import sklearn
 
 from .masking import mask_fraction_name, mask_validator
-from .contracts import MaskConfig, MrrResult, column_rows, make_table, validate_pairs, validate_table
+from .contracts import MaskConfig, MrrResult, column_rows, make_table, validate_ground_truth_candidates, validate_pairs, validate_table
 from .evaluate import evaluate_mrr_at_5, per_entry_reciprocal_rank
 from .model import (KEY_COLUMNS, RULE_DIAGNOSTIC_PREFIX, TOP_K, fit_ranker, predict_top5,
                     _training_rows, _candidate_features, _fit_prepared)
@@ -575,10 +575,7 @@ def run_experiments(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed
     assigned = set(splits["arxiv_id"].to_pylist())
     if missing := set(labels["arxiv_id"].to_pylist()) - assigned:
         raise ValueError(f"[splits] thiếu partition cho bài có nhãn {min(missing)}")
-    unmatched = set(column_rows(labels, ["arxiv_id", "citation_key", "groundtruth_arxiv_id"]))
-    unmatched.difference_update(column_rows(pairs, KEY_COLUMNS))
-    if unmatched:
-        raise ValueError(f"[labels] ground truth không thuộc ứng viên của entry: {min(unmatched)}")
+    validate_ground_truth_candidates(labels, pairs)
     _validate_candidate_matrix(pairs, queries, references, assigned)
     ctx = _Context(labels, splits)
     ctx.difficulty = difficulty

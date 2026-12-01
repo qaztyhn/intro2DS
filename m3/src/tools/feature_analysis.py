@@ -7,18 +7,23 @@ import pyarrow as pa
 import pyarrow.dataset as ds
 from sklearn.metrics import roc_auc_score
 
+from ..contracts import validate_ground_truth_candidates, validate_table
 from ..features import FEATURE_NAMES
 
 
 def analyze(pairs, labels, splits):
-    partitions = ds.dataset(splits, format="parquet")
-    train = partitions.to_table(columns=["arxiv_id"], filter=ds.field("partition") == "train")
+    partitions = ds.dataset(splits, format="parquet").to_table()
+    validate_table("splits", partitions)
+    train = partitions.filter(ds.field("partition") == "train")
     train_only = ds.field("arxiv_id").isin(train["arxiv_id"].combine_chunks())
     keys = ["arxiv_id", "citation_key"]
-    gold = ds.dataset(labels, format="parquet").to_table(columns=keys + ["groundtruth_arxiv_id"], filter=train_only)
+    gold = ds.dataset(labels, format="parquet").to_table(filter=train_only)
+    validate_table("labels", gold)
     candidates = ds.dataset(pairs, format="parquet").to_table(columns=keys + ["ref_arxiv_id", *FEATURE_NAMES],
                                                               filter=train_only)
-    labeled = candidates.join(gold, keys=keys, join_type="inner")
+    validate_table("pairs", candidates)
+    validate_ground_truth_candidates(gold, candidates)
+    labeled = candidates.join(gold.select(keys + ["groundtruth_arxiv_id"]), keys=keys, join_type="inner")
     positive = np.asarray(pa.compute.equal(labeled["groundtruth_arxiv_id"], labeled["ref_arxiv_id"]), dtype=bool)
     report = {}
     for name in FEATURE_NAMES:
