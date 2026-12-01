@@ -361,8 +361,18 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
                         except sqlite3.IntegrityError:
                             errors.append(f"[elements] duplicate (arxiv_id, element_id): {(a, e)}")
             db.commit()
+            db.execute("CREATE TABLE edges (paper TEXT, version INTEGER, child TEXT, parent TEXT, "
+                       "PRIMARY KEY (paper, version, child, parent)) WITHOUT ROWID")
             for r in _rows(root, "hierarchy", ["arxiv_id", "version", "element_id", "parent_id"]):
-                a = r["arxiv_id"]
+                a, version = r["arxiv_id"], r["version"]
+                edge = (a, version, r["element_id"], r["parent_id"])
+                # Arrow versions are int32 or null. A text sentinel keeps null-version edges unique in SQLite.
+                if None not in (edge[0], edge[2], edge[3]):
+                    try:
+                        db.execute("INSERT INTO edges VALUES (?, ?, ?, ?)",
+                                   (a, version if version is not None else "unversioned", edge[2], edge[3]))
+                    except sqlite3.IntegrityError:
+                        errors.append(f"[hierarchy] duplicate edge {edge}")
                 for c in ("element_id", "parent_id"):
                     if db.execute("SELECT 1 FROM elements WHERE paper=? AND element=?", (a, r[c])).fetchone() is None:
                         errors.append(f"[hierarchy] {a} v{r['version']}: {c}='{r[c]}' không có trong elements")

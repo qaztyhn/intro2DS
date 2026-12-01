@@ -62,6 +62,28 @@ def test_check_dataset_reports_duplicate_elements(tmp_path, shard_size):
                for e in report["errors"])
 
 
+@pytest.mark.parametrize("shard_size,version", [(100, 1), (1, 1), (1, None)])
+def test_checker_reports_duplicate_hierarchy_edge(tmp_path, shard_size, version):
+    inputs = make_inputs()
+    edge = dict(inputs.hierarchy.to_pylist()[0], version=version)
+    inputs.hierarchy = pa.Table.from_pylist([edge, edge], schema=inputs.hierarchy.schema)
+    root = tmp_path / "ds"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=shard_size)
+    report = check_dataset(root, publication_ids=ALL)
+    assert not report["ok"]
+    assert any("[hierarchy] duplicate" in e and edge["element_id"] in e and edge["parent_id"] in e
+               for e in report["errors"])
+
+
+def test_same_hierarchy_edge_in_different_versions_is_valid(tmp_path):
+    inputs = make_inputs()
+    edge = inputs.hierarchy.to_pylist()[0]
+    inputs.hierarchy = pa.Table.from_pylist([edge, dict(edge, version=2)], schema=inputs.hierarchy.schema)
+    root = tmp_path / "ds"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=1)
+    assert check_dataset(root, publication_ids=ALL)["ok"]
+
+
 def test_check_dataset_detects_candidate_from_other_paper(tmp_path):
     rows = fixture()["predictions"].to_pylist()
     rows[0]["cand_1"] = OTHER_REF                      # ID chỉ có ở bài P2
