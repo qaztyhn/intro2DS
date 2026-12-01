@@ -18,7 +18,7 @@ import yaml
 
 from m3.src.contracts import SCHEMAS
 from m3.src.export import DatasetInputs, check_dataset, export_dataset
-from m3.src.provenance import git_commit, git_dirty
+from m3.src.provenance import bibtex_checksums, git_commit, git_dirty, matching_snapshot, sha256
 
 # ---------------------------------------------------------------- tiện ích chung
 def load_config(path) -> dict:
@@ -52,21 +52,13 @@ def find_table(base: Path, name: str) -> Path:
     raise FileNotFoundError(f"Thiếu bảng '{name}' trong {base} (file {name}.parquet hoặc thư mục {name}/)")
 
 
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def write_manifest(path: Path, *, stage: str, seed: int, run_id: str, files_root: Path, extra: dict) -> dict:
     """Ghi manifest.json: stage, seed, commit, danh sách file parquet kèm số dòng và sha256."""
     files = []
     for f in sorted(files_root.rglob("*.parquet")):
         files.append({"path": str(f.relative_to(files_root)),
                       "rows": pq.ParquetFile(f).metadata.num_rows,
-                      "sha256": sha256_file(f)})
+                      "sha256": sha256(f)})
     manifest = {"stage": stage, "seed": seed, "run_id": run_id, "commit": git_commit(),
                 "git_dirty": git_dirty(), "files": files, **extra}
     path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
@@ -82,6 +74,44 @@ def member_publication_ids(assignments: pa.Table, member_id: str) -> list[str]:
     return ids
 
 
+def _export_snapshot(labeling_dir, pairing_path):
+    manifest = json.loads((labeling_dir / "manifest.json").read_bytes())
+    if manifest.get("complete") is not True or manifest.get("pairing_manifest_verified") is not True:
+        raise ValueError("[export] cần manifest labeling hoàn tất và đã kiểm tra manifest pairing")
+    snapshot = manifest.get("matching_snapshot")
+    if pairing_path is not None:
+        raw = pairing_path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest not in manifest.get("input_sha256", {}).values():
+            raise ValueError("[export] pairing manifest checksum differs from labeling")
+        original = matching_snapshot(json.loads(raw), digest)
+        if snapshot is not None and snapshot != original:
+            raise ValueError("[export] pairing manifest differs from recorded matching snapshot")
+        snapshot = original
+    if not snapshot:
+        raise ValueError("[export] cần --pairing-manifest của lượt labeling này")
+    return snapshot, manifest.get("output_sha256", {})
+
+
+def _read_verified_table(base, name, ids, expected):
+    path = find_table(base, name)
+    hashes = bibtex_checksums(path)
+    if isinstance(expected, str):
+        matches = list(hashes.values()) == [expected]
+    elif isinstance(expected, dict) and path.is_file():
+        matches = list(hashes.values()) == list(expected.values())
+    else:
+        matches = hashes == expected
+    if not matches:
+        raise ValueError(f"[export] {name} checksum differs from matching snapshot")
+    files = [path] if path.is_file() else [path / shard for shard in hashes]
+    table = ds.dataset(files, format="parquet").to_table(
+        filter=ds.field("arxiv_id").isin(pa.array(ids, type=pa.string())))
+    if hashes != bibtex_checksums(path):
+        raise ValueError(f"[export] {name} checksum changed during export")
+    return table
+
+
 def stage_export(cfg: dict, args) -> Path:
     if not args.member:
         raise ValueError("stage export cần --member <member_id>")
@@ -92,6 +122,7 @@ def stage_export(cfg: dict, args) -> Path:
 
     labeling_dir = args.labeling_dir or work
     model_dir = args.model_dir or work
+    snapshot = None
     if args.preview:
         try:
             predictions = read_table(find_table(model_dir, "predictions"), ids)
@@ -103,17 +134,24 @@ def stage_export(cfg: dict, args) -> Path:
             if args.predictions_scope == "labeled_only":
                 raise
             labels = SCHEMAS["labels"].empty_table()
+        splits = read_table(find_table(labeling_dir, "splits"), ids)
+        references = read_table(find_table(work, "references"), ids)
+        bibtex = read_table(find_table(m2, "bibtex"), ids)
     else:
         predictions = read_table(find_table(model_dir, "predictions"), ids)
-        labels = read_table(find_table(labeling_dir, "labels"), ids)
+        snapshot, outputs = _export_snapshot(labeling_dir, args.pairing_manifest)
+        labels = _read_verified_table(labeling_dir, "labels", ids, outputs.get("labels.parquet"))
+        splits = _read_verified_table(labeling_dir, "splits", ids, outputs.get("splits.parquet"))
+        references = _read_verified_table(work, "references", ids, snapshot.get("references_sha256"))
+        bibtex = _read_verified_table(m2, "bibtex", ids, snapshot.get("bibtex_sha256"))
 
     inputs = DatasetInputs(
         papers=read_table(find_table(work, "papers"), ids),
-        references=read_table(find_table(work, "references"), ids),
+        references=references,
         elements=read_table(find_table(m2, "elements"), ids),
         hierarchy=read_table(find_table(m2, "hierarchy"), ids),
-        bibtex=read_table(find_table(m2, "bibtex"), ids),
-        splits=read_table(find_table(labeling_dir, "splits"), ids),
+        bibtex=bibtex,
+        splits=splits,
         labels=labels,
         predictions=predictions,
     )
@@ -133,7 +171,7 @@ def stage_export(cfg: dict, args) -> Path:
             raise ValueError(f"[check_dataset] {report['n_errors']} lỗi, ví dụ: {report['errors'][:5]}")
         write_manifest(staging / "manifest.json", stage="export", seed=cfg["seed"], run_id=args.run_id,
                        files_root=dataset,
-                       extra={"member": args.member, "n_publications": len(ids), "preview": args.preview,
+                       extra={"matching_snapshot": snapshot, "member": args.member, "n_publications": len(ids), "preview": args.preview,
                               "predictions_scope": args.predictions_scope, "row_counts": result.row_counts})
         staging.rename(stage_dir)
     dataset_dir = stage_dir / "dataset"
@@ -149,6 +187,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run-id", required=True, help="tên lần chạy, mỗi lần xuất cần một run-id mới")
     p.add_argument("--member", help="member_id của người cần xuất lát cắt (stage export)")
     p.add_argument("--labeling-dir", type=Path, help="Thư mục chứa labels/splits, mặc định paths.work_dir")
+    p.add_argument("--pairing-manifest", type=Path, help="Manifest pairing gốc nếu manifest labeling cũ thiếu checksum snapshot")
     p.add_argument("--model-dir", type=Path, help="Thư mục đầu ra run_tv3, mặc định paths.work_dir")
     p.add_argument("--preview", action="store_true", help="Cho phép bản xem trước thiếu predictions")
     p.add_argument("--predictions-scope", default="all_entries", choices=("all_entries", "labeled_only"),

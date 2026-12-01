@@ -90,6 +90,8 @@ python -m m3.src.pipeline --stage export \
   --labeling-dir /data/m3/labeling-r1 --model-dir /data/m3/model-r1
 ```
 
+Bản cuối đối chiếu SHA-256 của BibTeX và references với snapshot pairing ghi trong manifest labeling, cùng checksum của labels và splits. Nếu manifest labeling cũ chưa lưu snapshot, truyền `--pairing-manifest` trỏ tới manifest gốc đã dùng khi labeling. Với BibTeX dạng shard, giữ nguyên tên tương đối và nội dung từng shard.
+
 Bản cuối yêu cầu mỗi entry BibTeX của bài thuộc train, valid hoặc test có đúng một dòng dự đoán, với partition và ground truth khớp đầu vào. `--preview` cho phép tạo bản kiểm tra schema trước khi có dự đoán và ghi trạng thái preview trong manifest.
 
 Sau khi đổi chuẩn hóa tiêu đề, chạy lại `m3.src.pairing` cho bảng gốc và từng mức che vì các file

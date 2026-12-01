@@ -3,28 +3,12 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import json
 from pathlib import Path
 
 from .contracts import MaskConfig, normalize_arxiv_id
 from .features import FEATURE_NAMES, prepare_pairs
-from .provenance import git_commit, git_dirty
-
-
-def sha256(path):
-    with Path(path).open('rb') as f:
-        return hashlib.file_digest(f, 'sha256').hexdigest()
-
-
-def bibtex_checksums(path):
-    path = Path(path)
-    if path.is_file():
-        return {path.name: sha256(path)}
-    files = sorted(path.rglob('*.parquet'))
-    if not files:
-        raise FileNotFoundError(f'No Parquet under {path}')
-    return {p.relative_to(path).as_posix(): sha256(p) for p in files}
+from .provenance import bibtex_checksums, git_commit, git_dirty, sha256
 
 
 def read_ids(path):

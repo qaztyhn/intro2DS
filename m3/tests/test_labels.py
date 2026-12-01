@@ -830,6 +830,8 @@ def test_labeling_verifies_review_bibtex_and_uses_one_shot_csv_paths(tmp_path):
         run_labeling(input_dir=source, manual_csvs=[], bibtex=renamed, output_dir=tmp_path / "changed")
     report = run_labeling(input_dir=source, manual_csvs=iter([gold]), output_dir=tmp_path / "once")
     assert report["complete"]
+    assert report["matching_snapshot"]["pairing_manifest_sha256"] == sha256(path)
+    assert report["matching_snapshot"]["bibtex_sha256"] == manifest["bibtex_sha256"]
 
 
 def test_empty_assignments_cannot_publish_complete_split(tmp_path):

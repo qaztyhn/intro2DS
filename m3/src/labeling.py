@@ -33,7 +33,7 @@ from .labels import (
     write_labeling_packet,
 )
 from .splits import split_publications
-from .provenance import git_commit, git_dirty
+from .provenance import git_commit, git_dirty, matching_snapshot
 
 
 def file_checksums(paths):
@@ -340,6 +340,8 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
             commit=git_commit(),
             rule=AUTO_RULE_VERSION,
             pairing_manifest_verified=manifest_verified,
+            matching_snapshot=(matching_snapshot(pairing_info, checksums[str(manifest_path.resolve())])
+                               if manifest_verified else None),
             pairs_checksum_verified=manifest_verified,
             snapshot_verified_against_tv2=(pairing_info or {}).get("snapshot_verified_against_tv2"),
             snapshot_verification_override_used=(manifest_verified and

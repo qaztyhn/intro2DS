@@ -1,4 +1,5 @@
 """Test cho export.py: xuất dataset Hugging Face và kiểm tra bằng check_dataset."""
+import json
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -8,6 +9,7 @@ from m3.src.contracts import HF_TABLES, fixture, make_table
 from m3.src.export import EXTRA_SCHEMAS, HF_SCHEMAS, DatasetInputs, check_dataset, export_dataset
 from m3.src.labels import AUTO_RULE_VERSION
 from m3.src.pipeline import main
+from m3.src.pairing import bibtex_checksums, sha256
 
 P, P2, P3 = "2507.00001", "2507.00002", "2507.00003"
 OTHER_REF = "2301.00077"   # chỉ tồn tại trong references của bài P2
@@ -125,7 +127,8 @@ def test_final_export_rejects_missing_predictions_and_mismatched_split(tmp_path)
     assert not (tmp_path / "ds").exists()
 
 
-def test_export_cli_connects_labeling_and_model_outputs(tmp_path):
+@pytest.fixture
+def export_run(tmp_path):
     inputs = make_inputs()
     work, m2, labeling, model, output = (tmp_path / n for n in ("work", "m2", "labeling", "model", "output"))
     for path in (work, m2, labeling, model):
@@ -140,13 +143,84 @@ def test_export_cli_connects_labeling_and_model_outputs(tmp_path):
                                                "output_dir": str(output)}}), encoding="utf-8")
     args = ["--stage", "export", "--config", str(config), "--run-id", "demo", "--member", "24120058",
             "--labeling-dir", str(labeling), "--model-dir", str(model)]
-    target = output / "demo" / "export_24120058"
+    pairing = tmp_path / "pairing.json"
+    pairing.write_text(json.dumps({"bibtex_sha256": bibtex_checksums(m2 / "bibtex.parquet"),
+                                   "catalog_sha256": {"references.parquet": sha256(work / "references.parquet")}}))
+    (labeling / "manifest.json").write_text(json.dumps({
+        "complete": True, "pairing_manifest_verified": True,
+        "input_sha256": {str(pairing): sha256(pairing)},
+        "output_sha256": {name: sha256(labeling / name) for name in ("labels.parquet", "splits.parquet")},
+    }))
+    args += ["--pairing-manifest", str(pairing)]
+    return args, output / "demo" / "export_24120058", inputs
+
+
+def test_export_cli_connects_labeling_and_model_outputs(tmp_path, export_run):
+    args, target, inputs = export_run
+    model = tmp_path / "model"
     with pytest.raises(FileNotFoundError, match="predictions"):
         main(args)
     assert not target.exists()
     pq.write_table(inputs.predictions, model / "predictions.parquet")
     main(args)
     assert check_dataset(target / "dataset", publication_ids=ALL)["row_counts"]["predictions"] == 3
+
+
+@pytest.mark.parametrize("name,parent,field", [
+    ("references", "work", "ref_title"), ("bibtex", "m2", "title"),
+])
+def test_final_export_rejects_changed_metadata_with_same_keys(tmp_path, export_run, name, parent, field):
+    args, target, inputs = export_run
+    pq.write_table(inputs.predictions, tmp_path / "model/predictions.parquet")
+    path = tmp_path / parent / f"{name}.parquet"
+    table = pq.read_table(path)
+    rows = table.to_pylist()
+    rows[0][field] = "Changed after matching"
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    with pytest.raises(ValueError, match=f"{name}.*checksum"):
+        main(args)
+    assert not target.exists()
+
+
+def test_export_from_embedded_snapshot_checks_all_bibtex_shards(tmp_path, export_run):
+    args, target, inputs = export_run
+    pq.write_table(inputs.predictions, tmp_path / "model/predictions.parquet")
+    path = tmp_path / "m2/bibtex.parquet"
+    path.unlink()
+    path.mkdir()
+    for i, batch in enumerate(inputs.bibtex.to_batches(max_chunksize=2)):
+        pq.write_table(pa.Table.from_batches([batch]), path / f"{i}.parquet")
+    label_path = tmp_path / "labeling/manifest.json"
+    manifest = json.loads(label_path.read_text())
+    pairing = tmp_path / "pairing.json"
+    recorded = json.loads(pairing.read_bytes())
+    recorded["bibtex_sha256"] = bibtex_checksums(path)
+    pairing.write_text(json.dumps(recorded))
+    manifest["input_sha256"] = {str(pairing): sha256(pairing)}
+    manifest["matching_snapshot"] = {
+        "pairing_manifest_sha256": sha256(pairing),
+        "references_sha256": sha256(tmp_path / "work/references.parquet"),
+        "bibtex_sha256": bibtex_checksums(path),
+    }
+    label_path.write_text(json.dumps(manifest))
+    pairing.unlink()
+    args = args[:args.index("--pairing-manifest")]
+    main(args)
+    assert json.loads((target / "manifest.json").read_text())["matching_snapshot"] == manifest["matching_snapshot"]
+    args[args.index("--run-id") + 1] = "changed-shard"
+    (path / "0.parquet").rename(path / "renamed.parquet")
+    with pytest.raises(ValueError, match="bibtex checksum"):
+        main(args)
+
+
+def test_export_rejects_unlinked_pairing_manifest(tmp_path, export_run):
+    args, target, inputs = export_run
+    pq.write_table(inputs.predictions, tmp_path / "model/predictions.parquet")
+    path = tmp_path / "pairing.json"
+    path.write_text(path.read_text() + "\n")
+    with pytest.raises(ValueError, match="pairing manifest checksum"):
+        main(args)
+    assert not target.exists()
 
 
 def test_predictions_scope_changes_row_count(tmp_path):
