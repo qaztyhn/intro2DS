@@ -215,10 +215,7 @@ def export_dataset(inputs: DatasetInputs, *, output_dir, publication_ids,
 
 
 def _shards(root: Path, name: str):
-    files = sorted((root / "data" / name).glob("*.parquet"))
-    if not files:
-        raise FileNotFoundError(f"[{name}] không có shard parquet nào trong {root / 'data' / name}")
-    return files
+    return sorted((root / "data" / name).glob("*.parquet"))
 
 
 def _rows(root: Path, name: str, columns=None):
@@ -238,8 +235,15 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
         counts[name] = 0
         paper_ids[name] = set()
         expected = HF_SCHEMAS[name]
-        for path in _shards(root, name):
-            shard = pq.ParquetFile(path)
+        shards = _shards(root, name)
+        if not shards:
+            errors.append(f"[{name}] không có shard parquet")
+        for path in shards:
+            try:
+                shard = pq.ParquetFile(path)
+            except pa.ArrowInvalid as exc:
+                errors.append(f"[{name}] invalid Parquet {path.name}: {exc}")
+                continue
             schema = shard.schema_arrow
             if schema.names != expected.names or any(
                     schema.field(n).type != expected.field(n).type for n in schema.names):
@@ -248,13 +252,17 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
             actual = 0
             for batch in shard.iter_batches(batch_size=8192, columns=["arxiv_id"]):
                 actual += batch.num_rows
-                paper_ids[name].update(batch.column(0).to_pylist())
+                if batch.column(0).null_count:
+                    errors.append(f"[{name}] null arxiv_id in {path.name}")
+                paper_ids[name].update(a for a in batch.column(0).to_pylist() if a is not None)
             counts[name] += actual
             if shard.metadata.num_rows != actual:
                 errors.append(f"[{name}] tổng dòng shard {shard.metadata.num_rows} khác số dòng bảng {actual}")
         if extra := paper_ids[name] - ids:
             errors.append(f"[{name}] có arxiv_id ngoài publication_ids: {sorted(extra)[:5]}")
-    if any("sai schema" in error for error in errors):
+    if counts["papers"] > len(paper_ids["papers"]):
+        errors.append("[papers] duplicate or null arxiv_id")
+    if errors:
         return {"ok": False, "errors": errors[:50], "n_errors": len(errors), "row_counts": counts}
     if not preview and not counts["predictions"]:
         errors.append("[predictions] bản xuất cuối không có dòng dự đoán")
@@ -282,10 +290,23 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
             errors.append(f"[papers] thiếu {len(missing)} bài có ở bảng {name}: {sorted(missing)[:5]}")
 
     # 4. predictions nối được với bibtex theo (arxiv_id, citation_key)
-    bib_keys = {(r["arxiv_id"], r["citation_key"]) for r in _rows(root, "bibtex", ["arxiv_id", "citation_key"])}
+    bib_keys = set()
+    for r in _rows(root, "bibtex", ["arxiv_id", "citation_key"]):
+        key = (r["arxiv_id"], r["citation_key"])
+        if not (key[1] or "").strip():
+            errors.append(f"[bibtex] empty citation_key for {key[0]}")
+        elif key in bib_keys:
+            errors.append(f"[bibtex] duplicate key {key}")
+        bib_keys.add(key)
     refs: dict[str, set[str]] = {}
     for r in _rows(root, "references", ["arxiv_id", "ref_arxiv_id"]):
-        refs.setdefault(r["arxiv_id"], set()).add(r["ref_arxiv_id"])
+        candidates = refs.setdefault(r["arxiv_id"], set())
+        ref = r["ref_arxiv_id"]
+        if not (ref or "").strip():
+            errors.append(f"[references] empty ref_arxiv_id for {r['arxiv_id']}")
+        elif ref in candidates:
+            errors.append(f"[references] duplicate key {(r['arxiv_id'], ref)}")
+        candidates.add(ref)
     candidate_cols = [f"cand_{i}" for i in range(1, 6)]
     cols = ["groundtruth_arxiv_id", *candidate_cols]
     seen_predictions = set()
@@ -317,7 +338,7 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
     if not preview:
         expected = {key for key in bib_keys if key[0] in paper_partitions}
         if missing := expected - seen_predictions:
-            errors.append(f"[predictions] thiếu {len(missing)} entry của bài đã xuất: {min(missing)}")
+            errors.append(f"[predictions] thiếu {len(missing)} entry của bài đã xuất: {next(iter(missing))}")
 
     # Disk-backed index supports hierarchy references across shards.
     with tempfile.TemporaryDirectory(prefix="m3-check-") as temp:

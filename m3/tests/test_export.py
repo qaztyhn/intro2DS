@@ -174,3 +174,22 @@ def test_read_table_filters_papers_in_parquet_shards(tmp_path):
     full = read_table(tmp_path)
     assert read_table(tmp_path, [P2]).equals(full.filter(pc.equal(full["arxiv_id"], P2)))
     assert read_table(tmp_path, []).num_rows == 0
+
+
+@pytest.mark.parametrize("name", ["papers", "references", "bibtex"])
+def test_checker_rejects_duplicate_catalog_keys_across_shards(tmp_path, name):
+    root = tmp_path / "ds"
+    export_dataset(make_inputs(), output_dir=root, publication_ids=ALL, rows_per_shard=1)
+    folder = root / "data" / name
+    (folder / "extra.parquet").write_bytes(next(folder.glob("part-*.parquet")).read_bytes())
+    report = check_dataset(root, publication_ids=ALL)
+    assert not report["ok"]
+    assert any(f"[{name}] duplicate" in error for error in report["errors"])
+
+
+def test_checker_reports_missing_shard(tmp_path):
+    root = tmp_path / "ds"
+    export_dataset(make_inputs(), output_dir=root, publication_ids=ALL)
+    next((root / "data" / "bibtex").glob("*.parquet")).unlink()
+    report = check_dataset(root, publication_ids=ALL)
+    assert not report["ok"] and any("[bibtex]" in error for error in report["errors"])
