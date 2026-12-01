@@ -17,6 +17,18 @@ from m3.src.pairing import main as run_pairing, read_ids
 P, R1, R2 = '2507.00001', '2301.00001', '2301.00002'
 
 
+def test_author_pair_count_is_independent_of_order():
+    from itertools import permutations
+    from m3.src.features import _auto_author_pair_count, _auto_author_signal
+
+    for entry in permutations(["J. Smith", "John Smith"]):
+        for refs in permutations(["John Smith", "James Smith"]):
+            assert _auto_author_pair_count(entry, refs) == 2
+            # Unrelated leading author exercises the coauthor route instead of "first".
+            assert _auto_author_signal(("Anna Brown", *entry), refs) == "coauthors"
+    assert _auto_author_pair_count(["J. Smith", "John Smith"], ["John Smith"]) == 1
+
+
 def test_compound_given_names_without_hyphen():
     assert _person_compatible('Guangchi Fang', 'Guang-Chi Fang')
     assert _person_compatible('Honghui Liu', 'Hong-Hui Liu')

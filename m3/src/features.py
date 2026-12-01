@@ -11,7 +11,7 @@ import re
 import tempfile
 import unicodedata
 from functools import lru_cache
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -227,33 +227,51 @@ def _auto_author_signal(left, right):
     if any(re.search(r'\bet\s*al\b', name, re.I) for name in left):
         if any(_person_compatible(name, ref) for name in left for ref in right):
             return 'etal'
-    matched = set()
-    for name in left:
-        for i, ref in enumerate(right):
-            if i not in matched and _person_compatible(name, ref):
-                matched.add(i)
-                break
-    return 'coauthors' if len(matched) >= 2 else None
+    return 'coauthors' if _compatible_pair_count(left, right, limit=2) >= 2 else None
+
+
+def _compatible_pair_count(left, right, *, limit=None):
+    """Maximum one-to-one matching, optionally stopping once a threshold is met."""
+    left_match, right_match = {}, {}
+    for start in range(len(left)):
+        queue = deque([start])
+        parent = {}
+        free = None
+        while queue and free is None:
+            i = queue.popleft()
+            for j, ref in enumerate(right):
+                if j in parent or not _person_compatible(left[i], ref):
+                    continue
+                parent[j] = i
+                if j not in right_match:
+                    free = j
+                    break
+                queue.append(right_match[j])
+
+        # Flip the alternating path backwards from the free reference.
+        while free is not None:
+            i = parent[free]
+            previous = left_match.get(i)
+            left_match[i] = free
+            right_match[free] = i
+            free = previous
+        if len(left_match) == limit or len(left_match) == len(right):
+            break
+    return len(left_match)
 
 
 def _auto_author_pair_count(left, right):
-    """One-to-one compatible personal names, regardless of author order."""
-    matched = set()
-    for name in left or []:
-        if re.search(r'\b(?:collaboration|consortium|team|working group)\b', name, re.I):
-            continue
-        person = _person_parts(name)
-        if not person or not person[1] or person[2]:
-            continue
-        for i, ref in enumerate(right or []):
-            ref_person = _person_parts(ref)
-            if (i not in matched
-                    and not re.search(r'\b(?:collaboration|consortium|team|working group)\b', ref, re.I)
-                    and ref_person and ref_person[1] and not ref_person[2]
-                    and _person_compatible(name, ref)):
-                matched.add(i)
-                break
-    return len(matched)
+    """Count compatible personal names with given names on both sides."""
+    def personal_names(authors):
+        names = []
+        for name in authors or []:
+            parts = _person_parts(name)
+            if (parts and parts[1] and not parts[2]
+                    and not re.search(r'\b(?:collaboration|consortium|team|working group)\b', name, re.I)):
+                names.append(name)
+        return names
+
+    return _compatible_pair_count(personal_names(left), personal_names(right))
 
 
 def _strong_first_author_match(left, right):
