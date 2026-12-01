@@ -155,9 +155,10 @@ M3 không có một CLI điều phối cả 7 stage: catalog dùng `inputs.prepa
    python -m m3.src.labeling run --input-dir /data/label-input --pairing-manifest /data/pairing/manifest.json --bibtex /data/m2/bibtex.parquet --manual-csv /data/reviewed.csv --output-dir /data/label-run
    ```
 
-4. Tập hợp pairs, queries, labels và splits của lượt labeling hoàn tất vào thư mục đầu vào model. Huấn luyện và xuất với cấu hình đường dẫn của nhóm.
+4. Dựng thư mục đầu vào model mới từ lượt labeling hoàn tất. Công cụ lọc pairs và queries theo paper trong splits. Huấn luyện và xuất với cấu hình đường dẫn của nhóm.
 
    ```bash
+   python -m m3.src.tools.prepare_model_input --labeling-dir /data/label-run --pairs-path /data/pairing/pairs.parquet --queries-path /data/catalog/queries.parquet --output-dir /data/model-input
    python -m m3.src.run_tv3 --input /data/model-input --output /data/model-run --label-meta /data/label-run/label_meta.csv --seed 2026
    python -m m3.src.pipeline --stage export --member 24120058 --run-id final-r1 --config m3/configs/members.yaml --labeling-dir /data/label-run --model-dir /data/model-run
    ```

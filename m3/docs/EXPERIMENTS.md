@@ -18,17 +18,23 @@ python -m pip install -r m3/src/requirements.txt
 
 Trên macOS, LightGBM cần thư viện hệ thống `libomp` (`brew install libomp` nếu chưa có).
 
-Đặt repo ở thư mục hiện tại (clone hoặc giải nén), rồi chạy:
+Từ lượt labeling đã có splits, dựng đầu vào theo đúng tập paper. Để chạy thí nghiệm che ID trên cùng tập khóa, thêm các tùy chọn như ví dụ sau:
+
+```bash
+python -m m3.src.tools.prepare_model_input --labeling-dir /data/label-run --pairs-path /data/pairing/pairs.parquet --queries-path /data/catalog/queries.parquet --output-dir /data/model-input --mask-fractions 0 0.25 0.5 1 --bibtex-path /data/m2/bibtex.parquet --catalog-dir /data/catalog
+```
+
+Chạy model trên đầu vào vừa tạo:
 
 ```bash
 python -m m3.src.run_tv3 \
-  --input  /content/drive/MyDrive/m3/work \
+  --input  /data/model-input \
   --output /content/drive/MyDrive/m3/runs/tv3_r1 \
   --seed 2026 \
   --scope all_entries
 ```
 
-Thêm `--masked-pairs-dir /content/drive/MyDrive/m3/masked` nếu đã chuẩn bị các bảng đặc trưng có che tín hiệu.
+Thêm `--masked-pairs-dir /data/model-input/masked_pairs_dir` nếu đã chuẩn bị các bảng đặc trưng có che tín hiệu.
 
 Từ Python:
 

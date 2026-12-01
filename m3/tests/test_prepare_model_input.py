@@ -1,0 +1,59 @@
+import json
+
+import pyarrow.parquet as pq
+import pytest
+
+from m3.src.contracts import make_table
+from m3.src.features import prepare_pairs
+from m3.src.labeling import run_labeling
+from m3.src.pairing import sha256
+from m3.src.run_tv3 import run
+from m3.src.tools.prepare_model_input import prepare_model_input
+from m3.tests.test_labels import write_runner_inputs
+
+
+def test_labeling_to_masked_model_run(tmp_path):
+    catalog, gold = write_runner_inputs(tmp_path)
+    rows = pq.read_table(catalog / "pairs.parquet").to_pylist()
+    targets = {r["arxiv_id"]: r["ref_arxiv_id"] for r in rows}
+    bib = make_table("bibtex", [
+        dict(arxiv_id=r["arxiv_id"], citation_key=r["citation_key"], title="Matched paper",
+             url=f"https://arxiv.org/abs/{r['ref_arxiv_id']}") for r in rows])
+    bib_path = tmp_path / "bib.parquet"
+    pq.write_table(bib, bib_path)
+    refs = [dict(arxiv_id=a, ref_arxiv_id=ref, ref_title=title) for a, target in targets.items()
+            for ref, title in [(target, "Matched paper"), ("2301.99999", "Different paper")]]
+    for name, records in [
+        ("papers", [dict(arxiv_id=a) for a in targets]),
+        ("references", refs),
+        ("crawl_status", [dict(arxiv_id=a, status="ok", candidate_count=2) for a in targets]),
+    ]:
+        pq.write_table(make_table(name, records), catalog / f"{name}.parquet")
+
+    pairs = prepare_pairs(catalog_dir=catalog, bibtex_path=bib_path, publication_ids=targets,
+                          output_dir=tmp_path / "original") / "pairs.parquet"
+    pairs.replace(catalog / "pairs.parquet")
+    pairs = catalog / "pairs.parquet"
+    (catalog / "manifest.json").write_text(json.dumps(
+        {"mask_fraction": 0, "output_sha256": {"pairs.parquet": sha256(pairs)}}))
+    labels = tmp_path / "labeled"
+    assert run_labeling(input_dir=catalog, manual_csvs=[gold], output_dir=labels,
+                        auto_strategy="match_rate")["complete"]
+    args = dict(labeling_dir=labels, pairs_path=pairs, queries_path=catalog / "queries.parquet",
+                bibtex_path=bib_path, catalog_dir=catalog, mask_fractions=[0, .25, .5, 1])
+    model_input = prepare_model_input(**args, output_dir=tmp_path / "input-model")
+    selected = set(pq.read_table(labels / "splits.parquet")["arxiv_id"].to_pylist())
+    assert selected < targets.keys()
+    for name in ("queries", "pairs"):
+        assert set(pq.read_table(model_input / f"{name}.parquet")["arxiv_id"].to_pylist()) == selected
+    with pytest.raises(FileExistsError):
+        prepare_model_input(**args, output_dir=model_input)
+    result = run(input_dir=model_input, output_dir=tmp_path / "model", seed=2026,
+                 masked_pairs_dir=model_input / "masked_pairs_dir")
+    assert set(pq.read_table(result["predictions"])["arxiv_id"].to_pylist()) == selected
+
+    original = pq.read_table(pairs)
+    pq.write_table(original.slice(1), pairs)
+    with pytest.raises(ValueError, match="pair key mismatch"):
+        prepare_model_input(**args, output_dir=tmp_path / "mismatch")
+    assert not (tmp_path / "mismatch").exists()
