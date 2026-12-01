@@ -6,6 +6,7 @@ import yaml
 
 from m3.src.contracts import HF_TABLES, fixture, make_table
 from m3.src.export import EXTRA_SCHEMAS, HF_SCHEMAS, DatasetInputs, check_dataset, export_dataset
+from m3.src.labels import AUTO_RULE_VERSION
 from m3.src.pipeline import main
 
 P, P2, P3 = "2507.00001", "2507.00002", "2507.00003"
@@ -76,6 +77,8 @@ def test_export_slices_by_publication_ids(tmp_path):
 def test_dataset_card_has_six_configs_and_loads_streaming(tmp_path):
     export_dataset(make_inputs(), output_dir=tmp_path / "ds", publication_ids=ALL)
     readme = (tmp_path / "ds" / "README.md").read_text(encoding="utf-8")
+    assert AUTO_RULE_VERSION in readme
+    assert "auto_rule_v3" not in readme
     assert readme.count("config_name:") == 6
     assert not list((tmp_path / "ds").rglob("*.py"))              # không có script nạp tùy biến
     datasets = pytest.importorskip("datasets")
