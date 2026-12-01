@@ -91,7 +91,7 @@ nhãn tự động. Nhãn gán tay được giữ nguyên.
   Ứng viên chỉ lấy trong references của chính bài đó (D8).
 - GroupKFold chia các paper train có nhãn thành tối đa 5 fold (cần ít nhất 2 paper).
   Sắp ID, xáo bằng seed rồi chia vòng tròn. Mỗi cấu hình dự đoán các paper giữ lại đúng một lần.
-  Chọn MRR trung bình theo entry cao nhất, hòa lấy cấu hình đứng trước, hòa giữa hai model lấy LR.
+  Tính MRR riêng cho từng paper rồi chọn cấu hình có macro-MRR cao nhất trên các paper manual của train. Nếu không có paper manual để tính điểm, dùng macro-MRR trên mọi paper train có nhãn. Khi so điểm, hòa lấy cấu hình đứng trước, hòa giữa hai model lấy LR.
   Fit lại trên toàn train. Valid thật chỉ để báo cáo. Test chấm cấu hình đã chọn.
 - `fit_ranker` chỉ nhìn bài `train` (nhãn valid/test không ảnh hưởng hệ số; có test T3-4). Không dùng `groundtruth_arxiv_id`,
   `label_source`, `member_id`, `partition` làm đặc trưng.
