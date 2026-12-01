@@ -188,6 +188,8 @@ def test_auto_rule_v2_title_author_year_and_id_guard():
     title = 'A distinct paper title'
     ref = (R, title, ['John Chuang', 'Jane Doe'], 2023)
     assert predict(dict(title=title, authors=['John Chuang'], year=2024), [ref]) == [R]
+    assert predict(dict(title=title, authors=['John Chuang'], year=2025), [ref]) == [R]
+    assert predict(dict(title=title, authors=['John Chuang'], year=2026), [ref]) == []
     assert predict(dict(title=title, authors=['David Chuang'], year=2024), [ref]) == []
     assert predict(dict(title=title, authors=['Chuang et al.'], year=2024), [ref]) == [R]
     assert predict(dict(title=title, authors=['Jane Doe', 'John Chuang'], year=2024), [ref]) == [R]

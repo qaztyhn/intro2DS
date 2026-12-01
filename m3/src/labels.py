@@ -272,7 +272,7 @@ def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_thresho
                               or r.get('title_similarity') == 1.0))]
             if exact:
                 matches = [r for r in exact if
-                           (r.get('year_diff') in (0, 1)
+                           (r.get('year_diff') in (0, 1, 2)
                             and (r.get('auto_author_signal') in ('first', 'coauthors', 'etal')
                                 or (r.get('auto_author_signal') == 'organization'
                                     and r.get('year_diff') == 0)))
