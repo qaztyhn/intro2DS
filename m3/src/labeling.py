@@ -24,6 +24,7 @@ from .labels import (
     check_manual_quota,
     choose_auto_publications,
     select_auto_from_counts,
+    selected_publication_batches,
     coverage_by_paper,
     label_automatically,
     load_manual_labels,
@@ -183,8 +184,9 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
                                                      min_auto_labels=min_auto_eval_labels))
         tables["auto_publications"] = make_table("auto_publications", selection)
         selected = sorted(manual_ids | {r["arxiv_id"] for r in selection})
-        tables["pairs"] = canonical_table("pairs", ds.dataset(source / "pairs.parquet", format="parquet").to_table(
-            filter=ds.field("arxiv_id").isin(selected)))
+        dataset = ds.dataset(source / "pairs.parquet", format="parquet")
+        tables["pairs"] = canonical_table("pairs", pa.Table.from_batches(
+            selected_publication_batches(dataset, selected), schema=dataset.schema))
     context = {n: tables[n] for n in ("queries", "pairs", "crawl_status")}
     metadata = {}
     manual_labels = load_manual_labels(
@@ -358,6 +360,8 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
             },
             split_error=split_error,
             input_sha256=checksums,
+            input_table_sha256={f"{name}.parquet": checksums[str((source / f"{name}.parquet").resolve())]
+                                for name in names},
         )
         (staging / "manifest.json").write_text(
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8"

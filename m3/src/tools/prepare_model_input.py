@@ -5,25 +5,28 @@ from decimal import Decimal
 from pathlib import Path, PureWindowsPath
 import shutil
 
+import pyarrow as pa
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 
 from m3.src.contracts import MaskConfig, validate_table
 from m3.src.features import PAIR_SCHEMA, prepare_pairs
+from m3.src.labels import canonical_table, selected_publication_batches
 from m3.src.masking import mask_validator
 from m3.src.pairing import sha256
 
 
 def _filter_papers(source, destination, ids):
     dataset = ds.dataset(source, format="parquet")
-    batches = dataset.to_batches(filter=ds.field("arxiv_id").isin(ids), batch_size=32768)
     with pq.ParquetWriter(destination, dataset.schema) as writer:
-        for batch in batches:
-            writer.write_batch(batch)
+        for batch in selected_publication_batches(dataset, ids):
+            writer.write_table(canonical_table(destination.stem, pa.Table.from_batches([batch])))
 
 
 def _input_digest(manifest, name):
-    # Labeling records absolute source paths. A verified copy may have moved.
+    if "input_table_sha256" in manifest:
+        return manifest["input_table_sha256"].get(name)
+    # Older labeling runs record absolute source paths. A verified copy may have moved.
     digests = {digest for path, digest in manifest.get("input_sha256", {}).items()
                if PureWindowsPath(path).name == name}
     if len(digests) != 1:

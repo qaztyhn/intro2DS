@@ -115,3 +115,36 @@ def test_mask_preserves_features_by_key(tmp_path, fraction, feature, value):
         masked[0][feature] = value
         with pytest.raises(ValueError, match=f"feature mismatch.*{feature}"):
             check(pa.Table.from_pylist(masked, schema=PAIR_SCHEMA), mask)
+
+
+@pytest.mark.parametrize("versioned", [False, True])
+def test_model_input_tracks_logical_table_and_normalizes_ids(tmp_path, versioned):
+    from m3.src.contracts import normalize_arxiv_id
+
+    source, gold = write_runner_inputs(tmp_path)
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    for name, section in [("pairs", "output_sha256"), ("queries", "catalog_sha256")]:
+        path = source / f"{name}.parquet"
+        table = pq.read_table(path)
+        if versioned:
+            rows = table.to_pylist()
+            for row in rows:
+                row["arxiv_id"] += "v1"
+                if name == "pairs":
+                    row["ref_arxiv_id"] += "v2"
+            pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+        target = tmp_path / f"snapshot-{name}.parquet"
+        path.rename(target)
+        path.symlink_to(target)
+        manifest[section][path.name] = sha256(path)
+    manifest_path.write_text(json.dumps(manifest))
+    labeled = tmp_path / "labels"
+    assert run_labeling(input_dir=source, manual_csvs=[gold], output_dir=labeled)["complete"]
+    output = prepare_model_input(labeling_dir=labeled, pairs_path=source / "pairs.parquet",
+                                 queries_path=source / "queries.parquet", output_dir=tmp_path / "model")
+    for name in ("pairs", "queries"):
+        table = pq.read_table(output / f"{name}.parquet")
+        assert len(table) == 130
+        for col in set(table.column_names) & {"arxiv_id", "ref_arxiv_id"}:
+            assert all(a == normalize_arxiv_id(a) for a in table[col].to_pylist())

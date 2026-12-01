@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.dataset as ds
 
 from .fingerprint import title_fingerprint, legacy_title_fingerprint
 from .contracts import (
@@ -81,6 +82,17 @@ def normalize_publications(values):
     if None in ids or len(ids) != len(set(ids)):
         raise ValueError("[publications] invalid or duplicate ID")
     return sorted(ids)
+
+
+def selected_publication_batches(dataset, selected):
+    """Map stored IDs to the canonical split before applying the Parquet filter."""
+    stored = set()
+    for batch in dataset.to_batches(columns=["arxiv_id"], batch_size=32768):
+        stored.update(batch.column(0).unique().to_pylist())
+    wanted = set(selected)
+    raw_ids = [a for a in stored if normalize_arxiv_id(a) in wanted]
+    return dataset.to_batches(filter=ds.field("arxiv_id").isin(pa.array(raw_ids, type=pa.string())),
+                              batch_size=32768)
 
 
 def _sorted_table(name, rows):
