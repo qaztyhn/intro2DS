@@ -281,7 +281,7 @@ def _features(e, r, ids, ref_id, rule_ids=None):
         'year_missing': ya is None or yb is None,
         'auto_author_signal': _auto_author_signal(e['raw_authors'], r['raw_authors'])
                               if e['auto_title'] and e['auto_title'] == r['auto_title']
-                              and (ya is None or yb is None or abs(ya-yb) <= 1)
+                              and (ya is None or yb is None or abs(ya-yb) <= 2)
                               else None,
         'auto_title_exact_match': (e['auto_title'] == r['auto_title'])
                                   if e['auto_title'] and r['auto_title'] else None,
