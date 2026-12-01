@@ -240,7 +240,9 @@ def _valid_year(year):
 
 # Only explicit arXiv contexts are accepted; no guessing from arbitrary numbers.
 _ID = r'(?:\d{4}\.\d{4,5}|[a-z]+(?:-[a-z]+)*(?:\.[A-Za-z]{2})?/\d{7})(?:v\d+)?'
-_ID_RE = re.compile(r'(?:arxiv\s*:\s*|arxiv\.org/(?:abs|pdf)/|10\.48550/arxiv\.)(' + _ID + r')(?![\w/])', re.I)
+_ID_RE = re.compile(
+    r'(?:(?<![\w-])arxiv\s*:\s*|(?<![\w./-])(?:https?://)?(?:[\w-]+\.)*arxiv\.org/(?:abs|pdf)/'
+    r'|(?<![\w.])10\.48550/arxiv\.)(' + _ID + r')(?![\w/])', re.I)
 
 
 def extract_entry_arxiv_ids(entry: dict, *, masked_fields=()) -> set[str]:

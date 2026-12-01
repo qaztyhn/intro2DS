@@ -31,7 +31,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import sklearn
 
-from .contracts import MrrResult, make_table, validate_table
+from .contracts import MrrResult, column_rows, make_table, validate_table
 from .evaluate import evaluate_mrr_at_5, per_entry_reciprocal_rank
 from .model import KEY_COLUMNS, RULE_DIAGNOSTIC_PREFIX, TOP_K, fit_ranker, predict_top5
 from .provenance import git_commit as _git_commit
@@ -147,7 +147,7 @@ class _Context:
         kw = dict(predictions=preds, labels=self.labels_in[part], splits=self.splits_eval[part])
         return (evaluate_mrr_at_5(manual=self.manual, **kw), per_entry_reciprocal_rank(**kw))
 
-    def summarize(self, result: MrrResult, scores: pa.Table, seed: int) -> dict:
+    def summarize(self, result: MrrResult, scores: pa.Table, seed: int, part: str) -> dict:
         a = scores.column("arxiv_id").to_pylist()
         k = scores.column("citation_key").to_pylist()
         s = np.asarray(scores.column("reciprocal_rank").to_pylist(), dtype=float)
@@ -191,6 +191,9 @@ class _Context:
             paper: {"entries": int((paper_ids == paper).sum()), "mrr_at_5": float(s[paper_ids == paper].mean()),
                     "pool": "manual" if paper in self.manual_papers else "auto"}
             for paper in sorted(set(a))}
+        for paper in self.papers[part] - set(a):
+            # A valid group split requires manual papers to carry reviewed matches.
+            out["per_paper"][paper] = {"entries": 0, "mrr_at_5": None, "pool": "auto"}
         return out
 
 
@@ -200,8 +203,8 @@ class _Context:
 def _record(ctx: _Context, *, name, model, features, hyper, valid, test, selection, seed) -> dict:
     return {"model": name, "features": list(features), "hyperparameters": hyper,
             "selection": selection,
-            "valid": {**ctx.summarize(*valid, seed), "evaluated_entries": valid[0].evaluated_entries},
-            "test": ctx.summarize(*test, seed)}
+            "valid": {**ctx.summarize(*valid, seed, "valid"), "evaluated_entries": valid[0].evaluated_entries},
+            "test": ctx.summarize(*test, seed, "test")}
 
 
 def _fit_select(ctx: _Context, pairs: pa.Table, *, estimator: str, grid: list[dict], features, seed: int, name: str) -> tuple[dict, object]:
@@ -328,26 +331,36 @@ def _id_coverage_warning(cols: list[str]) -> str | None:
     return "pairs không có cột nhóm id: thí nghiệm che không tác động lên đặc trưng nào"
 
 
-def _mask(ctx: _Context, masked_pairs, seed: int) -> dict:
+def _mask(ctx: _Context, masked_pairs, seed: int, original_pairs: pa.Table) -> dict:
     if not masked_pairs:
         return {"status": "skipped",
                 "reason": "run_experiments không nhận masked_pairs: che url/DOI/arXiv ID cần tính lại đặc trưng "
                           "(MaskConfig + build_pair_batch của TV1); xem CONTRACT_PROPOSALS_TV3.md"}
+    original_keys = original_pairs.select(KEY_COLUMNS)
+    sort_keys = [(key, "ascending") for key in KEY_COLUMNS]
+    sorted_original = None
     levels, all_id_cols = {}, []
     for frac in sorted(masked_pairs):
         if not isinstance(frac, (int, float)) or isinstance(frac, bool) or not 0.0 <= frac <= 1.0:
             raise ValueError(f"[masked_pairs] tỉ lệ che phải là số trong [0, 1], nhận {frac!r}")
         table = masked_pairs[frac]
         validate_table("pairs", table)
+        keys = table.select(KEY_COLUMNS)
+        if not keys.equals(original_keys):
+            if sorted_original is None:
+                sorted_original = original_keys.sort_by(sort_keys)
+            if not keys.sort_by(sort_keys).equals(sorted_original):
+                raise ValueError(f"[masked_pairs] mức che {frac:g}: tập cặp entry–reference khác bảng gốc")
         cols = id_columns(table)
         all_id_cols += [c for c in cols if c not in all_id_cols]
-        rate = {part: id_nonnull_rate(table, ctx.papers[part], cols) for part in ("train", "test")}
+        rate = {part: id_nonnull_rate(table, ctx.papers[part], cols) for part in ("train", "valid", "test")}
         if frac == 1.0:                                      # che 100% mà vẫn còn giá trị -> che không có tác dụng
             leaked = sorted({c for r in rate.values() for c in r["columns_with_values"]})
             if leaked:
                 raise ValueError(
                     f"[masked_pairs] mức che 1: cột nhóm id còn giá trị khác null: {leaked} "
                     f"(train {rate['train']['rows_with_nonnull_id']}/{rate['train']['rows']}, "
+                    f"valid {rate['valid']['rows_with_nonnull_id']}/{rate['valid']['rows']}, "
                     f"test {rate['test']['rows_with_nonnull_id']}/{rate['test']['rows']})")
         lr, lr_model = _fit_select(ctx, table, estimator="logreg", grid=LR_GRID, features=None, seed=seed,
                                    name=f"logistic_regression_mask_{frac:g}")
@@ -453,6 +466,13 @@ def run_experiments(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed
     """
     for name, t in (("pairs", pairs), ("labels", labels), ("splits", splits)):
         validate_table(name, t)
+    assigned = set(splits["arxiv_id"].to_pylist())
+    if missing := set(labels["arxiv_id"].to_pylist()) - assigned:
+        raise ValueError(f"[splits] thiếu partition cho bài có nhãn {min(missing)}")
+    unmatched = set(column_rows(labels, ["arxiv_id", "citation_key", "groundtruth_arxiv_id"]))
+    unmatched.difference_update(column_rows(pairs, KEY_COLUMNS))
+    if unmatched:
+        raise ValueError(f"[labels] ground truth không thuộc ứng viên của entry: {min(unmatched)}")
     ctx = _Context(labels, splits)
     ctx.difficulty = difficulty
     exps: dict = {"title_baseline": _title_baseline(ctx, pairs, seed)}
@@ -465,7 +485,7 @@ def run_experiments(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed
     except ImportError as e:
         exps["lightgbm_ranker"] = {"status": "skipped", "reason": f"không import được lightgbm: {e}"}
     exps["ablation"] = _ablation(ctx, pairs, lr_model, lr_rec, seed)
-    exps["mask"] = _mask(ctx, masked_pairs, seed)
+    exps["mask"] = _mask(ctx, masked_pairs, seed, pairs)
     result = {
         "metadata": {"seed": seed, "commit": _git_commit(), "versions": _versions(), "n_bootstrap": N_BOOT,
                      "run_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},

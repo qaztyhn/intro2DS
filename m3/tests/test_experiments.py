@@ -328,9 +328,10 @@ def test_full_mask_with_remaining_id_values_raises_naming_columns(design, tmp_pa
     assert not (tmp_path / "experiments.json").exists()
 
 
-def test_full_mask_leak_only_in_test_papers_also_raises(design, tmp_path):
+@pytest.mark.parametrize("partition", ["valid", "test"])
+def test_full_mask_leak_in_heldout_papers_also_raises(design, tmp_path, partition):
     full = masked_versions(design["pairs"], fractions=(1.0,))[1.0]
-    test_papers = {r["arxiv_id"] for r in design["splits"].to_pylist() if r["partition"] == "test"}
+    test_papers = {r["arxiv_id"] for r in design["splits"].to_pylist() if r["partition"] == partition}
     rows = full.to_pylist()
     for r in rows:
         if r["arxiv_id"] in test_papers:
@@ -429,10 +430,32 @@ def test_arxiv_signal_uses_unmasked_pairs(design, tmp_path):
 def test_cv_independent_of_heldout_labels(design, tmp_path):
     train = {r["arxiv_id"] for r in design["splits"].to_pylist() if r["partition"] == "train"}
     labels = design["labels"].to_pylist()
-    changed = make_table("labels", [r if r["arxiv_id"] in train else {**r, "groundtruth_arxiv_id": "9999.99999"}
-                                    for r in labels])
+    candidates = {}
+    for row in design["pairs"].to_pylist():
+        candidates.setdefault((row["arxiv_id"], row["citation_key"]), []).append(row["ref_arxiv_id"])
+    changed = make_table("labels", [
+        r if r["arxiv_id"] in train else {**r, "groundtruth_arxiv_id": next(
+            ref for ref in candidates[r["arxiv_id"], r["citation_key"]] if ref != r["groundtruth_arxiv_id"])}
+        for r in labels])
     def selections(table):
         report = json.loads(run_experiments(pairs=design["pairs"], labels=table, splits=design["splits"],
                                             seed=9, output_dir=tmp_path).read_text())
         return [report[name]["selection"] for name in ("logistic_regression", "lightgbm_ranker")]
     assert selections(design["labels"]) == selections(changed)
+
+
+def test_mask_rejects_changed_candidate_matrix(design):
+    ctx = ex._Context(design["labels"], design["splits"])
+    with pytest.raises(ValueError, match="entry–reference"):
+        ex._mask(ctx, {0: design["pairs"].slice(1)}, 42, design["pairs"])
+
+
+def test_heldout_groundtruth_must_be_a_candidate(design, tmp_path):
+    rows = design["labels"].to_pylist()
+    paper = next(r["arxiv_id"] for r in design["splits"].to_pylist() if r["partition"] == "test")
+    for row in rows:
+        if row["arxiv_id"] == paper:
+            row["groundtruth_arxiv_id"] = "9999.99999"
+    with pytest.raises(ValueError, match=paper):
+        run_experiments(pairs=design["pairs"], labels=make_table("labels", rows), splits=design["splits"],
+                        seed=1, output_dir=tmp_path)

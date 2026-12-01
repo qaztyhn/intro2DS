@@ -59,11 +59,15 @@ def split_publications(
             )
             eligible = sorted(set(papers) & labeled)
             required = sum(quotas)
+            rng.shuffle(eligible)
+            if source == "auto" and len(eligible) < required:
+                unmatched = sorted(set(papers) - labeled)
+                rng.shuffle(unmatched)
+                eligible.extend(unmatched)
             if len(eligible) < required:
                 raise ValueError(
                     f"[splits] {member}/{source}: need {required} labeled papers, got {len(eligible)}"
                 )
-            rng.shuffle(eligible)
             partitions.update({a: "train" for a in papers})
             stop = test_per_pool_per_member
             partitions.update({a: "test" for a in eligible[:stop]})

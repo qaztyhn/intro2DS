@@ -127,12 +127,13 @@ def fit_ranker(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed: int
     if n_pos == 0 or n_neg == 0:
         raise ValueError(f"[train] thiếu một lớp: {n_pos} mẫu dương, {n_neg} mẫu âm "
                          f"({len(groups)} entry có nhãn trong bài train)")
-    dropped = [n for n in candidates if table.column(n).null_count == table.num_rows]
+    X = _feature_frame(table, candidates)
+    dropped = X.columns[X.isna().all()].tolist()
     used = [n for n in candidates if n not in dropped]
     if not used:
         raise ValueError(f"[pairs] không còn đặc trưng nào để huấn luyện; cột ứng viên={candidates}, "
                          f"bị bỏ vì toàn null={dropped}")
-    X = _feature_frame(table, used)
+    X = X[used]
     params = dict(params or {})
     if estimator == "logreg":
         model = Pipeline([
@@ -187,7 +188,7 @@ def rank_candidates(pairs: pa.Table, scores: np.ndarray, k: int = TOP_K) -> dict
     per_entry: dict[tuple[str, str], list[tuple[float, str]]] = defaultdict(list)
     cols = [pairs.column(c).to_pylist() for c in KEY_COLUMNS]
     for a, key, ref, s in zip(*cols, scores.tolist()):
-        per_entry[(a, key)].append((-np.inf if s != s else -s, ref))
+        per_entry[(a, key)].append((np.inf if np.isnan(s) else -s, ref))
     ranked: dict[tuple[str, str], list[str]] = {}
     for entry, items in per_entry.items():
         out: list[str] = []

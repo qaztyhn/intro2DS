@@ -138,7 +138,7 @@ nhãn tự động. Nhãn gán tay được giữ nguyên.
 
 Với mỗi mức che có trong `masked_pairs`, **cả LR và LightGBM** được chọn bằng CV trên train (cùng lưới như trên) và chấm test một lần;
 kết quả nằm ở `mask.levels["<mức>"].logistic_regression` và `.lightgbm_ranker`. Việc che áp dụng cho cả train lẫn đánh giá
-vì model fit và dự đoán trên cùng bảng đã che.
+vì model fit và dự đoán trên cùng bảng đã che. Mỗi bảng che phải chứa cùng tập khóa entry–reference với bảng gốc.
 
 Ranker mặc định loại mọi cột `auto_*` và báo lỗi nếu người gọi chọn tường minh một cột có tiền tố này.
 Đây là các cột chẩn đoán luật gán nhãn. Ví dụ, `auto_id_conflict` so sánh ứng viên với ID trích từ entry
@@ -150,7 +150,7 @@ Thí nghiệm báo lỗi nếu bất kỳ danh sách nào chứa cột `auto_*`.
 
 - `id_columns`: các cột nhóm id có trong bảng pairs đã che; `id_columns_used_by_logistic_regression`: cột nhóm id mà LR còn dùng
   (cột toàn null bị bỏ nên mức 100% sẽ rỗng).
-- `id_feature_nonnull_rate` cho `train` và `test`: `rows_with_nonnull_id` (tử số: số dòng pairs có ít nhất một cột nhóm id
+- `id_feature_nonnull_rate` cho cả `train`, `valid` và `test`: `rows_with_nonnull_id` (tử số: số dòng pairs có ít nhất một cột nhóm id
   khác null; NaN coi là null), `rows` (mẫu số: tổng số dòng pairs của các bài thuộc partition đó) và `rate` = tử số / mẫu số.
 - **Ở mức 1.0, nếu tỉ lệ khác 0 thì `run_experiments` ném `ValueError` kèm tên cột** (che 100% mà vẫn còn giá trị nghĩa là che
   không có tác dụng).

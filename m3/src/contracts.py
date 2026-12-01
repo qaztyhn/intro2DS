@@ -221,20 +221,31 @@ def validate_labels(labels: pa.Table, pairs: pa.Table, crawl_status: pa.Table,
             raise ValueError(f"[labels] {(a, k)}: member_id={r['member_id']} khác chủ ID range {owner.get(a)}")
 
 
-def validate_splits(splits: pa.Table, labels: pa.Table, manual: pa.Table, auto: pa.Table) -> None:
-    """Mỗi bài đúng một partition, thuộc đúng một pool đã đăng ký; bài valid/test phải có ít nhất một nhãn."""
+def _check_registered_splits(splits, registered):
     validate_table("splits", splits)
+    actual = set(splits["arxiv_id"].to_pylist())
+    if extra := actual - registered:
+        raise ValueError(f"[splits] bài {min(extra)} không thuộc pool manual hay auto đã đăng ký")
+    if missing := registered - actual:
+        raise ValueError(f"[splits] thiếu partition cho bài {min(missing)}")
+
+
+def validate_splits(splits: pa.Table, labels: pa.Table, manual: pa.Table, auto: pa.Table) -> None:
+    """Mỗi bài đúng một partition, thuộc đúng một pool đã đăng ký; paper manual ở valid/test phải có nhãn."""
     man = {r["arxiv_id"] for r in manual.to_pylist()}
     aut = {r["arxiv_id"] for r in auto.to_pylist()}
+    _check_registered_splits(splits, man | aut)
     n_lab = defaultdict(int)
     for r in labels.to_pylist():
         n_lab[r["arxiv_id"]] += 1
     for r in splits.to_pylist():
         a, p = r["arxiv_id"], r["partition"]
-        if a not in man and a not in aut:
-            raise ValueError(f"[splits] bài {a} không thuộc pool manual hay auto đã đăng ký")
-        if p in {"valid", "test"} and n_lab[a] == 0:
+        if a in man and p in {"valid", "test"} and n_lab[a] == 0:
             raise ValueError(f"[splits] bài {a} thuộc {p} nhưng không có nhãn nào")
+
+    missing = set(n_lab) - (man | aut)
+    if missing:
+        raise ValueError(f"[splits] thiếu partition cho bài {min(missing)}")
 
 
 # --------------------------------------------------------------------------------------
@@ -279,6 +290,7 @@ def validate_split_design(splits: pa.Table, manual: pa.Table, auto: pa.Table, as
     members = sorted(set(owner.values()))
     pool_of = {r["arxiv_id"]: "manual" for r in manual.to_pylist()}
     pool_of.update({r["arxiv_id"]: "auto" for r in auto.to_pylist()})
+    _check_registered_splits(splits, set(pool_of))
     count: dict[tuple, int] = defaultdict(int)
     for r in splits.to_pylist():
         count[(pool_of[r["arxiv_id"]], r["partition"], owner[r["arxiv_id"]])] += 1
@@ -440,7 +452,7 @@ def self_test() -> None:
     _expect_error(lambda: validate_registry(f["assignments"], wrong_owner, f["auto_publications"]), "đăng ký cho")
     no_lab = make_table("splits", [{"arxiv_id": "2507.00001", "partition": "test"}, {"arxiv_id": "2507.00002", "partition": "valid"}])
     reg2 = make_table("auto_publications", [{"arxiv_id": "2507.00002", "member_id": "24120058"}])
-    _expect_error(lambda: validate_splits(no_lab, f["labels"], f["manual_publications"], reg2), "không có nhãn nào")
+    validate_splits(no_lab, f["labels"], f["manual_publications"], reg2)  # auto có thể không có match
     _expect_error(lambda: evaluate_mrr_at_5(predictions=f["predictions"].slice(1), labels=f["labels"], splits=f["splits"]), "không có dòng dự đoán")
     only1 = pa.Table.from_pylist(base[:1], schema=SCHEMAS["labels"])
     one = evaluate_mrr_at_5(predictions=f["predictions"], labels=only1, splits=f["splits"])

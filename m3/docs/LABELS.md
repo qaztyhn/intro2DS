@@ -63,7 +63,7 @@ Rule precision is correct predictions divided by predictions on reviewed gold en
 
 ## Splits
 
-The split is performed jointly at publication level. For each member and each pool, one labeled publication goes to test and one to valid, using seed 2026 by default. Remaining registered publications go to train, including automatic publications where the rule abstained on every entry. Valid/test require at least one matching label. The complete manual registry remains separate from the auto registry, including manually selected papers with zero labels. Labels, pool and owner are validated before splitting. Quota validation is performed by the run command before final split publication.
+The split is performed jointly at publication level. For each member and each pool, one publication goes to test and one to valid, using seed 2026 by default. The split prefers auto papers with matches for evaluation. If too few have matches, it fills the remaining auto slots from registered papers without matches (Q&A 8.2). These papers have predictions but contribute zero entries to the MRR denominator. Remaining publications go to train. The complete manual registry remains separate from the auto registry, including manually selected papers with zero labels. Labels, pool and owner are validated before splitting. Quota validation is performed by the run command before final split publication.
 
 ## Verification and pilot on 28 November 2026
 

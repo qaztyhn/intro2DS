@@ -60,7 +60,9 @@ def _filter_by_pub(t: pa.Table, ids: Iterable[str]) -> pa.Table:
 def _finalize(name: str, t: pa.Table) -> pa.Table:
     schema = HF_SCHEMAS[name]
     t = t.select(schema.names).cast(schema)
-    t = t.sort_by([(c, "ascending") for c in SORT_KEYS[name]])
+    # M2 encodes document position in hierarchy row order before dropping position.
+    if name != "hierarchy":
+        t = t.sort_by([(c, "ascending") for c in SORT_KEYS[name]])
     if name in SCHEMAS:
         validate_table(name, t)
     return t
@@ -265,8 +267,12 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
     candidate_cols = [f"cand_{i}" for i in range(1, 6)]
     cols = ["groundtruth_arxiv_id", *candidate_cols]
     seen_predictions = set()
+    paper_partitions = {}
     for r in T["predictions"].to_pylist():
         key = (r["arxiv_id"], r["citation_key"])
+        partition = r["partition"]
+        if partition not in {"train", "valid", "test"} or paper_partitions.setdefault(key[0], partition) != partition:
+            errors.append(f"[predictions] {key}: partition không hợp lệ hoặc không nhất quán")
         if key not in bib_keys:
             errors.append(f"[predictions] {key} không có trong bibtex")
         if key in seen_predictions:
@@ -285,6 +291,11 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
             v = r[c]
             if v is not None and v not in allowed:
                 errors.append(f"[predictions] {key}: {c}='{v}' không thuộc references của bài {r['arxiv_id']}")
+
+    if not preview:
+        expected = {key for key in bib_keys if key[0] in paper_partitions}
+        if missing := expected - seen_predictions:
+            errors.append(f"[predictions] thiếu {len(missing)} entry của bài đã xuất: {min(missing)}")
 
     # 6. hierarchy theo quy ước M2: element_id và parent_id đều là element của chính bài
     elem = {(r["arxiv_id"], r["element_id"]) for r in T["elements"].select(["arxiv_id", "element_id"]).to_pylist()}
