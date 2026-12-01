@@ -38,9 +38,17 @@ EXTRA_FEATURES = [
 RULE_FEATURES = [pa.field('auto_author_signal', pa.string()),
                  pa.field('auto_title_exact_match', pa.bool_()),
                  pa.field('auto_id_conflict', pa.bool_()),
-                 pa.field('auto_multiple_ids', pa.bool_())]
+                 pa.field('auto_multiple_ids', pa.bool_()),
+                 pa.field('auto_id_match', pa.bool_()),
+                 pa.field('auto_id_metadata_conflict', pa.bool_()),
+                 pa.field('auto_id_full_author_conflict', pa.bool_()),
+                 pa.field('auto_year_diff', pa.int32()),
+                 pa.field('auto_ref_year_from_id', pa.bool_()),
+                 pa.field('auto_entry_year_missing', pa.bool_()),
+                 pa.field('auto_author_pair_count', pa.int32()),
+                 pa.field('auto_first_author_compatible', pa.bool_())]
 PAIR_SCHEMA = pa.schema(list(SCHEMAS['pairs']) + EXTRA_FEATURES + RULE_FEATURES)
-# Rule diagnostics are categorical and must not enter the numeric ranker.
+# Rule diagnostics are for labeling only and must not enter the ranker.
 FEATURE_NAMES = [field.name for field in list(SCHEMAS['pairs'])[3:] + EXTRA_FEATURES]
 
 
@@ -100,10 +108,23 @@ def normalize_author(name: str | None) -> str:
     return normalize_title(name)
 
 
+def _rule_authors(authors):
+    """Repair a narrow M2 citation fragment without changing model features."""
+    names = list(authors or [])
+    if len(names) == 2 and re.fullmatch(r"[A-Za-z][A-Za-z'-]+", names[0].strip()):
+        initials = re.fullmatch(r'\s*((?:[A-Za-z]\.\s*){1,4})\(\s*(?:19|20)\d{2}\s*\)\s*', names[1])
+        if initials:
+            return [f'{initials[1].strip()} {names[0].strip()}']
+    return names
+
+
 @lru_cache(maxsize=16384)
 def _person_parts(name):
     """Return surname and available given-name tokens; never infer a full name from a surname."""
     raw = re.sub(r'\bet\s*al\.?\b|\betal\.?\b', '', name or '', flags=re.I).strip(' ,.')
+    # Some reference lists attach a collaboration name before a personal author.
+    raw = re.sub(r'^(?:the\s+)?(?:[A-Za-z][\w-]*\s+){1,5}collaboration\s+(?=[A-Za-z]\.)',
+                 '', raw, flags=re.I)
     shortened = bool(re.search(r'\bet\s*al\b|\betal\b', name or '', re.I))
     if ',' in raw:
         family, given = raw.split(',', 1)
@@ -133,8 +154,15 @@ def _person_compatible(left, right):
             return a[2]  # surname alone is evidence only with explicit et al.
         if not b[1]:
             return b[2]
-        if given[0] == b[1][0] or (given[0][0] == b[1][0][0]
-                                    and (len(given[0]) == 1 or len(b[1][0]) == 1)):
+        joined_compound = (
+            ((len(given) == 1 and len(b[1]) > 1)
+             or (len(b[1]) == 1 and len(given) > 1))
+            and all(len(token) > 1 for token in (*given, *b[1]))
+            and ''.join(given) == ''.join(b[1])
+        )
+        if (given[0] == b[1][0] or joined_compound
+                or (given[0][0] == b[1][0][0]
+                    and (len(given[0]) == 1 or len(b[1][0]) == 1))):
             return True
     return False
 
@@ -158,6 +186,88 @@ def _auto_author_signal(left, right):
                 matched.add(i)
                 break
     return 'coauthors' if len(matched) >= 2 else None
+
+
+def _auto_author_pair_count(left, right):
+    """One-to-one compatible personal names, regardless of author order."""
+    matched = set()
+    for name in left or []:
+        if re.search(r'\b(?:collaboration|consortium|team|working group)\b', name, re.I):
+            continue
+        person = _person_parts(name)
+        if not person or not person[1] or person[2]:
+            continue
+        for i, ref in enumerate(right or []):
+            ref_person = _person_parts(ref)
+            if (i not in matched
+                    and not re.search(r'\b(?:collaboration|consortium|team|working group)\b', ref, re.I)
+                    and ref_person and ref_person[1] and not ref_person[2]
+                    and _person_compatible(name, ref)):
+                matched.add(i)
+                break
+    return len(matched)
+
+
+def _strong_first_author_match(left, right):
+    if not left or not right:
+        return False
+    a, b = left[0], right[0]
+    if (re.search(r'\b(?:collaboration|consortium|team|working group)\b', a, re.I)
+            or re.search(r'\b(?:collaboration|consortium|team|working group)\b', b, re.I)):
+        return False
+    pa, pb = _person_parts(a), _person_parts(b)
+    return bool(pa and pb and pa[1] and pb[1] and not pa[2] and not pb[2]
+                and _person_compatible(a, b))
+
+
+def arxiv_submission_year(ref_id: str) -> int | None:
+    """Year encoded in an arXiv ID; this is not necessarily publication year."""
+    modern = re.fullmatch(r'(\d{2})(0[1-9]|1[0-2])\.\d{4,5}', ref_id)
+    if modern:
+        yy = int(modern[1])
+        return 2000 + yy if yy > 7 or (yy == 7 and int(modern[2]) >= 4) else None
+    legacy = re.fullmatch(r'[^/]+/(\d{2})(0[1-9]|1[0-2])\d{3,4}', ref_id)
+    if legacy:
+        yy = int(legacy[1])
+        return 1900 + yy if yy >= 91 else 2000 + yy
+    return None
+
+
+def _id_metadata_conflict(e, r):
+    """Flag only an unrelated title together with incompatible full personal names."""
+    title_a, title_b = e['auto_title'], r['auto_title']
+    if not title_a or not title_b or fuzz.ratio(title_a, title_b) >= 50:
+        return False
+    organization = re.compile(r'\b(?:collaboration|consortium|team|working group)\b', re.I)
+    left = [name for name in e['raw_authors']
+            if not organization.search(name) and (_person_parts(name) or (None, ()))[1]]
+    right = [name for name in r['raw_authors']
+             if not organization.search(name) and (_person_parts(name) or (None, ()))[1]]
+    return bool(left and right and not any(
+        _person_compatible(a, b) for a in left for b in right
+    ))
+
+
+def _id_full_author_conflict(e, r):
+    """Veto a direct ID only when both sides give incompatible full personal names."""
+    organization = re.compile(r'\b(?:collaboration|consortium|team|working group|institute|university|research|laboratory|lab)\b|\-AI$', re.I)
+
+    def full_names(authors):
+        result = []
+        for name in authors:
+            person = _person_parts(name)
+            if (person and not person[2] and person[1]
+                    and len(person[1][0]) > 1 and len(person[0]) > 1
+                    and not organization.search(name)):
+                result.append(name)
+        return result
+
+    left = full_names(e['raw_authors'])
+    right = full_names(r['raw_authors'])
+    return bool(left and right and not any(
+        _person_compatible(a, b)
+        for a in e['raw_authors'] for b in r['raw_authors']
+    ))
 
 
 def _surname(name: str | None) -> str | None:
@@ -254,7 +364,7 @@ def _same(a, b):
 def _prepared(title, authors, year):
     t = normalize_title(title)
     names = [_surname(a) for a in (authors or [])]
-    return {'title': t, 'auto_title': normalize_auto_title(title), 'raw_authors': authors or [], 'tokens': frozenset(t.split()), 'grams': _trigrams(t),
+    return {'title': t, 'auto_title': normalize_auto_title(title), 'raw_authors': _rule_authors(authors), 'tokens': frozenset(t.split()), 'grams': _trigrams(t),
             'first': names[0] if names else None, 'last': names[-1] if names else None,
             'authors': frozenset(n for n in names if n),
             'count': len(names) if names and all(names) else None, 'year': year}
@@ -263,6 +373,9 @@ def _prepared(title, authors, year):
 def _features(e, r, ids, ref_id, rule_ids=None):
     a, b = e['title'], r['title']
     ya, yb = e['year'], r['year']
+    id_year = arxiv_submission_year(ref_id)
+    use_id_year = id_year is not None and (yb is None or abs(yb-id_year) > 1)
+    rule_year = id_year if use_id_year else yb
     ca, cb = e['count'], r['count']
     return {
         'title_similarity': fuzz.ratio(a, b) / 100 if a and b else None,
@@ -281,12 +394,22 @@ def _features(e, r, ids, ref_id, rule_ids=None):
         'year_missing': ya is None or yb is None,
         'auto_author_signal': _auto_author_signal(e['raw_authors'], r['raw_authors'])
                               if e['auto_title'] and e['auto_title'] == r['auto_title']
-                              and (ya is None or yb is None or abs(ya-yb) <= 2)
+                              and (ya is None or rule_year is None or abs(ya-rule_year) <= 2)
                               else None,
         'auto_title_exact_match': (e['auto_title'] == r['auto_title'])
                                   if e['auto_title'] and r['auto_title'] else None,
         'auto_id_conflict': bool(rule_ids and ref_id not in rule_ids),
         'auto_multiple_ids': len(rule_ids or ()) > 1,
+        'auto_id_match': ref_id in (rule_ids or ()),
+        'auto_id_metadata_conflict': _id_metadata_conflict(e, r),
+        'auto_id_full_author_conflict': (_id_full_author_conflict(e, r)
+                                         if ref_id in (rule_ids or ()) else False),
+        'auto_year_diff': abs(ya-rule_year) if ya is not None and rule_year is not None else None,
+        'auto_ref_year_from_id': use_id_year,
+        'auto_entry_year_missing': ya is None,
+        'auto_author_pair_count': _auto_author_pair_count(e['raw_authors'], r['raw_authors']),
+        'auto_first_author_compatible': _strong_first_author_match(
+            e['raw_authors'], r['raw_authors']),
     }
 
 

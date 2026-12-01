@@ -22,6 +22,16 @@ from .contracts import (
     validate_table,
 )
 
+RULE_V5_COLUMNS = frozenset({
+    'auto_author_signal', 'auto_title_exact_match',
+    'auto_id_conflict', 'auto_multiple_ids',
+    'auto_id_match', 'auto_id_metadata_conflict',
+    'auto_id_full_author_conflict', 'auto_year_diff',
+    'auto_ref_year_from_id',
+    'auto_entry_year_missing', 'auto_author_pair_count',
+    'auto_first_author_compatible',
+})
+
 
 def canonical_table(name, table):
     """Normalize join IDs and validate after normalization to catch collisions."""
@@ -257,35 +267,51 @@ def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_thresho
     for (paper, key), candidates in sorted(groups.items()):
         if any(r.get('auto_multiple_ids') is True for r in candidates):
             continue
-        matches = [r for r in candidates if r["arxiv_id_match"] is True]
+        rejected_id_refs = set()
+        matches = [r for r in candidates if
+                   r.get('auto_id_match', r['arxiv_id_match']) is True]
         # Multiple exact ID hits remain ambiguous, even if text favors one.
         if len(matches) > 1:
             continue
+        if matches:
+            hit = matches[0]
+            similarity = hit.get('title_similarity')
+            title_supported = (hit.get('auto_title_exact_match') is True
+                               or similarity is not None and
+                               (similarity >= title_threshold
+                                or similarity >= 0.80
+                                and (hit.get('auto_author_pair_count') or 0) >= 2))
+            if (not title_supported or hit.get('auto_id_metadata_conflict') is True
+                    or hit.get('auto_id_full_author_conflict') is True):
+                rejected_id_refs.add(hit['ref_arxiv_id'])
+                matches = []
         if not matches:
-            # A stated ID pointing outside the candidate pool must not be
-            # overridden by a plausible title match.
-            if any(r.get('auto_id_conflict') is True for r in candidates):
-                continue
-            exact = [r for r in candidates if r.get('auto_title_exact_match') is True
+            # Treat an unsupported ID as untrusted. Never reconsider the
+            # rejected candidate through the weaker metadata route.
+            metadata_candidates = [r for r in candidates
+                                   if r['ref_arxiv_id'] not in rejected_id_refs]
+            exact = [r for r in metadata_candidates if r.get('auto_title_exact_match') is True
                      or ('auto_title_exact_match' not in r
                          and (r.get('title_exact_match') is True
                               or r.get('title_similarity') == 1.0))]
             if exact:
                 matches = [r for r in exact if
-                           (r.get('year_diff') in (0, 1, 2)
-                            and (r.get('auto_author_signal') in ('first', 'coauthors', 'etal')
-                                or (r.get('auto_author_signal') == 'organization'
-                                    and r.get('year_diff') == 0)))
-                           or (r.get('auto_author_signal') is None
-                               and 'auto_author_signal' not in r
-                               and r['first_author_match'] is True
-                               and r['year_diff'] in (None, 0))]
+                           (r.get('auto_year_diff', r['year_diff']) is not None
+                            and r.get('auto_year_diff', r['year_diff']) <= 2
+                            and r.get('auto_author_signal') in
+                                ('first', 'coauthors', 'etal', 'organization'))
+                           or (r.get('auto_entry_year_missing') is True
+                               and r.get('auto_author_signal') in ('first', 'coauthors')
+                               and (r.get('auto_author_pair_count') or 0) >= 2)]
             else:
-                matches = [r for r in candidates
+                matches = [r for r in metadata_candidates
                            if r.get('title_similarity') is not None
                            and r['title_similarity'] >= title_threshold
-                           and r['first_author_match'] is True
-                           and r['year_diff'] in (None, 0)]
+                           and r.get('auto_year_diff', r['year_diff']) is not None
+                           and ((r.get('auto_author_pair_count') or 0) >= 2
+                                and r.get('auto_year_diff', r['year_diff']) <= 2
+                                or r.get('auto_first_author_compatible') is True
+                                and r.get('auto_year_diff', r['year_diff']) <= 2)]
         if len(matches) == 1:
             result.append(
                 dict(
@@ -342,7 +368,7 @@ def evaluate_auto_rule_on_manual(*, auto_labels, manual_labels):
     shared = truth.keys() & guessed.keys()
     correct = sum(truth[k] == guessed[k] for k in shared)
     return dict(
-        rule="auto_rule_v2",
+        rule="auto_rule_v5",
         manual_entries=len(truth),
         predicted_entries=len(guessed),
         evaluated_entries=len(shared),

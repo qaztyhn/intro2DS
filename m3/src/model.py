@@ -26,6 +26,7 @@ from .contracts import SCHEMAS, validate_table
 KEY_COLUMNS = ("arxiv_id", "citation_key", "ref_arxiv_id")
 # Cột chứa thông tin nhãn/phân chia: tuyệt đối không được làm đặc trưng.
 FORBIDDEN_FEATURES = frozenset({"groundtruth_arxiv_id", "label_source", "member_id", "partition"})
+RULE_DIAGNOSTIC_PREFIX = "auto_"
 ESTIMATORS = ("logreg", "lgbm_ranker")
 SCOPES = ("all_entries", "labeled_only")
 TOP_K = 5
@@ -54,11 +55,13 @@ def _candidate_features(pairs: pa.Table, features: list[str] | None) -> tuple[li
         banned = [n for n in names if n in FORBIDDEN_FEATURES]
         if banned:
             raise ValueError(f"[pairs] chứa cột cấm làm đặc trưng: {banned}")
-        rest = [n for n in names if n not in KEY_COLUMNS]
+        rest = [n for n in names if n not in KEY_COLUMNS
+                and not n.startswith(RULE_DIAGNOSTIC_PREFIX)]
         numeric = [n for n in rest if _is_numeric(pairs.schema.field(n).type)]
         return numeric, [n for n in rest if n not in numeric]
     features = list(features)
-    banned = [n for n in features if n in FORBIDDEN_FEATURES or n in KEY_COLUMNS]
+    banned = [n for n in features if n in FORBIDDEN_FEATURES or n in KEY_COLUMNS
+              or n.startswith(RULE_DIAGNOSTIC_PREFIX)]
     if banned:
         raise ValueError(f"[features] cột cấm hoặc cột khóa không được làm đặc trưng: {banned}")
     if len(set(features)) != len(features):

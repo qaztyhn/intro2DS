@@ -22,6 +22,7 @@ from .labels import (
     label_automatically,
     load_manual_labels,
     normalize_publications,
+    RULE_V5_COLUMNS,
     write_labeling_packet,
 )
 from .splits import split_publications
@@ -58,6 +59,9 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026):
         name: canonical_table(name, pq.read_table(source / f"{name}.parquet"))
         for name in names
     }
+    missing_rule_columns = RULE_V5_COLUMNS - set(tables['pairs'].column_names)
+    if missing_rule_columns:
+        raise ValueError(f"[pairs] thiếu cột auto_rule_v5 {sorted(missing_rule_columns)}; chạy lại TV1 pairing")
     assignments, manual, auto = (tables[n] for n in names[:3])
     validate_registry(assignments, manual, auto)
     context = {n: tables[n] for n in ("queries", "pairs", "crawl_status")}
@@ -175,7 +179,7 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026):
             run_id=output.name,
             seed=seed,
             commit=commit,
-                rule="auto_rule_v2",
+            rule="auto_rule_v5",
             labels=len(labels),
             selected_papers=len(selected),
             complete=splits is not None,
@@ -194,9 +198,11 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026):
         (staging / "manifest.json").write_text(
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
         )
-        # mkdir reserves the destination against simultaneous writers.
-        output.mkdir()
-        os.replace(staging, output)
+        # Windows cannot replace an existing directory, even if it is empty.
+        # Rename into an absent destination; a concurrent writer fails here.
+        if output.exists():
+            raise FileExistsError(output)
+        os.rename(staging, output)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise

@@ -195,7 +195,11 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
             _handoff(out_dir, final_files, rows, hashes, input_paths, input_hashes, tables, seed, scope, masked_pairs_dir, input_dir),
             encoding="utf-8")
         os.chmod(stage, 0o755)
-        os.replace(stage, out_dir)
+        # On Windows an existing empty directory cannot be replaced.
+        # rmdir also rejects a directory filled by a concurrent writer.
+        if out_dir.exists():
+            out_dir.rmdir()
+        os.rename(stage, out_dir)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise

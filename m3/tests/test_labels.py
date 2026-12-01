@@ -136,8 +136,9 @@ def test_rule_id_ambiguity(matches, expected):
     args = auto_args()
     args["pairs"] = make_table(
         "pairs",
-        [
-            dict(arxiv_id=P, citation_key="k", ref_arxiv_id=r, arxiv_id_match=True)
+            [
+                dict(arxiv_id=P, citation_key="k", ref_arxiv_id=r,
+                     arxiv_id_match=True, title_similarity=1.0)
             for r in [R, S][:matches]
         ],
     )
@@ -159,7 +160,7 @@ def test_rule_fallback_and_manual_guard():
             )
         ],
     )
-    assert len(label_automatically(**args)) == 1
+    assert len(label_automatically(**args)) == 0  # near title + missing year is insufficient
     args["manual_publications"] = make_table(
         "manual_publications", [dict(arxiv_id=P, member_id="m")]
     )
@@ -167,7 +168,7 @@ def test_rule_fallback_and_manual_guard():
         label_automatically(**args)
 
 
-def test_auto_rule_v2_title_author_year_and_id_guard():
+def test_auto_rule_v5_title_author_year_and_id_guard():
     from m3.src.features import build_pair_batch, normalize_auto_title
 
     assert normalize_auto_title(r'KIC: \ensuremath\delta Sct') == normalize_auto_title('KIC: \u03b4 Sct')
@@ -178,7 +179,7 @@ def test_auto_rule_v2_title_author_year_and_id_guard():
             year=entry['year'], url=entry.get('url'))])
         refs = make_table('references', [dict(arxiv_id=P, ref_arxiv_id=rid,
             ref_title=title, ref_authors=authors,
-            ref_submission_date=f'{year}-01-01')
+            ref_submission_date=f'{year}-01-01' if year is not None else None)
             for rid, title, authors, year in references])
         batch = build_pair_batch(arxiv_id=P, bibtex=bib, references=refs)
         args = auto_args()
@@ -194,14 +195,77 @@ def test_auto_rule_v2_title_author_year_and_id_guard():
     assert predict(dict(title=title, authors=['Chuang et al.'], year=2024), [ref]) == [R]
     assert predict(dict(title=title, authors=['Jane Doe', 'John Chuang'], year=2024), [ref]) == [R]
     assert predict(dict(title=title, authors=['BAAI RoboBrain Team'], year=2023), [ref]) == [R]
-    assert predict(dict(title=title, authors=['BAAI RoboBrain Team'], year=2024), [ref]) == []
+    assert predict(dict(title=title, authors=['BAAI RoboBrain Team'], year=2025), [ref]) == [R]
+    assert predict(dict(title=title, authors=['BAAI RoboBrain Team'], year=2026), [ref]) == []
+    ref_2019, ref_2025 = '1908.00001', '2503.00001'
+    assert predict(dict(title=title, authors=['Morris', 'M. R. (2020)'], year=2020),
+                   [(ref_2019, title, ['M. R. Morris'], 2019)]) == [ref_2019]
+    assert predict(dict(title=title, authors=['Hagendorff', 'T. (2020)'], year=2020),
+                   [(ref_2019, title, ['Thilo Hagendorff'], 2019)]) == [ref_2019]
+    assert predict(dict(title=title, authors=['M. Abdul Karim'], year=2025),
+                   [(ref_2025, title, ['Desi Collaboration M. Abdul-Karim'], 2025)]) == [ref_2025]
+    assert predict(dict(title=title, authors=['M. Abdul Karim'], year=2025),
+                   [(ref_2025, title, ['Desi Collaboration T. Abdul-Karim'], 2025)]) == []
+    assert predict(dict(title=title, authors=['John Chuang'], year=2024),
+                   [(R, title, ['John Chuang', 'Jane Doe'], None)]) == [R]
+    assert predict(dict(title=title, authors=['John Chuang'], year=2026),
+                   [(R, title, ['John Chuang', 'Jane Doe'], None)]) == []
+    assert predict(dict(title=title, authors=['John Chuang'], year=None), [ref]) == []
+    assert predict(dict(title=title, authors=['John Chuang', 'Jane Doe'], year=None), [ref]) == [R]
+    assert predict(dict(title=title, authors=['BAAI RoboBrain Team'], year=None), [ref]) == []
+    assert predict(dict(title='A distinct paper titles',
+                        authors=['John Chuang', 'Jane Doe'], year=2024), [ref]) == [R]
+    assert predict(dict(title='A distinct paper titles',
+                        authors=['John Chuang'], year=2024), [ref]) == [R]
+    assert predict(dict(title='A distinct paper titles',
+                        authors=['John Chuang'], year=2023), [ref]) == [R]
+    assert predict(dict(title='A distinct paper titles',
+                        authors=['John Chuang'], year=2025), [ref]) == [R]
+    assert predict(dict(title='A distinct paper titles',
+                        authors=['John Chuang'], year=2026), [ref]) == []
+    assert predict(dict(title='A distinct paper titles',
+                        authors=['Chuang et al.'], year=2023), [ref]) == []
+    assert predict(dict(title='A distinct paper titles',
+                        authors=['John Chuang', 'Jane Doe'], year=None), [ref]) == []
     assert predict(dict(title=title, authors=['John Chuang'], year=2024),
                    [ref, (S, title, ['John Chuang'], 2023)]) == []
     assert predict(dict(title=title, authors=['John Chuang'], year=2024),
                    [(R, 'A distinct paper title extended', ['John Chuang'], 2024),
                     (S, title, ['David Chuang'], 2024)]) == []
     assert predict(dict(title=title, authors=['John Chuang'], year=2024,
-                        url='https://arxiv.org/abs/2506.22790'), [ref]) == []
+                        url='https://arxiv.org/abs/2506.22790'), [ref]) == [R]
+    assert predict(dict(title=title, authors=['John Chuang'], year=2024,
+                        url=f'https://arxiv.org/abs/{R} and https://arxiv.org/abs/{S}'),
+                   [ref]) == []
+    assert predict(dict(title='A distinct paper titles',
+                        authors=['John Chuang'], year=2026,
+                        url=f'https://arxiv.org/abs/{R}'), [ref]) == [R]
+    assert predict(dict(title='A different spelling of the same title',
+                        authors=['John Chuang'], year=2026,
+                        url=f'https://arxiv.org/abs/{R}'), [ref]) == []
+    assert predict(dict(title=title, authors=['Wei Sun'], year=2025,
+                        url=f'https://arxiv.org/abs/{R}'),
+                   [(R, 'ICME 2025 Generalizable HDR and SDR Video Quality Measurement Grand Challenge',
+                     ['Wei Sun'], 2025),
+                    (S, title, ['Wei Sun'], 2025)]) == [S]
+    assert predict(dict(title='Deepseek-r1: Incentivizing reasoning capability in llms via reinforcement learning',
+                        authors=['Daya Guo', 'Dejian Yang'], year=2025,
+                        url=f'https://arxiv.org/abs/{R}'),
+                   [(R, 'DeepSeek-R1 incentivizes reasoning in LLMs through reinforcement learning',
+                     ['DeepSeek-AI', 'Daya Guo', 'De-Jian Yang'], 2025)]) == [R]
+    assert predict(dict(title=title, authors=['Alice Alpha'], year=2024,
+                        url=f'https://arxiv.org/abs/{R}'),
+                   [(R, title, ['Bob Beta'], 2023)]) == []
+    assert predict(dict(title=title, authors=['Alice Alpha'], year=2024,
+                        url=f'https://arxiv.org/abs/{R}'),
+                   [(R, title, ['Bob Beta'], 2023),
+                    (S, title, ['Alice Alpha'], 2023)]) == [S]
+    assert predict(dict(title=title, authors=['Alice Alpha'], year=2024,
+                        url=f'https://arxiv.org/abs/{R}'),
+                   [(R, title, ['A. Alpha'], 2023)]) == [R]
+    assert predict(dict(title='Quantum gravity in an unrelated field',
+                        authors=['David Smith'], year=2026,
+                        url=f'https://arxiv.org/abs/{R}'), [ref]) == []
 
 
 def test_splits_and_audit():
@@ -246,6 +310,7 @@ def test_runner_complete_and_pending(tmp_path):
     import json
     import pyarrow.parquet as pq
     from m3.src.labeling import run_labeling
+    from m3.src.features import PAIR_SCHEMA
 
     data = toy_design(n_members=1, n_manual=5, n_auto=3)
     manual_rows = []
@@ -289,6 +354,26 @@ def test_runner_complete_and_pending(tmp_path):
         writer = csv.DictWriter(stream, fieldnames=manual_rows[0])
         writer.writeheader()
         writer.writerows(manual_rows)
+    with pytest.raises(ValueError, match='auto_rule_v5'):
+        run_labeling(input_dir=inputs, manual_csvs=[path],
+                     output_dir=tmp_path / 'old_pairs_rejected')
+    v4_pairs = pa.Table.from_pylist([
+        {**row, 'title_missing': False, 'author_missing': False,
+         'year_missing': False, 'auto_id_match': True, 'auto_id_metadata_conflict': False,
+         'auto_id_full_author_conflict': False,
+         'auto_multiple_ids': False, 'auto_id_conflict': False,
+         'auto_title_exact_match': True, 'auto_ref_year_from_id': False}
+        for row in tables['pairs'].to_pylist()
+    ], schema=PAIR_SCHEMA)
+    pq.write_table(v4_pairs.drop(['auto_ref_year_from_id']), inputs / 'pairs.parquet')
+    with pytest.raises(ValueError, match='auto_ref_year_from_id'):
+        run_labeling(input_dir=inputs, manual_csvs=[path],
+                     output_dir=tmp_path / 'v3_pairs_rejected')
+    pq.write_table(v4_pairs.drop(['auto_id_full_author_conflict']), inputs / 'pairs.parquet')
+    with pytest.raises(ValueError, match='auto_id_full_author_conflict'):
+        run_labeling(input_dir=inputs, manual_csvs=[path],
+                     output_dir=tmp_path / 'v4_pairs_rejected')
+    pq.write_table(v4_pairs, inputs / 'pairs.parquet')
     result = run_labeling(
         input_dir=inputs, manual_csvs=[path], output_dir=tmp_path / "complete"
     )
