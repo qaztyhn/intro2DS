@@ -244,7 +244,7 @@ def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_thresho
         raise ValueError("[labels] invalid title_threshold")
     required = {"arxiv_id_match", "title_similarity", "first_author_match", "year_diff"}
     if not required <= set(pairs.column_names):
-        raise ValueError("[pairs] missing auto_rule_v1 features")
+        raise ValueError("[pairs] missing auto rule features")
     if set(selected) - usable:
         raise ValueError(f"[labels] unusable crawl: {sorted(set(selected)-usable)}")
     if set(selected) - owners.keys():
@@ -255,19 +255,37 @@ def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_thresho
             groups[row["arxiv_id"], row["citation_key"]].append(row)
     result = []
     for (paper, key), candidates in sorted(groups.items()):
+        if any(r.get('auto_multiple_ids') is True for r in candidates):
+            continue
         matches = [r for r in candidates if r["arxiv_id_match"] is True]
         # Multiple exact ID hits remain ambiguous, even if text favors one.
         if len(matches) > 1:
             continue
         if not matches:
-            matches = [
-                r
-                for r in candidates
-                if r["title_similarity"] is not None
-                and r["title_similarity"] >= title_threshold
-                and r["first_author_match"] is True
-                and r["year_diff"] in (None, 0)
-            ]
+            # A stated ID pointing outside the candidate pool must not be
+            # overridden by a plausible title match.
+            if any(r.get('auto_id_conflict') is True for r in candidates):
+                continue
+            exact = [r for r in candidates if r.get('auto_title_exact_match') is True
+                     or ('auto_title_exact_match' not in r
+                         and (r.get('title_exact_match') is True
+                              or r.get('title_similarity') == 1.0))]
+            if exact:
+                matches = [r for r in exact if
+                           (r.get('year_diff') in (0, 1)
+                            and (r.get('auto_author_signal') in ('first', 'coauthors', 'etal')
+                                or (r.get('auto_author_signal') == 'organization'
+                                    and r.get('year_diff') == 0)))
+                           or (r.get('auto_author_signal') is None
+                               and 'auto_author_signal' not in r
+                               and r['first_author_match'] is True
+                               and r['year_diff'] in (None, 0))]
+            else:
+                matches = [r for r in candidates
+                           if r.get('title_similarity') is not None
+                           and r['title_similarity'] >= title_threshold
+                           and r['first_author_match'] is True
+                           and r['year_diff'] in (None, 0)]
         if len(matches) == 1:
             result.append(
                 dict(
@@ -324,7 +342,7 @@ def evaluate_auto_rule_on_manual(*, auto_labels, manual_labels):
     shared = truth.keys() & guessed.keys()
     correct = sum(truth[k] == guessed[k] for k in shared)
     return dict(
-        rule="auto_rule_v1",
+        rule="auto_rule_v2",
         manual_entries=len(truth),
         predicted_entries=len(guessed),
         evaluated_entries=len(shared),
