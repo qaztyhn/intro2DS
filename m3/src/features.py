@@ -494,6 +494,8 @@ def prepare_pairs(*, catalog_dir, bibtex_path, publication_ids, output_dir, mask
     Per-paper validation enforces the complete m*n product. Failed/empty papers
     remain visible in the report; only eligible rows may be used for labeling.
     """
+    from .labels import _rule_matches
+
     _check_mask(mask)
     if isinstance(publication_ids, (str, bytes, Path)):
         raise TypeError('publication_ids must be an iterable of IDs, not a filename')
@@ -552,9 +554,11 @@ def prepare_pairs(*, catalog_dir, bibtex_path, publication_ids, output_dir, mask
                     reasons.append('no_candidates')
                 report.append({'arxiv_id': a, 'crawl_status': status['status'],
                                'bibtex_count': entries.num_rows, 'candidate_count': refs.num_rows,
-                               'pair_count': batch.pairs.num_rows, 'eligible': not reasons,
+                               'pair_count': batch.pairs.num_rows,
+                               'rule_matched_entries': sum(1 for _ in _rule_matches(batch.pairs, {a}, 0.95)),
+                               'eligible': not reasons,
                                'reason': ';'.join(reasons)})
-        columns = ['arxiv_id', 'crawl_status', 'bibtex_count', 'candidate_count', 'pair_count', 'eligible', 'reason']
+        columns = ['arxiv_id', 'crawl_status', 'bibtex_count', 'candidate_count', 'pair_count', 'rule_matched_entries', 'eligible', 'reason']
         with (stage / 'pairing_report.csv').open('w', encoding='utf-8', newline='') as f:
             w = csv.DictWriter(f, fieldnames=columns)
             w.writeheader()

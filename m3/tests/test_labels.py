@@ -540,3 +540,14 @@ def test_manifest_required_and_legacy_pairs_rejected_even_with_override(tmp_path
     with pytest.raises(ValueError, match="auto_id_match"):
         run_labeling(**kw, output_dir=tmp_path / "legacy", allow_no_manifest=True)
     assert not (tmp_path / "legacy").exists()
+
+
+def test_match_rate_prefers_eval_quality_and_penalizes_tiny_samples():
+    from m3.src.labels import select_auto_from_counts
+    papers = ["a", "b", "c", "d", "e"]
+    totals = dict(zip(papers, [3, 60, 40, 8, 20]))
+    hits = dict(zip(papers, [3, 50, 30, 8, 1]))
+    assert select_auto_from_counts(papers, totals, hits, 2, min_eval_papers=2) == ["b", "c"]
+    hits["c"] = 9
+    with pytest.raises(ValueError, match="missing 1"):
+        select_auto_from_counts(papers, totals, hits, 2, min_eval_papers=2)

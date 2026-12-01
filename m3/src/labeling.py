@@ -10,6 +10,8 @@ import shutil
 import tempfile
 
 import pyarrow as pa
+import pyarrow.dataset as ds
+from collections import Counter
 import pyarrow.parquet as pq
 
 from .contracts import auto_quota, make_table, validate_labels, validate_registry
@@ -21,6 +23,7 @@ from .labels import (
     canonical_table,
     check_manual_quota,
     choose_auto_publications,
+    select_auto_from_counts,
     coverage_by_paper,
     label_automatically,
     load_manual_labels,
@@ -50,6 +53,7 @@ def _check_pairing_manifest(path, pairs_path):
     expected = manifest.get("output_sha256", {}).get("pairs.parquet")
     if not expected or file_checksums([pairs_path])[str(pairs_path.resolve())] != expected:
         raise ValueError("[pairing manifest] missing or mismatched pairs.parquet checksum")
+    return manifest
 
 
 def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, auto_strategy=None,
@@ -60,8 +64,9 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
         raise FileExistsError(output)
     manifest_path = Path(pairing_manifest) if pairing_manifest is not None else source / "manifest.json"
     manifest_verified = manifest_path.is_file()
+    pairing_info = None
     if manifest_verified:
-        _check_pairing_manifest(manifest_path, source / "pairs.parquet")
+        pairing_info = _check_pairing_manifest(manifest_path, source / "pairs.parquet")
     elif pairing_manifest is not None or not allow_no_manifest:
         raise FileNotFoundError(f"[pairing manifest] missing {manifest_path}; supply the original manifest "
                                 "or explicitly use --allow-no-manifest for an unverified diagnostic run")
@@ -89,19 +94,63 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
         paths.extend(sorted(bibtex.rglob("*.parquet")) if bibtex.is_dir() else [bibtex])
     if manifest_path.exists():
         paths.append(manifest_path)
+    summary_path = manifest_path.parent / "pairing_report.csv"
+    use_summary = (auto_strategy == "match_rate" and pairing_info is not None
+                   and pairing_info.get("rule") == AUTO_RULE_VERSION
+                   and summary_path.is_file())
+    if use_summary:
+        expected = pairing_info.get("output_sha256", {}).get("pairing_report.csv")
+        if not expected or file_checksums([summary_path])[str(summary_path.resolve())] != expected:
+            raise ValueError("[pairing manifest] mismatched pairing_report.csv checksum")
+        paths.append(summary_path)
     checksums = file_checksums(paths)
     tables = {
         name: canonical_table(name, pq.read_table(source / f"{name}.parquet"))
-        for name in names
+        for name in names if not (use_summary and name == "pairs")
     }
     assignments, manual = tables["assignments"], tables["manual_publications"]
+    if use_summary:
+        totals = Counter(tables["queries"]["arxiv_id"].to_pylist())
+        crawl = {r["arxiv_id"]: r for r in tables["crawl_status"].to_pylist()}
+        hits, eligible = {}, set()
+        with summary_path.open(encoding="utf-8", newline="") as stream:
+            for row in csv.DictReader(stream):
+                a = row["arxiv_id"]
+                if a in hits or a not in crawl:
+                    raise ValueError(f"[pairing report] duplicate or unknown publication {a}")
+                n, c, h = (int(row[k]) for k in ("bibtex_count", "candidate_count", "rule_matched_entries"))
+                if (n != totals[a] or c != crawl[a]["candidate_count"] or not 0 <= h <= n
+                        or int(row["pair_count"]) != n*c or row["crawl_status"] != crawl[a]["status"]):
+                    raise ValueError(f"[pairing report] inconsistent counts for {a}")
+                hits[a] = h
+                if row["eligible"] == "True" and n and c and crawl[a]["status"] in {"ok", "empty"}:
+                    eligible.add(a)
+        selection = []
+        manual_ids = set(manual["arxiv_id"].to_pylist())
+        owners = assignments.to_pylist()
+        for member in sorted({r["member_id"] for r in owners}):
+            own = {r["arxiv_id"] for r in owners if r["member_id"] == member}
+            pool = own - manual_ids
+            if missing := pool - hits.keys():
+                raise ValueError(f"[pairing report] missing {len(missing)} assigned publications for {member}; "
+                                 "match_rate needs a report for the full assigned auto-eligible search range")
+            candidates = sorted(pool & eligible)
+            count = max(2, auto_quota(len(own), len(own & manual_ids)))
+            if len(candidates) < count:
+                raise ValueError(f"[quota] {member}: need {count}, eligible {len(candidates)}")
+            selection.extend(dict(arxiv_id=a, member_id=member) for a in
+                             select_auto_from_counts(candidates, totals, hits, count, min_eval_papers=2))
+        tables["auto_publications"] = make_table("auto_publications", selection)
+        selected = sorted(manual_ids | {r["arxiv_id"] for r in selection})
+        tables["pairs"] = canonical_table("pairs", ds.dataset(source / "pairs.parquet", format="parquet").to_table(
+            filter=ds.field("arxiv_id").isin(selected)))
     context = {n: tables[n] for n in ("queries", "pairs", "crawl_status")}
     metadata = {}
     manual_labels = load_manual_labels(
         manual_csvs, **context, assignments=assignments, manual_publications=manual, metadata=metadata,
         bibtex=pq.read_table(bibtex, columns=["arxiv_id", "citation_key", "title"]) if bibtex is not None else None
     )
-    if auto_strategy is None:
+    if auto_strategy is None or use_summary:
         auto = tables["auto_publications"]
     else:
         selection = []
@@ -120,6 +169,11 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
         assignments=assignments,
         manual_publications=manual,
     )
+    if use_summary:
+        actual_hits = Counter(auto_labels["arxiv_id"].to_pylist())
+        for a in auto["arxiv_id"].to_pylist():
+            if actual_hits[a] != hits[a]:
+                raise ValueError(f"[pairing report] rule count mismatch for selected publication {a}")
     labels = pa.concat_tables([manual_labels, auto_labels]).sort_by(
         [("arxiv_id", "ascending"), ("citation_key", "ascending")]
     )
@@ -246,6 +300,7 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
                 for status in ('matched', 'abstained', 'no_candidates')}},
             selected_papers=len(selected),
             auto_strategy=auto_strategy or "registered",
+            match_rate_selection_from_verified_report=use_summary,
             auto_publications=auto.to_pylist(),
             complete=splits is not None,
             git_dirty=git_dirty(),

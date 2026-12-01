@@ -14,6 +14,7 @@ import pyarrow as pa
 from .fingerprint import title_fingerprint, legacy_title_fingerprint
 from .contracts import (
     KEYS,
+    MIN_AUTO_EVAL_LABELS,
     column_rows,
     USABLE_CRAWL,
     auto_quota,
@@ -249,6 +250,26 @@ def check_manual_quota(
     )
 
 
+def _wilson_lower(hits, total):
+    """Conservative estimate of match rate (95% Wilson lower bound)."""
+    if not total:
+        return 0.0
+    z = 1.959963984540054
+    p = hits / total
+    return (p + z*z/(2*total) - z*math.sqrt(p*(1-p)/total + z*z/(4*total*total))) / (1 + z*z/total)
+
+
+def select_auto_from_counts(eligible, totals, hits, count, *, min_eval_papers=0):
+    """Reserve evaluation-quality papers, rank by conservative rate, keep quota."""
+    ready = [p for p in eligible if hits.get(p, 0) >= MIN_AUTO_EVAL_LABELS]
+    if len(ready) < min_eval_papers:
+        raise ValueError(f"[auto selection] need {min_eval_papers} papers with >= {MIN_AUTO_EVAL_LABELS} "
+                         f"matches, got {len(ready)}, missing {min_eval_papers-len(ready)}")
+    return sorted(eligible, key=lambda p: (
+        hits.get(p, 0) < MIN_AUTO_EVAL_LABELS,
+        -_wilson_lower(hits.get(p, 0), totals[p]), -hits.get(p, 0), p))[:count]
+
+
 def choose_auto_publications(
     *,
     assigned_publication_ids,
@@ -288,7 +309,7 @@ def choose_auto_publications(
         raise ValueError(f"Unknown auto selection strategy {strategy!r}")
     totals = Counter(paper for paper, _ in keys)
     hits = Counter(paper for paper, _, _ in _rule_matches(pairs, set(eligible), title_threshold=0.95))
-    return sorted(eligible, key=lambda paper: (-hits[paper] / totals[paper], paper))[:count]
+    return select_auto_from_counts(eligible, totals, hits, count, min_eval_papers=min_papers)
 
 
 def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_threshold):

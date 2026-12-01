@@ -41,6 +41,6 @@ def test_labeling_completes_without_git(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "check_output", missing_git)
     result = run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=output)
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
-    assert result["complete"] is True and result["labels"] == 103
+    assert result["complete"] is True and result["labels"] == 130
     assert manifest == result
     assert manifest["commit"] is None and manifest["git_dirty"] is None

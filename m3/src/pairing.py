@@ -82,7 +82,8 @@ def main(argv=None):
     unchanged = (checksums == bibtex_checksums(args.bibtex_path)
                  and catalog_hashes == {k: sha256(args.catalog_dir/k) for k in catalog_hashes}
                  and ids_hash == sha256(args.ids_file))
-    manifest = {'run_id': output.name, 'member_id': args.member_id, 'seed': args.seed,
+    from .labels import AUTO_RULE_VERSION
+    manifest = {'rule': AUTO_RULE_VERSION, 'run_id': output.name, 'member_id': args.member_id, 'seed': args.seed,
                 **git_info(), 'mask_fraction': mask.fraction, 'mask_fields': list(mask.fields),
                 'snapshot_verified_against_tv2': not args.allow_unverified_snapshot and unchanged,
                 'inputs_unchanged_during_run': unchanged,
