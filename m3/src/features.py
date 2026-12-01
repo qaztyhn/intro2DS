@@ -313,8 +313,7 @@ def _id_full_author_conflict(e, r):
     left = full_names(e['raw_authors'])
     right = full_names(r['raw_authors'])
     return bool(left and right and not any(
-        _person_compatible(a, b)
-        for a in e['raw_authors'] for b in r['raw_authors']
+        _person_compatible(a, b) for a in left for b in right
     ))
 
 

@@ -290,6 +290,9 @@ def test_auto_rule_v5_title_author_year_and_id_guard():
     assert predict(dict(title=title, authors=['Alice Alpha'], year=2024,
                         url=f'https://arxiv.org/abs/{R}'),
                    [(R, title, ['A. Alpha'], 2023)]) == [R]
+    assert predict(dict(title=title, authors=['John Smith', 'J. Doe'], year=2024,
+                        url=f'https://arxiv.org/abs/{R}'),
+                   [(R, title, ['Jane Brown', 'J. Doe'], 2023)]) == []
     assert predict(dict(title='Quantum gravity in an unrelated field',
                         authors=['David Smith'], year=2026,
                         url=f'https://arxiv.org/abs/{R}'), [ref]) == []
