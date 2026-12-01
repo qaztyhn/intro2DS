@@ -379,7 +379,7 @@ def write_runner_inputs(tmp_path):
         pq.write_table(table, inputs / f"{name}.parquet")
     import hashlib
     import json
-    (inputs / "manifest.json").write_text(json.dumps({"mask_fraction": 0.0, "output_sha256": {
+    (inputs / "manifest.json").write_text(json.dumps({"mask_fraction": 0.0, "snapshot_verified_against_tv2": True, "output_sha256": {
         "pairs.parquet": hashlib.sha256((inputs / "pairs.parquet").read_bytes()).hexdigest()}}))
     path = tmp_path / "gold.csv"
     with path.open("w", newline="") as stream:
@@ -746,3 +746,30 @@ def test_rule_match_decisions_on_pair_features():
     assert matches(dict(exact, auto_id_match=True, auto_id_full_author_conflict=True)) == []
     assert matches(exact, dict(exact, ref_arxiv_id=S)) == []
     assert matches(dict(exact, auto_id_match=True, auto_multiple_ids=True)) == []
+
+
+@pytest.mark.parametrize("verified", [True, False, None])
+def test_pairing_snapshot_verification(tmp_path, verified):
+    import json
+    from m3.src.labeling import run_labeling
+
+    source, gold = write_runner_inputs(tmp_path)
+    path = source / "manifest.json"
+    manifest = json.loads(path.read_text())
+    if verified is None:
+        manifest.pop("snapshot_verified_against_tv2", None)
+    else:
+        manifest["snapshot_verified_against_tv2"] = verified
+    path.write_text(json.dumps(manifest))
+    args = dict(input_dir=source, manual_csvs=[gold], output_dir=tmp_path / "out")
+    if verified is not True:
+        with pytest.raises(ValueError, match="snapshot_verified_against_tv2"):
+            run_labeling(**args, allow_no_manifest=True)
+    report = run_labeling(**args, allow_unverified_snapshot=verified is not True)
+    assert report["pairs_checksum_verified"] is True
+    assert report["snapshot_verified_against_tv2"] is verified
+    assert report["snapshot_verification_override_used"] is (verified is not True)
+    manifest["output_sha256"]["pairs.parquet"] = "bad"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="pairs.parquet checksum"):
+        run_labeling(**{**args, "output_dir": tmp_path / "bad"}, allow_unverified_snapshot=True)

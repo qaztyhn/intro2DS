@@ -45,7 +45,7 @@ def file_checksums(paths):
     return result
 
 
-def _check_pairing_manifest(path, pairs_path):
+def _check_pairing_manifest(path, pairs_path, *, allow_unverified_snapshot):
     """Reject known masked inputs and verify the pairing checksum when supplied."""
     manifest = json.loads(path.read_text(encoding="utf-8"))
     fraction = manifest.get("mask_fraction")
@@ -54,11 +54,20 @@ def _check_pairing_manifest(path, pairs_path):
     expected = manifest.get("output_sha256", {}).get("pairs.parquet")
     if not expected or file_checksums([pairs_path])[str(pairs_path.resolve())] != expected:
         raise ValueError("[pairing manifest] missing or mismatched pairs.parquet checksum")
+    if manifest.get("inputs_unchanged_during_run") is False:
+        raise ValueError("[pairing manifest] inputs changed during pairing")
+    verified = manifest.get("snapshot_verified_against_tv2")
+    if verified is not None and type(verified) is not bool:
+        raise ValueError("[pairing manifest] invalid snapshot_verified_against_tv2")
+    if verified is not True and not allow_unverified_snapshot:
+        raise ValueError("[pairing manifest] expected snapshot_verified_against_tv2=true; "
+                         "use --allow-unverified-snapshot for a provisional run")
     return manifest
 
 
 def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, auto_strategy=None,
-                 pairing_manifest=None, allow_no_manifest=False, min_auto_eval_labels=MIN_AUTO_EVAL_LABELS):
+                 pairing_manifest=None, allow_no_manifest=False, allow_unverified_snapshot=False,
+                 min_auto_eval_labels=MIN_AUTO_EVAL_LABELS):
     """Write one atomic, independently inspectable TV2 run from TV1's tables."""
     validate_min_auto_labels(min_auto_eval_labels)
     source, output = Path(input_dir), Path(output_dir)
@@ -68,7 +77,8 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
     manifest_verified = manifest_path.is_file()
     pairing_info = None
     if manifest_verified:
-        pairing_info = _check_pairing_manifest(manifest_path, source / "pairs.parquet")
+        pairing_info = _check_pairing_manifest(manifest_path, source / "pairs.parquet",
+                                               allow_unverified_snapshot=allow_unverified_snapshot)
     elif pairing_manifest is not None or not allow_no_manifest:
         raise FileNotFoundError(f"[pairing manifest] missing {manifest_path}; supply the original manifest "
                                 "or explicitly use --allow-no-manifest for an unverified diagnostic run")
@@ -308,6 +318,10 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
             commit=git_commit(),
             rule=AUTO_RULE_VERSION,
             pairing_manifest_verified=manifest_verified,
+            pairs_checksum_verified=manifest_verified,
+            snapshot_verified_against_tv2=(pairing_info or {}).get("snapshot_verified_against_tv2"),
+            snapshot_verification_override_used=(manifest_verified and
+                pairing_info.get("snapshot_verified_against_tv2") is not True),
             allow_no_manifest=bool(allow_no_manifest),
             pairing_manifest_override_used=not manifest_verified,
             labels=len(labels),
@@ -355,6 +369,8 @@ def main(argv=None):
     run.add_argument("--auto-strategy", choices=("random", "match_rate"))
     run.add_argument("--bibtex", type=Path)
     run.add_argument("--pairing-manifest", type=Path, help="Original unmasked pairing manifest (if separate)")
+    run.add_argument("--allow-unverified-snapshot", action="store_true",
+                     help="Allow a provisional BibTeX snapshot in a checksum-verified pairing manifest")
     run.add_argument("--allow-no-manifest", action="store_true", help="Explicitly permit missing manifest; provenance unverified")
     run.add_argument("--min-auto-eval-labels", type=int, default=MIN_AUTO_EVAL_LABELS)
     run.add_argument("--seed", type=int, default=2026)
@@ -375,6 +391,7 @@ def main(argv=None):
         manual_csvs=args.manual_csv,
         output_dir=args.output_dir,
         seed=args.seed, bibtex=args.bibtex, auto_strategy=args.auto_strategy, pairing_manifest=args.pairing_manifest,
+        allow_unverified_snapshot=args.allow_unverified_snapshot,
         allow_no_manifest=args.allow_no_manifest, min_auto_eval_labels=args.min_auto_eval_labels,
     )
     print(json.dumps(result, indent=2))

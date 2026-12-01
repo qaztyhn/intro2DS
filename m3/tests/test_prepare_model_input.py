@@ -36,7 +36,7 @@ def test_labeling_to_masked_model_run(tmp_path):
     pairs.replace(catalog / "pairs.parquet")
     pairs = catalog / "pairs.parquet"
     (catalog / "manifest.json").write_text(json.dumps(
-        {"mask_fraction": 0, "output_sha256": {"pairs.parquet": sha256(pairs)}}))
+        {"mask_fraction": 0, "snapshot_verified_against_tv2": True, "output_sha256": {"pairs.parquet": sha256(pairs)}}))
     labels = tmp_path / "labeled"
     assert run_labeling(input_dir=catalog, manual_csvs=[gold], output_dir=labels,
                         auto_strategy="match_rate")["complete"]
