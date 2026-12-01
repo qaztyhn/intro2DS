@@ -177,6 +177,7 @@ def test_prepare_pairs(tmp_path):
     with (out/'pairing_report.csv').open() as f:
         report = list(csv.DictReader(f))
     assert report[0]['eligible'] == 'True' and report[1]['reason'] == 'no_candidates'
+    assert [int(row["rule_matched_entries"]) for row in report] == [1, 0]
     with pytest.raises(FileExistsError):
         prepare_pairs(**kwargs,output_dir=out)
     with pytest.raises(ValueError,match='absent'):

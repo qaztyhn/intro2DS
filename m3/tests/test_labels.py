@@ -668,3 +668,73 @@ def test_configurable_auto_evaluation_floor(tmp_path):
             run_labeling(**args, output_dir=tmp_path / "invalid", min_auto_eval_labels=invalid)
     result = run_labeling(**args, output_dir=tmp_path / "ok", min_auto_eval_labels=2)
     assert result["complete"] and result["min_auto_eval_labels"] == 2
+
+
+@pytest.mark.parametrize("case,error", [
+    ("verified", None), ("tampered", "mismatched pairing_report.csv checksum"),
+    ("wrong_hits", "rule count mismatch"), ("missing", "missing .* assigned publications"),
+    ("old_rule", None),
+])
+def test_match_rate_pairing_report(tmp_path, case, error):
+    import json
+    from collections import Counter
+    import pyarrow.parquet as pq
+    from m3.src.labeling import run_labeling
+    from m3.src.labels import AUTO_RULE_VERSION
+    from m3.src.pairing import sha256
+
+    source, gold = write_runner_inputs(tmp_path)
+    counts = Counter(pq.read_table(source / "queries.parquet")["arxiv_id"].to_pylist())
+    auto = sorted(pq.read_table(source / "auto_publications.parquet")["arxiv_id"].to_pylist())
+    rows = [dict(arxiv_id=a, bibtex_count=n, candidate_count=1, rule_matched_entries=n,
+                 pair_count=n, eligible=True, crawl_status="ok") for a, n in counts.items()]
+    if case == "missing":
+        rows = [r for r in rows if r["arxiv_id"] != auto[0]]
+    if case == "wrong_hits":
+        for row in rows:
+            if row["arxiv_id"] in auto:
+                row["rule_matched_entries"] -= 1
+    report = source / "pairing_report.csv"
+    with report.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=rows[0])
+        writer.writeheader()
+        writer.writerows(rows)
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["rule"] = "old_rule" if case == "old_rule" else AUTO_RULE_VERSION
+    manifest["output_sha256"][report.name] = sha256(report)
+    manifest_path.write_text(json.dumps(manifest))
+    if case in {"tampered", "old_rule"}:
+        report.write_text("modified")
+    args = dict(input_dir=source, manual_csvs=[gold], output_dir=tmp_path / "out",
+                auto_strategy="match_rate", min_auto_eval_labels=9)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            run_labeling(**args)
+        assert not args["output_dir"].exists()
+    else:
+        result = run_labeling(**args)
+        assert result["complete"]
+        assert result["match_rate_selection_from_verified_report"] == (case == "verified")
+
+
+def test_rule_match_decisions_on_pair_features():
+    from m3.src.features import PAIR_SCHEMA
+    from m3.src.labels import _rule_matches
+
+    exact = dict(arxiv_id=P, citation_key="k", ref_arxiv_id=R, auto_title_exact_match=True,
+                 auto_author_signal="first", auto_year_diff=2, title_similarity=1.)
+    org = dict(exact, auto_author_signal="organization")
+
+    def matches(*rows):
+        pairs = pa.Table.from_pylist(list(rows), schema=PAIR_SCHEMA)
+        return [ref for _, _, ref in _rule_matches(pairs, {P}, .95)]
+
+    assert matches(org) == [R]
+    assert matches(dict(org, auto_entry_year_missing=True, auto_year_diff=None)) == []
+    assert matches(dict(exact, auto_year_diff=3)) == []
+    weak = dict(exact, ref_arxiv_id=S, auto_id_match=True, auto_title_exact_match=False, title_similarity=.5)
+    assert matches(weak, exact) == [R]
+    assert matches(dict(exact, auto_id_match=True, auto_id_full_author_conflict=True)) == []
+    assert matches(exact, dict(exact, ref_arxiv_id=S)) == []
+    assert matches(dict(exact, auto_id_match=True, auto_multiple_ids=True)) == []
