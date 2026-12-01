@@ -113,6 +113,7 @@ def _subset(table: pa.Table, papers: set[str]) -> pa.Table:
 # ---------------------------------------------------------------------------------------------
 class _Context:
     def __init__(self, labels: pa.Table, splits: pa.Table, partitions=("valid", "test")):
+        self.difficulty = None
         self.labels, self.splits = labels, splits
         self.part_of = {r["arxiv_id"]: r["partition"] for r in splits.to_pylist()}
         self.papers = {p: {a for a, q in self.part_of.items() if q == p} for p in ("train", "valid", "test")}
@@ -179,6 +180,13 @@ class _Context:
                 raise RuntimeError(f"điểm từng entry không khớp evaluate_mrr_at_5: {blk} vs {value}, {n}")
             blk["mrr_at_5"] = value
         out["by_member"] = {str(m): block(members == m) for m in sorted(set(members.tolist()))}
+        if self.difficulty is not None:
+            levels = np.array([self.difficulty.get((x, y)) for x, y in zip(a, k)], dtype=object)
+            out["by_difficulty"] = {}
+            for level in ("easy", "hard", "auto"):
+                subset = s[~is_manual if level == "auto" else is_manual & (levels == level)]
+                out["by_difficulty"][level] = {"entries": int(subset.size),
+                                               "mrr_at_5": float(subset.mean()) if subset.size else None}
         out["per_paper"] = {
             paper: {"entries": int((paper_ids == paper).sum()), "mrr_at_5": float(s[paper_ids == paper].mean()),
                     "pool": "manual" if paper in self.manual_papers else "auto"}
@@ -437,7 +445,7 @@ def _data_summary(ctx: _Context) -> dict:
 
 
 def run_experiments(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed: int, output_dir,
-                    masked_pairs: dict[float, pa.Table] | None = None) -> Path:
+                    masked_pairs: dict[float, pa.Table] | None = None, difficulty=None) -> Path:
     """Chạy toàn bộ thí nghiệm và ghi `<output_dir>/experiments.json`; trả đường dẫn file.
 
     `masked_pairs`: {tỉ lệ che: bảng pairs đã tính lại đặc trưng với che}. Không truyền thì mục `mask` là skipped.
@@ -446,6 +454,7 @@ def run_experiments(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed
     for name, t in (("pairs", pairs), ("labels", labels), ("splits", splits)):
         validate_table(name, t)
     ctx = _Context(labels, splits)
+    ctx.difficulty = difficulty
     exps: dict = {"title_baseline": _title_baseline(ctx, pairs, seed)}
     lr_rec, lr_model = _fit_select(ctx, pairs, estimator="logreg", grid=LR_GRID, features=None, seed=seed,
                                    name="logistic_regression")

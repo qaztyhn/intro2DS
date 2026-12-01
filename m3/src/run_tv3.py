@@ -16,6 +16,7 @@ Chạy offline (D9): chỉ dùng pyarrow, numpy, pandas, scikit-learn, lightgbm.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -129,7 +130,7 @@ def choose_model(exp: dict) -> tuple[str, str]:
 # ---------------------------------------------------------------------------------------------
 # Hàm chính
 # ---------------------------------------------------------------------------------------------
-def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str = "all_entries") -> dict:
+def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str = "all_entries", label_meta=None) -> dict:
     """Chạy toàn bộ và ghi 4 file vào `output_dir` (mới hoặc rỗng). Trả dict đường dẫn + metrics. Không ghi đè."""
     if scope not in SCOPES:
         raise ValueError(f"[predictions] scope '{scope}' không thuộc {list(SCOPES)}")
@@ -140,11 +141,21 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
     masked = _read_masked(Path(masked_pairs_dir)) if masked_pairs_dir is not None else None
     pairs, labels, splits, queries = (tables[n] for n in INPUT_TABLES)
 
+    difficulty = None
+    if label_meta is not None:
+        difficulty = {}
+        with Path(label_meta).open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(stream):
+                key = row["arxiv_id"], row["citation_key"]
+                if row["difficulty"] not in ("", "easy", "hard") or key in difficulty:
+                    raise ValueError(f"[label_meta] invalid difficulty or duplicate key {key}")
+                difficulty[key] = row["difficulty"]
+
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(dir=out_dir.parent, prefix=".run_tv3_"))   # ghi vào thư mục tạm, xong mới đổi tên
     try:
         exp_path = run_experiments(pairs=pairs, labels=labels, splits=splits, seed=seed, output_dir=stage,
-                                   masked_pairs=masked)
+                                   masked_pairs=masked, difficulty=difficulty)
         exp = json.loads(exp_path.read_text(encoding="utf-8"))
         name, reason = choose_model(exp)
         chosen = exp[name]
@@ -194,7 +205,7 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
         hashes = {n: _sha256(stage / n) for n in final_files}
         input_hashes = {n: (_sha256(p) if p.is_file() else None) for n, p in input_paths.items()}
         (stage / "handoff_G4.md").write_text(
-            _handoff(out_dir, final_files, rows, hashes, input_paths, input_hashes, tables, seed, scope, masked_pairs_dir, input_dir),
+            _handoff(out_dir, final_files, rows, hashes, input_paths, input_hashes, tables, seed, scope, masked_pairs_dir, input_dir, label_meta),
             encoding="utf-8")
         os.chmod(stage, 0o755)
         os.replace(stage, out_dir)
@@ -207,8 +218,10 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
             "metrics_content": metrics}
 
 
-def _handoff(out_dir, files, rows, hashes, input_paths, input_hashes, tables, seed, scope, masked_dir, input_dir) -> str:
+def _handoff(out_dir, files, rows, hashes, input_paths, input_hashes, tables, seed, scope, masked_dir, input_dir, label_meta=None) -> str:
     cmd = f"python -m m3.src.run_tv3 --input {Path(input_dir).resolve()} --output {out_dir.resolve()} --seed {seed} --scope {scope}"
+    if label_meta is not None:
+        cmd += f" --label-meta {Path(label_meta).resolve()}"
     if masked_dir is not None:
         cmd += f" --masked-pairs-dir {Path(masked_dir).resolve()}"
     lines = ["# Bàn giao G4 (TV3 → TV4): model, predictions, thí nghiệm", "",
@@ -241,6 +254,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", required=True, help="thư mục đầu ra mới (hoặc rỗng); không ghi đè")
     p.add_argument("--seed", type=int, default=2026)
     p.add_argument("--masked-pairs-dir", default=None, help="thư mục chứa mask_<tỉ lệ>/pairs.parquet (tùy chọn)")
+    p.add_argument("--label-meta", type=Path)
     p.add_argument("--scope", default="all_entries", choices=SCOPES)
     return p
 
@@ -249,7 +263,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         info = run(input_dir=args.input, output_dir=args.output, seed=args.seed,
-                   masked_pairs_dir=args.masked_pairs_dir, scope=args.scope)
+                   masked_pairs_dir=args.masked_pairs_dir, scope=args.scope, label_meta=args.label_meta)
     except (FileExistsError, FileNotFoundError, ValueError) as e:      # lỗi đầu vào/đầu ra: báo gọn, mã thoát 1
         print(f"Lỗi ({type(e).__name__}): {e}", file=sys.stderr)
         return 1

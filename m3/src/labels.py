@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import math
 import random
 from collections import Counter, defaultdict
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import pyarrow as pa
 
+from .features import normalize_title
 from .contracts import (
     KEYS,
     USABLE_CRAWL,
@@ -21,6 +23,23 @@ from .contracts import (
     validate_registry,
     validate_table,
 )
+
+
+META_FIELDS = ("difficulty", "reason", "evidence_url", "assisted_by")
+
+
+def title_fingerprint(title):
+    return hashlib.sha1(normalize_title(title).encode("utf-8")).hexdigest()[:12]
+
+
+def fingerprint_index(table):
+    index = {}
+    for paper, key, title in zip(*(table[col].to_pylist() for col in ("arxiv_id", "citation_key", "title"))):
+        entry = normalize_arxiv_id(paper), key
+        if entry[0] is None or entry in index:
+            raise ValueError(f"[bibtex] invalid or duplicate key {entry}")
+        index[entry] = title_fingerprint(title)
+    return index
 
 
 def canonical_table(name, table):
@@ -92,6 +111,8 @@ def write_labeling_packet(*, bibtex, references, publication_ids, output_dir):
         "arxiv_id",
         "citation_key",
         "title",
+        "title_fingerprint",
+        *META_FIELDS,
         "authors",
         "year",
         "doi",
@@ -116,6 +137,8 @@ def write_labeling_packet(*, bibtex, references, publication_ids, output_dir):
             rows = sorted(table.to_pylist(), key=lambda r: tuple(r[k] for k in keys))
             for row in rows:
                 if row["arxiv_id"] in selected:
+                    if filename == "entries.csv":
+                        row["title_fingerprint"] = title_fingerprint(row["title"])
                     writer.writerow(row)
     return LabelingPacket(output / "entries.csv", output / "candidates.csv")
 
@@ -128,9 +151,13 @@ def load_manual_labels(
     crawl_status,
     assignments=None,
     manual_publications=None,
+    bibtex=None,
+    metadata=None,
 ):
     keys, pairs, usable = _context(queries, pairs, crawl_status)
     candidates = {tuple(r[k] for k in KEYS["pairs"]) for r in pairs.to_pylist()}
+    fingerprints = fingerprint_index(bibtex) if bibtex is not None else {}
+    meta_rows = {}
     rows = {}
     for path in csv_paths:
         with Path(path).open(encoding="utf-8-sig", newline="") as stream:
@@ -141,9 +168,15 @@ def load_manual_labels(
             for raw in reader:
                 truth = (raw["groundtruth_arxiv_id"] or "").strip()
                 member = (raw["member_id"] or "").strip()
+                key = normalize_arxiv_id(raw["arxiv_id"]), raw["citation_key"]
+                fingerprint = (raw.get("title_fingerprint") or "").strip()
+                if fingerprint and fingerprints.get(key) != fingerprint:
+                    raise ValueError(f"[bibtex] {key}: missing bibtex or mismatched title_fingerprint")
+                info = {f: (raw.get(f) or "").strip() for f in META_FIELDS}
+                if info["difficulty"] not in ("", "easy", "hard"):
+                    raise ValueError(f"[labels] {key}: invalid difficulty")
                 if not truth and not member:
                     continue
-                key = normalize_arxiv_id(raw["arxiv_id"]), raw["citation_key"]
                 target = normalize_arxiv_id(truth)
                 if not member or target is None:
                     raise ValueError(
@@ -164,6 +197,10 @@ def load_manual_labels(
                 )
                 if key in rows and rows[key] != row:
                     raise ValueError(f"[labels] conflicting labels for {key}")
+                meta = dict(arxiv_id=key[0], citation_key=key[1], member_id=member, **info)
+                if key in meta_rows and meta_rows[key] != meta:
+                    raise ValueError(f"[labels] conflicting metadata for {key}")
+                meta_rows[key] = meta
                 rows[key] = row
     result = _sorted_table("labels", list(rows.values()))
     if (assignments is None) != (manual_publications is None):
@@ -178,6 +215,8 @@ def load_manual_labels(
                 raise ValueError(
                     f"[labels] unregistered manual owner: {row['arxiv_id']}"
                 )
+    if metadata is not None:
+        metadata.update(meta_rows)
     return result
 
 

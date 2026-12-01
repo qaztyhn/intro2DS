@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 
 from .contracts import auto_quota, make_table, validate_labels, validate_registry
 from .labels import (
+    META_FIELDS,
     audit_auto_rule,
     canonical_table,
     check_manual_quota,
@@ -37,7 +38,7 @@ def file_checksums(paths):
     return result
 
 
-def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026):
+def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None):
     """Write one atomic, independently inspectable TV2 run from TV1's tables."""
     source, output = Path(input_dir), Path(output_dir)
     if output.exists():
@@ -53,6 +54,9 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026):
     paths = [source / f"{name}.parquet" for name in names] + list(
         map(Path, manual_csvs)
     )
+    if bibtex is not None:
+        bibtex = Path(bibtex)
+        paths.extend(sorted(bibtex.rglob("*.parquet")) if bibtex.is_dir() else [bibtex])
     checksums = file_checksums(paths)
     tables = {
         name: canonical_table(name, pq.read_table(source / f"{name}.parquet"))
@@ -61,8 +65,10 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026):
     assignments, manual, auto = (tables[n] for n in names[:3])
     validate_registry(assignments, manual, auto)
     context = {n: tables[n] for n in ("queries", "pairs", "crawl_status")}
+    metadata = {}
     manual_labels = load_manual_labels(
-        manual_csvs, **context, assignments=assignments, manual_publications=manual
+        manual_csvs, **context, assignments=assignments, manual_publications=manual, metadata=metadata,
+        bibtex=pq.read_table(bibtex, columns=["arxiv_id", "citation_key", "title"]) if bibtex is not None else None
     )
     auto_labels = label_automatically(
         **context,
@@ -95,6 +101,9 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026):
             )
         except ValueError as exc:
             quota[member] = dict(passed=False, error=str(exc))
+        quota[member]["by_difficulty"] = {
+            level or "unspecified": sum(m["difficulty"] == level and m["member_id"] == member for m in metadata.values())
+            for level in ("easy", "hard", "")}
         required_auto = max(2, auto_quota(len(own), len(registry)))
         member_auto = {
             r["arxiv_id"] for r in auto.to_pylist() if r["member_id"] == member
@@ -142,6 +151,10 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026):
     staging = Path(tempfile.mkdtemp(prefix=".labeling-", dir=output.parent))
     try:
         pq.write_table(labels, staging / "labels.parquet")
+        with (staging / "label_meta.csv").open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=["arxiv_id", "citation_key", "member_id", *META_FIELDS])
+            writer.writeheader()
+            writer.writerows(metadata[key] for key in sorted(metadata))
         if splits is not None:
             pq.write_table(splits, staging / "splits.parquet")
         for filename, data in (
@@ -208,6 +221,7 @@ def main(argv=None):
     run.add_argument("--input-dir", required=True, type=Path)
     run.add_argument("--manual-csv", nargs="*", default=[])
     run.add_argument("--output-dir", required=True, type=Path)
+    run.add_argument("--bibtex", type=Path)
     run.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args(argv)
     if args.command == "packet":
@@ -225,7 +239,7 @@ def main(argv=None):
         input_dir=args.input_dir,
         manual_csvs=args.manual_csv,
         output_dir=args.output_dir,
-        seed=args.seed,
+        seed=args.seed, bibtex=args.bibtex,
     )
     print(json.dumps(result, indent=2))
     return 0 if result["complete"] else 2

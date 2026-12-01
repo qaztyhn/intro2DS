@@ -1,5 +1,6 @@
 """`run_tv3.run` end-to-end trên dữ liệu tổng hợp (không phải dữ liệu thật), chạy khi chặn socket."""
 import hashlib
+from pathlib import Path
 import json
 import socket
 
@@ -238,3 +239,17 @@ def test_output_files_are_world_readable(full_run):
     base, _, _ = full_run
     for p in (base / "out").iterdir():
         assert p.stat().st_mode & 0o044 == 0o044, p.name
+
+
+def test_label_meta_reports_manual_difficulty(design, tmp_path):
+    inp = write_inputs(tmp_path / "in", design)
+    meta = tmp_path / "label_meta.csv"
+    rows = [r for r in design["labels"].to_pylist() if r["label_source"] == "manual"]
+    meta.write_text("arxiv_id,citation_key,difficulty\n" +
+                    "".join(f"{r['arxiv_id']},{r['citation_key']},easy\n" for r in rows))
+    info = run(input_dir=inp, output_dir=tmp_path / "out", seed=7, label_meta=meta)
+    test = json.loads(Path(info["experiments"]).read_text())[info["selected_model"]]["test"]
+    assert test["by_difficulty"]["hard"] == {"entries": 0, "mrr_at_5": None}
+    for level, pool in (("easy", "manual"), ("auto", "auto")):
+        for key in ("entries", "mrr_at_5"):
+            assert test["by_difficulty"][level][key] == test[pool][key]

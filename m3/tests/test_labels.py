@@ -43,7 +43,8 @@ def test_packet_and_blank_labels(tmp_path):
     assert {"arxiv_id", "ref_arxiv_id", "ref_title", "ref_submission_date"} <= set(
         next(csv.DictReader(packet.candidates_path.open()))
     )
-    assert len(load_manual_labels([packet.entries_path], **context())) == 0
+    assert len(load_manual_labels([packet.entries_path], **context(),
+                                  bibtex=make_table("bibtex", [dict(arxiv_id=P, citation_key="k")]))) == 0
 
 
 def test_manual_import(tmp_path):
@@ -394,3 +395,36 @@ def test_fixed_rule_accuracy_denominator():
     )
     report = evaluate_auto_rule_on_manual(auto_labels=auto, manual_labels=manual)
     assert report["accuracy"] == 0.5 and report["coverage"] == 2 / 3
+
+
+def test_fingerprint_metadata_and_diff(tmp_path):
+    import hashlib
+    import json
+    import pyarrow.parquet as pq
+    from m3.src.labels import title_fingerprint
+    from m3.src.tools.bibtex_key_diff import compare
+
+    bib = make_table("bibtex", [dict(arxiv_id=P, citation_key="k", title="Hello!")])
+    old, new = tmp_path / "old.parquet", tmp_path / "new.parquet"
+    pq.write_table(bib, old)
+    changed = make_table("bibtex", [dict(arxiv_id=P, citation_key="k", title="World")])
+    pq.write_table(changed, new)
+    assert compare(old, new)["changes"] == {P: {"changed": ["k"]}}
+    path = tmp_path / "manual.csv"
+    header = "arxiv_id,citation_key,groundtruth_arxiv_id,member_id,title_fingerprint,difficulty\n"
+    row = f"{P},k,{R},m1,{title_fingerprint('hello')},"
+    path.write_text(header + row + "hard\n")
+    assert len(load_manual_labels([path], bibtex=bib, **context())) == 1
+    for current in (None, changed):
+        with pytest.raises(ValueError, match=P):
+            load_manual_labels([path], bibtex=current, **context())
+    path.write_text(header + row + "other\n")
+    with pytest.raises(ValueError, match="difficulty"):
+        load_manual_labels([path], bibtex=bib, **context())
+    from m3.src.labeling import run_labeling
+    inputs, gold = write_runner_inputs(tmp_path)
+    output = tmp_path / "output"
+    manifest = run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=output)
+    assert manifest["output_sha256"]["label_meta.csv"] == hashlib.sha256((output / "label_meta.csv").read_bytes()).hexdigest()
+    quota = json.loads((output / "quota_report.json").read_text())
+    assert sum(q["by_difficulty"]["unspecified"] for q in quota.values()) == 100

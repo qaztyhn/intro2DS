@@ -41,12 +41,15 @@ python -m m3.src.labeling packet \
 
 ```bash
 python -m m3.src.labeling run \
+  --bibtex /data/hf/data/bibtex \
   --input-dir /data/m3/catalog-and-pairs \
   --manual-csv /data/reviewed/member1.csv /data/reviewed/member2.csv \
   --output-dir /data/m3/tv2-run-001 --seed 2026
 ```
 
-The command writes `labels.parquet`, `auto_rule_report.json`, `coverage_by_paper.csv`, `quota_report.json` and `manifest.json`. Complete runs also write `splits.parquet`. Incomplete quotas produce a diagnostic run with exit status 2 and a specific quota report. Invalid labels or input schemas fail before publication of a run. A new output directory is required. Inputs are hashed before and after processing. Output files have hashes, seed and commit provenance in the manifest.
+Packets include a 12-digit SHA-1 prefix of the normalized entry title. Supply the current BibTeX for fingerprint verification. Older CSVs without fingerprints are accepted. Optional columns record difficulty (easy/hard), reason, evidence_url and assisted_by.
+
+The command writes `label_meta.csv`, `labels.parquet`, `auto_rule_report.json`, `coverage_by_paper.csv`, `quota_report.json` and `manifest.json`. Complete runs also write `splits.parquet`. Incomplete quotas produce a diagnostic run with exit status 2 and a specific quota report. Invalid labels or input schemas fail before publication of a run. A new output directory is required. Inputs are hashed before and after processing. Output files have hashes, seed and commit provenance in the manifest.
 
 ## Automatic rule and quota
 
