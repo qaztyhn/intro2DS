@@ -610,14 +610,33 @@ def _group(table, wanted, name):
     return grouped
 
 
+def _prepare_paper(a, bib, grouped, status, mask):
+    from .labels import _rule_matches
+
+    entries = make_table('bibtex', bib[a])
+    refs = make_table('references', grouped['references'][a])
+    validate_table('references', refs)
+    if any(_id(r['ref_arxiv_id'], '[references]') != r['ref_arxiv_id'] for r in grouped['references'][a]):
+        raise ValueError(f'[references] {a}: noncanonical candidate ID in catalog')
+    if status['candidate_count'] != refs.num_rows:
+        raise ValueError(f'[crawl_status] {a}: candidate_count differs from references')
+    batch = build_pair_batch(arxiv_id=a, bibtex=entries, references=refs, mask=mask)
+    keys = {r['citation_key'] for r in grouped['queries'][a]}
+    actual = set(batch.queries['citation_key'].to_pylist())
+    if keys != actual:
+        raise ValueError(f'[queries] {a}: catalog/BibTeX mismatch; check M2 snapshot')
+    if batch.pairs.num_rows != entries.num_rows * refs.num_rows:
+        raise ValueError(f'[pairs] {a}: incorrect m*n')
+    matched = sum(1 for _ in _rule_matches(batch.pairs, {a}, 0.95))
+    return batch.pairs, matched
+
+
 def prepare_pairs(*, catalog_dir, bibtex_path, publication_ids, output_dir, mask=None) -> Path:
     """Write pairs.parquet + pairing_report.csv to a new directory.
 
     Per-paper validation enforces the complete m*n product. Failed/empty papers
     remain visible in the report; only eligible rows may be used for labeling.
     """
-    from .labels import _rule_matches
-
     _check_mask(mask)
     if isinstance(publication_ids, (str, bytes, Path)):
         raise TypeError('publication_ids must be an iterable of IDs, not a filename')
@@ -650,36 +669,26 @@ def prepare_pairs(*, catalog_dir, bibtex_path, publication_ids, output_dir, mask
         stage.mkdir()
         with pq.ParquetWriter(stage / 'pairs.parquet', PAIR_SCHEMA, compression='zstd') as writer:
             for a in ids:
-                entries = make_table('bibtex', bib[a])
-                refs = make_table('references', grouped['references'][a])
                 status = grouped['crawl_status'][a][0]
-                validate_table('references', refs)
-                if any(_id(r['ref_arxiv_id'], '[references]') != r['ref_arxiv_id'] for r in grouped['references'][a]):
-                    raise ValueError(f'[references] {a}: noncanonical candidate ID in catalog')
-                if status['candidate_count'] != refs.num_rows:
-                    raise ValueError(f'[crawl_status] {a}: candidate_count differs from references')
-                batch = build_pair_batch(arxiv_id=a, bibtex=entries, references=refs, mask=mask)
-                keys = {r['citation_key'] for r in grouped['queries'][a]}
-                actual = set(batch.queries['citation_key'].to_pylist())
-                if keys != actual:
-                    raise ValueError(f'[queries] {a}: catalog/BibTeX mismatch; check M2 snapshot')
-                if batch.pairs.num_rows != entries.num_rows * refs.num_rows:
-                    raise ValueError(f'[pairs] {a}: incorrect m*n')
-                if batch.pairs.num_rows:
-                    writer.write_table(batch.pairs)
+                row = dict(arxiv_id=a, crawl_status=status['status'], bibtex_count=len(bib[a]),
+                           candidate_count=len(grouped['references'][a]), pair_count=0,
+                           rule_matched_entries=0, eligible=False)
+                try:
+                    pairs, matched = _prepare_paper(a, bib, grouped, status, mask)
+                except ValueError as exc:
+                    report.append(dict(row, reason=f"error:{str(exc)[:200]}"))
+                    continue
+                if len(pairs):
+                    writer.write_table(pairs)
                 reasons = []
                 if status['status'] not in {'ok', 'empty'}:
                     reasons.append('unusable_crawl')
-                if not entries.num_rows:
+                if not row['bibtex_count']:
                     reasons.append('no_bibtex')
-                if not refs.num_rows:
+                if not row['candidate_count']:
                     reasons.append('no_candidates')
-                report.append({'arxiv_id': a, 'crawl_status': status['status'],
-                               'bibtex_count': entries.num_rows, 'candidate_count': refs.num_rows,
-                               'pair_count': batch.pairs.num_rows,
-                               'rule_matched_entries': sum(1 for _ in _rule_matches(batch.pairs, {a}, 0.95)),
-                               'eligible': not reasons,
-                               'reason': ';'.join(reasons)})
+                report.append(dict(row, pair_count=len(pairs), rule_matched_entries=matched,
+                                   eligible=not reasons, reason=';'.join(reasons)))
         columns = ['arxiv_id', 'crawl_status', 'bibtex_count', 'candidate_count', 'pair_count', 'rule_matched_entries', 'eligible', 'reason']
         with (stage / 'pairing_report.csv').open('w', encoding='utf-8', newline='') as f:
             w = csv.DictWriter(f, fieldnames=columns)

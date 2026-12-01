@@ -124,11 +124,18 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
                 if a in hits or a not in crawl:
                     raise ValueError(f"[pairing report] duplicate or unknown publication {a}")
                 n, c, h = (int(row[k]) for k in ("bibtex_count", "candidate_count", "rule_matched_entries"))
+                is_eligible = row["eligible"] == "True"
+                pair_count = int(row["pair_count"])
+                if row.get("reason", "").startswith("error:") and not is_eligible:
+                    if pair_count or h:
+                        raise ValueError(f"[pairing report] inconsistent counts for {a}")
+                    hits[a] = 0
+                    continue
                 if (n != totals[a] or c != crawl[a]["candidate_count"] or not 0 <= h <= n
-                        or int(row["pair_count"]) != n*c or row["crawl_status"] != crawl[a]["status"]):
+                        or (is_eligible and pair_count != n*c) or row["crawl_status"] != crawl[a]["status"]):
                     raise ValueError(f"[pairing report] inconsistent counts for {a}")
                 hits[a] = h
-                if row["eligible"] == "True" and n and c and crawl[a]["status"] in {"ok", "empty"}:
+                if is_eligible and n and c and crawl[a]["status"] in {"ok", "empty"}:
                     eligible.add(a)
         selection = []
         manual_ids = set(manual["arxiv_id"].to_pylist())

@@ -671,7 +671,7 @@ def test_configurable_auto_evaluation_floor(tmp_path):
 
 
 @pytest.mark.parametrize("case,error", [
-    ("verified", None), ("tampered", "mismatched pairing_report.csv checksum"),
+    ("verified", None), ("failed_paper", None), ("tampered", "mismatched pairing_report.csv checksum"),
     ("wrong_hits", "rule count mismatch"), ("missing", "missing .* assigned publications"),
     ("old_rule", None),
 ])
@@ -688,6 +688,12 @@ def test_match_rate_pairing_report(tmp_path, case, error):
     auto = sorted(pq.read_table(source / "auto_publications.parquet")["arxiv_id"].to_pylist())
     rows = [dict(arxiv_id=a, bibtex_count=n, candidate_count=1, rule_matched_entries=n,
                  pair_count=n, eligible=True, crawl_status="ok") for a, n in counts.items()]
+    if case == "failed_paper":
+        for row in rows:
+            row["reason"] = ""
+            if row["arxiv_id"] == auto[0]:
+                row.update(eligible=False, reason="error:duplicate key", bibtex_count=99,
+                           rule_matched_entries=0, pair_count=0)
     if case == "missing":
         rows = [r for r in rows if r["arxiv_id"] != auto[0]]
     if case == "wrong_hits":
@@ -715,7 +721,9 @@ def test_match_rate_pairing_report(tmp_path, case, error):
     else:
         result = run_labeling(**args)
         assert result["complete"]
-        assert result["match_rate_selection_from_verified_report"] == (case == "verified")
+        assert result["match_rate_selection_from_verified_report"] == (case != "old_rule")
+        if case == "failed_paper":
+            assert auto[0] not in {r["arxiv_id"] for r in result["auto_publications"]}
 
 
 def test_rule_match_decisions_on_pair_features():

@@ -182,11 +182,22 @@ def test_prepare_pairs(tmp_path):
         prepare_pairs(**kwargs,output_dir=out)
     with pytest.raises(ValueError,match='absent'):
         prepare_pairs(**{**kwargs,'publication_ids':['2507.99999']},output_dir=tmp_path/'bad')
-    # Catalog/M2 key drift is fatal.
+    # A duplicate BibTeX key is isolated; the other publication still emits its pairs.
+    duplicate = pa.concat_tables([bib, bib.slice(len(bib) - 1)])
+    pq.write_table(duplicate, kwargs['bibtex_path'])
+    partial = prepare_pairs(**kwargs, output_dir=tmp_path/'duplicate')
+    with (partial/'pairing_report.csv').open() as stream:
+        good, bad = csv.DictReader(stream)
+    assert good['eligible'] == 'True' and good['pair_count'] == '4'
+    assert bad['eligible'] == 'False' and bad['reason'].startswith('error:')
+    assert bad['pair_count'] == bad['rule_matched_entries'] == '0'
+    assert pq.read_table(partial/'pairs.parquet').num_rows == 4
+    pq.write_table(bib, kwargs['bibtex_path'])
+    # Snapshot drift is also diagnosed per paper.
     pq.write_table(make_table('queries',[{'arxiv_id':P,'citation_key':'other'}]),catalog/'queries.parquet')
-    with pytest.raises(ValueError,match='snapshot'):
-        prepare_pairs(**kwargs,output_dir=tmp_path/'bad2')
-    assert not (tmp_path/'bad2').exists()
+    drift = prepare_pairs(**kwargs,output_dir=tmp_path/'bad2')
+    with (drift/'pairing_report.csv').open() as stream:
+        assert all('snapshot' in row['reason'] for row in csv.DictReader(stream))
 
 
 def test_read_ids(tmp_path):
