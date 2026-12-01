@@ -98,8 +98,8 @@ def test_metrics_content_and_mrr_matches_independent_evaluation(full_run, design
                             manual=design["manual_publications"])
     assert (m["test"]["mrr_at_5"], m["test"]["entries"]) == (res.mrr_at_5, res.evaluated_entries)
     assert (m["test"]["manual"]["mrr_at_5"], m["test"]["auto"]["mrr_at_5"]) == (res.manual_mrr_at_5, res.auto_mrr_at_5)
-    # model được chọn theo MRR valid (hòa thì LR)
-    lr, gb = exp["logistic_regression"]["valid"]["mrr_at_5"], exp["lightgbm_ranker"]["valid"]["mrr_at_5"]
+    # model được chọn theo CV-MRR (hòa thì LR)
+    lr, gb = exp["logistic_regression"]["selection"]["cv_mrr_at_5"], exp["lightgbm_ranker"]["selection"]["cv_mrr_at_5"]
     assert m["selected_model"]["name"] == ("lightgbm_ranker" if gb > lr else "logistic_regression")
     assert m["valid"] == exp[m["selected_model"]["name"]]["valid"]
     assert exp["mask"]["status"] == "ok"                                             # masked_pairs_dir đã được dùng
@@ -213,8 +213,8 @@ def test_cli_with_labeled_only_scope(design, tmp_path, capsys):
 
 def test_choose_model_tie_prefers_logistic_regression():
     def e(lr, gb):
-        out = {"logistic_regression": {"valid": {"mrr_at_5": lr}}}
-        out["lightgbm_ranker"] = {"valid": {"mrr_at_5": gb}} if gb is not None else {"status": "skipped", "reason": "x"}
+        out = {"logistic_regression": {"selection": {"cv_mrr_at_5": lr}}}
+        out["lightgbm_ranker"] = {"selection": {"cv_mrr_at_5": gb}} if gb is not None else {"status": "skipped", "reason": "x"}
         return out
     assert choose_model(e(0.8, 0.8))[0] == "logistic_regression"
     assert choose_model(e(0.8, 0.7))[0] == "logistic_regression"

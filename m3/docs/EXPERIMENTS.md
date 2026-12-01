@@ -89,14 +89,15 @@ nhãn tự động. Nhãn gán tay được giữ nguyên.
 - **Q (mẫu đánh giá)** = entry **có nhãn** của bài thuộc partition đánh giá. Entry chưa gán nhãn không nằm trong mẫu số.
 - **MRR@5** của một entry = 1/rank nếu `groundtruth_arxiv_id` nằm trong `cand_1..cand_5`, ngược lại 0; MRR = trung bình trên Q.
   Ứng viên chỉ lấy trong references của chính bài đó (D8).
-- **Chọn siêu tham số và model chỉ trên valid.** Mỗi cấu hình trong lưới được fit trên train và chấm trên valid; chọn MRR valid
-  cao nhất, **đồng điểm thì lấy cấu hình đứng trước trong lưới**. Sau đó **test chỉ được chấm một lần** với cấu hình đã chọn.
-  Test không bao giờ tham gia chọn lựa.
+- GroupKFold chia các paper train có nhãn thành tối đa 5 fold (cần ít nhất 2 paper).
+  Sắp ID, xáo bằng seed rồi chia vòng tròn. Mỗi cấu hình dự đoán các paper giữ lại đúng một lần.
+  Chọn MRR trung bình theo entry cao nhất, hòa lấy cấu hình đứng trước, hòa giữa hai model lấy LR.
+  Fit lại trên toàn train. Valid thật chỉ để báo cáo. Test chấm cấu hình đã chọn.
 - `fit_ranker` chỉ nhìn bài `train` (nhãn valid/test không ảnh hưởng hệ số; có test T3-4). Không dùng `groundtruth_arxiv_id`,
   `label_source`, `member_id`, `partition` làm đặc trưng.
 - Cột bool ép sang float; null giữ là NaN (SimpleImputer median với LR, LightGBM xử lý NaN sẵn). Cột **toàn null trên tập
   train** bị bỏ và ghi vào `features_dropped_all_null`.
-- **Khoảng tin cậy 95%**: bootstrap **theo entry** (1000 lần, `numpy.random.default_rng(seed)`, percentile 2.5/97.5).
+- **Khoảng tin cậy 95%**: `ci95` bootstrap **theo paper**, lấy trung bình theo entry sau khi lấy mẫu. Dưới hai paper thì trả null kèm lý do. `ci95_entry` lấy mẫu theo entry (1000 lần, `numpy.random.default_rng(seed)`, percentile 2.5/97.5).
 - Sổ manual dựng từ `labels` (bài có `label_source == "manual"`).
 
 ## 3. Các thí nghiệm trong `experiments.json`
@@ -104,8 +105,8 @@ nhãn tự động. Nhãn gán tay được giữ nguyên.
 | Khóa | Nội dung |
 |---|---|
 | `title_baseline` | (a) Xếp thẳng theo `title_similarity` giảm dần (NaN xếp cuối), **không huấn luyện**. |
-| `logistic_regression` | (b) `Pipeline(SimpleImputer median, StandardScaler, LogisticRegression(class_weight="balanced", max_iter=1000))`; `C ∈ {0.01, 0.1, 1, 10}` chọn trên valid. |
-| `lightgbm_ranker` | (c) `LGBMRanker(objective="lambdarank")`, group theo entry, `n_jobs=1`, `deterministic=True`; lưới 2×2: `n_estimators ∈ {50, 100}` × `num_leaves ∈ {4, 8}`, `min_child_samples=5`; chọn trên valid. |
+| `logistic_regression` | (b) `Pipeline(SimpleImputer median, StandardScaler, LogisticRegression(class_weight="balanced", max_iter=1000))`; `C ∈ {0.01, 0.1, 1, 10}` chọn bằng CV trên train. |
+| `lightgbm_ranker` | (c) `LGBMRanker(objective="lambdarank")`, group theo entry, `n_jobs=1`, `deterministic=True`; lưới 2×2: `n_estimators ∈ {50, 100}` × `num_leaves ∈ {4, 8}`, `min_child_samples=5`; chọn bằng CV trên train. |
 | `ablation` | (d) Bỏ lần lượt từng nhóm đặc trưng khỏi LR (giữ `C` đã chọn ở `logistic_regression`, không tune lại). |
 | `mask` | (e) Che url/DOI/arXiv ID ở 0/25/50/100% — xem mục 4. |
 | `random_baseline` | MRR kỳ vọng của xếp hạng ngẫu nhiên (mốc sàn). |
@@ -135,7 +136,7 @@ nhãn tự động. Nhãn gán tay được giữ nguyên.
 
 ## 4. Thí nghiệm che và kiểm tra che có tác dụng
 
-Với mỗi mức che có trong `masked_pairs`, **cả LR và LightGBM** được chọn trên valid (cùng lưới như trên) và chấm test một lần;
+Với mỗi mức che có trong `masked_pairs`, **cả LR và LightGBM** được chọn bằng CV trên train (cùng lưới như trên) và chấm test một lần;
 kết quả nằm ở `mask.levels["<mức>"].logistic_regression` và `.lightgbm_ranker`. Việc che áp dụng cho cả train lẫn đánh giá
 vì model fit và dự đoán trên cùng bảng đã che.
 
@@ -169,8 +170,8 @@ Một thí nghiệm có dạng:
 ```
 model, features, features_dropped_all_null, train_counts,
 hyperparameters,                     # siêu tham số đã chọn
-selection: {rule, grid: [{params, valid_mrr_at_5, valid_entries}], chosen_index},
-valid: {mrr_at_5, evaluated_entries},
+selection: {rule, grid: [{params, cv_mrr_at_5, entries}], cv, cv_mrr_at_5, chosen_index},
+valid: {mrr_at_5, evaluated_entries, per_paper, ci95, ci95_entry, ...},
 test:  {mrr_at_5, entries, ci95: {low, high, n_boot, level},
         manual: {mrr_at_5, entries, ci95}, auto: {...},
         by_member: {<member_id>: {mrr_at_5, entries, ci95}}}
@@ -181,10 +182,10 @@ test:  {mrr_at_5, entries, ci95: {low, high, n_boot, level},
 - Một khối MRR/CI có `entries` nhỏ (ví dụ 1–2 entry cho một thành viên) thì CI suy biến hoặc rất rộng; đọc `entries` trước khi
   đọc MRR. `mrr_at_5 = null` nghĩa là không có entry nào trong nhóm đó.
 - `metrics.json` (do `run_tv3`) là bản tóm tắt cho **model được dùng để sinh `predictions.parquet`**: `selected_model`
-  (tên, lý do, MRR valid của cả hai model), `hyperparameters`, `features_used` / `features_dropped_all_null`, `valid`, `test`
+  (tên, lý do, CV-MRR của cả hai model), `hyperparameters`, `features_used` / `features_dropped_all_null`, `valid`, `test`
   (chung/manual/auto kèm CI), số dòng predictions, các bài có trong `queries` nhưng không có trong `splits` (bị bỏ), commit,
   phiên bản thư viện. Không có timestamp, nên cùng đầu vào cho cùng nội dung.
-- **Chọn model để sinh predictions**: LR hay LightGBM theo MRR valid; chỉ khi LightGBM **cao hơn hẳn** mới chọn nó, hòa thì chọn LR
+- **Chọn model để sinh predictions**: LR hay LightGBM theo CV-MRR; chỉ khi LightGBM **cao hơn hẳn** mới chọn nó, hòa thì chọn LR
   vì đơn giản hơn. `run_tv3` fit lại model đã chọn, rồi kiểm tra MRR test tính lại từ `predictions.parquet` đúng bằng số trong
   `experiments.json` (lệch thì dừng với `RuntimeError`).
 - Cùng đầu vào, cùng seed, cùng phiên bản thư viện thì `predictions.parquet` giống hệt từng byte (có test).
@@ -194,7 +195,7 @@ test:  {mrr_at_5, entries, ci95: {low, high, n_boot, level},
 Chạy CLI trên dữ liệu tổng hợp của test (24 bài; 13 entry test có nhãn), kèm 4 mức che giả lập:
 
 ```
-Model: lightgbm_ranker (MRR valid: lightgbm_ranker 0.8958 > logistic_regression 0.8750)
+Model: lightgbm_ranker (CV-MRR: lightgbm_ranker 0.8958 > logistic_regression 0.8750)
 MRR@5 test = 0.8269 trên 13 entry (CI95 0.6923–0.9615)
 ```
 
@@ -205,8 +206,8 @@ Các con số này do dữ liệu giả lập do chính test sinh ra, **không c
 1. **Baseline tiêu đề có thể ≈ 1.0.** Entry BibTeX thường có sẵn tiêu đề (và url/ID/DOI) khớp reference, nên xếp theo
    `title_similarity` đã gần đúng hết (hai tỉ lệ tín hiệu arXiv ID ở mục 3 cho biết mức độ). Khi đó model không thể hiện lợi thế rõ trên MRR chung, và hai phân tích quan trọng hơn là
    **thí nghiệm che** (model còn đúng khi mất tín hiệu arXiv ID?) và **ablation** (đặc trưng nào thực sự cần?). Luôn so với `random_baseline`.
-2. **Test chỉ khoảng 8 paper**, mẫu đánh giá chỉ vài chục entry, nên phương sai lớn và CI rộng. Bootstrap ở mức entry bỏ qua việc
-   các entry trong cùng một bài tương quan nhau, nên CI **thực tế có thể còn rộng hơn** con số báo cáo. Chênh lệch giữa các model
+2. **Test chỉ khoảng 8 paper**, mẫu đánh giá chỉ vài chục entry, nên phương sai lớn và CI rộng. Ưu tiên CI theo paper vì
+   các entry trong cùng một bài tương quan nhau. Chênh lệch giữa các model
    nhỏ hơn bề rộng CI thì không nên diễn giải là khác biệt thật.
 3. **MRR trên bài gán tay đáng tin hơn bài tự động.** Luật gán nhãn tự động dùng đặc trưng tương tự đặc trưng của model, nên
    MRR trên nhãn tự động có thể cao do tính vòng tròn. Báo cáo ưu tiên `test.manual`; `test.auto` chỉ để tham khảo. Mỗi nhóm cũng có ít

@@ -113,16 +113,16 @@ def _dump(path: Path, obj) -> None:
 # Chọn model
 # ---------------------------------------------------------------------------------------------
 def choose_model(exp: dict) -> tuple[str, str]:
-    """(tên model, lý do). LightGBM chỉ thắng khi MRR valid LỚN HƠN HẲN LR; hòa thì chọn LR vì đơn giản hơn."""
+    """(tên model, lý do). LightGBM chỉ thắng khi CV-MRR LỚN HƠN HẲN LR; hòa thì chọn LR vì đơn giản hơn."""
     lr, gb = exp["logistic_regression"], exp["lightgbm_ranker"]
-    v_lr = lr["valid"]["mrr_at_5"]
-    if "valid" not in gb:
-        return "logistic_regression", f"LightGBM bị bỏ qua ({gb.get('reason')}); dùng logistic regression (MRR valid {v_lr:.4f})"
-    v_gb = gb["valid"]["mrr_at_5"]
+    v_lr = lr["selection"]["cv_mrr_at_5"]
+    if "selection" not in gb:
+        return "logistic_regression", f"LightGBM bị bỏ qua ({gb.get('reason')}); dùng logistic regression (CV-MRR {v_lr:.4f})"
+    v_gb = gb["selection"]["cv_mrr_at_5"]
     if v_gb > v_lr:
-        return "lightgbm_ranker", f"MRR valid: lightgbm_ranker {v_gb:.4f} > logistic_regression {v_lr:.4f}"
+        return "lightgbm_ranker", f"CV-MRR: lightgbm_ranker {v_gb:.4f} > logistic_regression {v_lr:.4f}"
     rel = "=" if v_gb == v_lr else "<"
-    return "logistic_regression", (f"MRR valid: lightgbm_ranker {v_gb:.4f} {rel} logistic_regression {v_lr:.4f}; "
+    return "logistic_regression", (f"CV-MRR: lightgbm_ranker {v_gb:.4f} {rel} logistic_regression {v_lr:.4f}; "
                                    "hòa hoặc thấp hơn thì chọn logistic regression (đơn giản hơn)")
 
 
@@ -161,7 +161,8 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
         validate_table("predictions", preds)
         pred_path = stage / "predictions.parquet"
         pq.write_table(preds, pred_path)
-        validate_table("predictions", pq.read_table(pred_path))               # file ghi ra cũng phải hợp lệ
+        preds = pq.read_table(pred_path)
+        validate_table("predictions", preds)               # file ghi ra cũng phải hợp lệ
 
         ctx = _Context(labels, splits)
         final = evaluate_mrr_at_5(predictions=preds, labels=labels, splits=splits, manual=ctx.manual)
@@ -172,14 +173,14 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
         metrics = {
             "seed": seed, "scope": scope,
             "selected_model": {"name": name, "estimator": ESTIMATOR_OF[name], "reason": reason,
-                               "rule": "chọn theo MRR@5 valid; hòa thì logistic_regression",
-                               "valid_mrr_at_5": {k: exp[k]["valid"]["mrr_at_5"] for k in ESTIMATOR_OF if "valid" in exp[k]}},
+                               "rule": "chọn theo CV-MRR@5; hòa thì logistic_regression",
+                               "cv_mrr_at_5": {k: exp[k]["selection"]["cv_mrr_at_5"] for k in ESTIMATOR_OF if "valid" in exp[k]}},
             "hyperparameters": chosen["hyperparameters"],
             "features_used": model.features_used_, "features_dropped_all_null": model.features_dropped_,
             "train_counts": model.train_counts_,
             "valid": chosen["valid"],
-            "test": {k: rep[k] for k in ("mrr_at_5", "entries", "ci95", "manual", "auto")},
-            "test_note": "chấm đúng một lần với model đã chọn trên valid; CI 95% là bootstrap theo entry (1000 lần)",
+            "test": rep,
+            "test_note": "chấm đúng một lần với model đã chọn qua CV; CI 95% là bootstrap theo paper (1000 lần)",
             "predictions": {"rows": preds.num_rows, "scope": scope, "papers_in_queries_not_in_splits": dropped},
             "inputs": {n: {"path": str(p), "rows": tables[n].num_rows} for n, p in input_paths.items()},
             "masked_pairs_levels": sorted(masked) if masked else None,
@@ -254,8 +255,9 @@ def main(argv=None) -> int:
         return 1
     m = info["metrics_content"]
     print(f"Model: {info['selected_model']} ({m['selected_model']['reason']})")
-    print(f"MRR@5 test = {m['test']['mrr_at_5']:.4f} trên {m['test']['entries']} entry "
-          f"(CI95 {m['test']['ci95']['low']:.4f}–{m['test']['ci95']['high']:.4f})")
+    ci = m["test"]["ci95"]
+    interval = f"{ci['low']:.4f}–{ci['high']:.4f}" if ci else m["test"]["ci95_reason"]
+    print(f"MRR@5 test = {m['test']['mrr_at_5']:.4f} trên {m['test']['entries']} entry (CI95 {interval})")
     print(f"Đã ghi: {info['output_dir']}")
     return 0
 

@@ -2,8 +2,8 @@
 
 Các thí nghiệm
   title_baseline       xếp hạng thẳng theo `title_similarity`, không huấn luyện.
-  logistic_regression  C ∈ {0.01, 0.1, 1, 10} chọn trên VALID; test đánh giá đúng một lần với C đã chọn.
-  lightgbm_ranker      LGBMRanker lambdarank (n_jobs=1, deterministic); lưới nhỏ 2x2 chọn trên VALID.
+  logistic_regression  C ∈ {0.01, 0.1, 1, 10} chọn qua CV theo paper train; test đánh giá đúng một lần với C đã chọn.
+  lightgbm_ranker      LGBMRanker lambdarank (n_jobs=1, deterministic); lưới nhỏ 2x2 chọn qua CV theo paper train.
   ablation             bỏ từng nhóm đặc trưng (title/author/year/id/other), giữ C đã chọn ở logistic_regression.
   mask                 che url/DOI/arXiv ID 0/25/50/100%, chạy cả LR và LGBM; cần `masked_pairs` (đặc trưng tính lại bởi TV1),
                        nếu không thì skipped. Ghi tỉ lệ dòng còn đặc trưng id khác null; mức 1.0 mà còn giá trị -> ValueError.
@@ -11,7 +11,7 @@ Các thí nghiệm
   random_baseline      MRR kỳ vọng của xếp hạng ngẫu nhiên: mỗi entry (1/n)·Σ_{k=1..min(5,n)} 1/k, lấy trung bình trên Q.
 
 Q = entry có nhãn của bài thuộc partition đánh giá. Mọi MRR đi qua `evaluate.evaluate_mrr_at_5`; khoảng tin cậy 95% là
-bootstrap theo entry (1000 lần, numpy.random.default_rng(seed), percentile 2.5/97.5). Sổ manual dựng từ labels
+bootstrap theo paper và theo entry (1000 lần, numpy.random.default_rng(seed), percentile 2.5/97.5). Sổ manual dựng từ labels
 (bài có label_source == "manual").
 """
 from __future__ import annotations
@@ -20,6 +20,7 @@ import datetime as dt
 import json
 import os
 import platform
+import random
 import tempfile
 import warnings
 from pathlib import Path
@@ -41,7 +42,7 @@ LGBM_GRID = [{"n_estimators": n, "num_leaves": leaves, "min_child_samples": 5} f
 GROUPS = ("title", "author", "year", "id", "other")
 HISTOGRAM_BINS = [("0", 0, 0), ("1-5", 1, 5), ("6-10", 6, 10), ("11-20", 11, 20), ("21-50", 21, 50),
                   ("51-100", 51, 100), ("101-200", 101, 200), ("201-500", 201, 500), ("501+", 501, None)]
-SELECTION_RULE = "MRR@5 cao nhất trên valid; đồng điểm thì lấy cấu hình đứng trước trong lưới"
+SELECTION_RULE = "CV-MRR@5 theo entry cao nhất trên các fold paper train; đồng điểm thì lấy cấu hình đứng trước trong lưới"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -111,7 +112,7 @@ def _subset(table: pa.Table, papers: set[str]) -> pa.Table:
 # Ngữ cảnh dữ liệu
 # ---------------------------------------------------------------------------------------------
 class _Context:
-    def __init__(self, labels: pa.Table, splits: pa.Table):
+    def __init__(self, labels: pa.Table, splits: pa.Table, partitions=("valid", "test")):
         self.labels, self.splits = labels, splits
         self.part_of = {r["arxiv_id"]: r["partition"] for r in splits.to_pylist()}
         self.papers = {p: {a for a, q in self.part_of.items() if q == p} for p in ("train", "valid", "test")}
@@ -124,7 +125,7 @@ class _Context:
         self.manual_papers = set(manual)
         self.manual = make_table("manual_publications", [{"arxiv_id": a, "member_id": m} for a, m in sorted(manual.items())])
         self.labels_in, self.splits_in, self.splits_eval = {}, {}, {}
-        for p in ("valid", "test"):
+        for p in partitions:
             self.labels_in[p] = _subset(labels, self.papers[p])
             self.splits_in[p] = _subset(splits, self.papers[p])
             # `evaluate_mrr_at_5` chỉ chấm partition test: với valid thì đánh dấu các bài valid là "test"
@@ -152,10 +153,22 @@ class _Context:
         is_manual = np.array([x in self.manual_papers for x in a], dtype=bool)
         members = np.array([self.member_of[(x, y)] for x, y in zip(a, k)], dtype=object)
 
+        paper_ids = np.asarray(a)
+
         def block(mask: np.ndarray) -> dict:
             sel = s[mask]
-            return {"mrr_at_5": float(sel.mean()) if sel.size else None, "entries": int(sel.size),
-                    "ci95": bootstrap_ci(sel, seed)}
+            papers, groups, counts = np.unique(paper_ids[mask], return_inverse=True, return_counts=True)
+            summary = {"mrr_at_5": float(sel.mean()) if sel.size else None, "entries": int(sel.size),
+                       "ci95_entry": bootstrap_ci(sel, seed), "ci95": None}
+            if len(papers) < 2:
+                summary["ci95_reason"] = "Cần ít nhất hai paper có nhãn"
+            else:
+                sums = np.bincount(groups, weights=sel)
+                draw = np.random.default_rng(seed).integers(len(papers), size=(N_BOOT, len(papers)))
+                means = sums[draw].sum(axis=1) / counts[draw].sum(axis=1)
+                low, high = np.percentile(means, [2.5, 97.5])
+                summary["ci95"] = dict(low=float(low), high=float(high), n_boot=N_BOOT, level=0.95)
+            return summary
 
         out = block(np.ones(s.size, dtype=bool))
         out["manual"], out["auto"] = block(is_manual), block(~is_manual)
@@ -166,6 +179,10 @@ class _Context:
                 raise RuntimeError(f"điểm từng entry không khớp evaluate_mrr_at_5: {blk} vs {value}, {n}")
             blk["mrr_at_5"] = value
         out["by_member"] = {str(m): block(members == m) for m in sorted(set(members.tolist()))}
+        out["per_paper"] = {
+            paper: {"entries": int((paper_ids == paper).sum()), "mrr_at_5": float(s[paper_ids == paper].mean()),
+                    "pool": "manual" if paper in self.manual_papers else "auto"}
+            for paper in sorted(set(a))}
         return out
 
 
@@ -175,21 +192,38 @@ class _Context:
 def _record(ctx: _Context, *, name, model, features, hyper, valid, test, selection, seed) -> dict:
     return {"model": name, "features": list(features), "hyperparameters": hyper,
             "selection": selection,
-            "valid": {"mrr_at_5": valid[0].mrr_at_5, "evaluated_entries": valid[0].evaluated_entries},
+            "valid": {**ctx.summarize(*valid, seed), "evaluated_entries": valid[0].evaluated_entries},
             "test": ctx.summarize(*test, seed)}
 
 
 def _fit_select(ctx: _Context, pairs: pa.Table, *, estimator: str, grid: list[dict], features, seed: int, name: str) -> tuple[dict, object]:
-    best = None
+    papers = sorted(ctx.papers["train"].intersection(ctx.labels["arxiv_id"].to_pylist()))
+    random.Random(seed).shuffle(papers)
+    k = min(5, len(papers))
+    if k < 2:
+        raise ValueError("CV cần ít nhất hai paper train có nhãn")
+    training_labels = _subset(ctx.labels, set(papers))
+    training_pairs = _subset(pairs, set(papers))
+    folds = []
+    for i in range(k):
+        held = set(papers[i::k])
+        splits = make_table("splits", [{"arxiv_id": p, "partition": "valid" if p in held else "train"}
+                                       for p in papers])
+        folds.append(_Context(training_labels, splits, partitions=("valid",)))
     tried = []
-    for i, params in enumerate(grid):
-        model = fit_ranker(pairs=pairs, labels=ctx.labels, splits=ctx.splits, seed=seed, features=features,
-                           estimator=estimator, params=params)
-        res, scores = ctx.evaluate(model, pairs, "valid")
-        tried.append({"params": params, "valid_mrr_at_5": res.mrr_at_5, "valid_entries": res.evaluated_entries})
-        if best is None or res.mrr_at_5 > best[0].mrr_at_5:
-            best = (res, scores, model, i)
-    valid_res, _, model, idx = best
+    for params in grid:
+        total, n = 0.0, 0
+        for fold in folds:
+            model = fit_ranker(pairs=training_pairs, labels=training_labels, splits=fold.splits, seed=seed,
+                               features=features, estimator=estimator, params=params)
+            res, _ = fold.evaluate(model, training_pairs, "valid")
+            total += res.mrr_at_5 * res.evaluated_entries
+            n += res.evaluated_entries
+        tried.append({"params": params, "cv_mrr_at_5": total / n, "entries": n})
+    idx = max(range(len(grid)), key=lambda i: tried[i]["cv_mrr_at_5"])
+    model = fit_ranker(pairs=pairs, labels=ctx.labels, splits=ctx.splits, seed=seed, features=features,
+                       estimator=estimator, params=grid[idx])
+    valid = ctx.evaluate(model, pairs, "valid")
     test = ctx.evaluate(model, pairs, "test")                 # test chỉ được chấm một lần, với cấu hình đã chọn
     if estimator == "logreg":
         clf = model.named_steps["clf"]
@@ -198,8 +232,10 @@ def _fit_select(ctx: _Context, pairs: pa.Table, *, estimator: str, grid: list[di
         p = model.named_steps["ranker"].get_params()
         hyper = {k: p[k] for k in ("objective", "n_estimators", "num_leaves", "min_child_samples", "learning_rate",
                                    "random_state", "n_jobs", "deterministic")}
-    rec = _record(ctx, name=name, model=model, features=model.features_used_, hyper=hyper, valid=(valid_res,), test=test,
-                  selection={"rule": SELECTION_RULE, "grid": tried, "chosen_index": idx}, seed=seed)
+    rec = _record(ctx, name=name, model=model, features=model.features_used_, hyper=hyper, valid=valid, test=test,
+                  selection={"rule": SELECTION_RULE, "grid": tried, "chosen_index": idx,
+                             "cv": {"n_folds": k, "mrr_at_5": [t["cv_mrr_at_5"] for t in tried]},
+                             "cv_mrr_at_5": tried[idx]["cv_mrr_at_5"]}, seed=seed)
     rec["features_dropped_all_null"] = list(model.features_dropped_)
     rec["train_counts"] = dict(model.train_counts_)
     return rec, model

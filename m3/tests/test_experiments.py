@@ -171,7 +171,7 @@ def test_inputs_not_mutated(design, tmp_path):
     assert before == {n: design[n].to_pylist() for n in names}
 
 
-def test_selection_on_valid_and_test_scored_once(design, tmp_path, monkeypatch):
+def test_selection_on_train_folds_and_test_scored_once(design, tmp_path, monkeypatch):
     calls = []
     orig = ex._Context.evaluate
 
@@ -186,13 +186,13 @@ def test_selection_on_valid_and_test_scored_once(design, tmp_path, monkeypatch):
     # test: title (1) + LR (1) + LGBM (1) + mỗi lần ablation (1) — không phụ thuộc kích thước lưới
     n_ablation = sum(1 for run in r["ablation"]["runs"].values() if "test" in run)
     assert sum(1 for _, part in calls if part == "test") == 3 + n_ablation
-    # siêu tham số được chọn là argmax valid (đồng điểm: đứng trước trong lưới)
+    # siêu tham số được chọn là argmax CV (đồng điểm: đứng trước trong lưới)
     for name in ("logistic_regression", "lightgbm_ranker"):
         sel = r[name]["selection"]
-        best = max(range(len(sel["grid"])), key=lambda i: (sel["grid"][i]["valid_mrr_at_5"], -i))
-        assert len({g["valid_mrr_at_5"] for g in sel["grid"]}) > 1      # lưới không hòa hết: phép chọn có ý nghĩa
+        best = max(range(len(sel["grid"])), key=lambda i: (sel["grid"][i]["cv_mrr_at_5"], -i))
+        assert sel["cv"]["n_folds"] == 5
         assert sel["chosen_index"] == best
-        assert r[name]["valid"]["mrr_at_5"] == sel["grid"][best]["valid_mrr_at_5"]
+        assert r[name]["selection"]["cv_mrr_at_5"] == sel["grid"][best]["cv_mrr_at_5"]
     assert r["logistic_regression"]["hyperparameters"]["C"] == [0.01, 0.1, 1, 10][r["logistic_regression"]["selection"]["chosen_index"]]
 
 
@@ -425,3 +425,14 @@ def test_arxiv_signal_uses_unmasked_pairs(design, tmp_path):
     nomask = json.loads(run_experiments(pairs=design["pairs"], labels=design["labels"], splits=design["splits"], seed=1,
                                         output_dir=tmp_path / "n").read_text())
     assert nomask["candidate_distribution"]["entries_with_extracted_arxiv_id_rate"]["numerator"] == full
+
+def test_cv_independent_of_heldout_labels(design, tmp_path):
+    train = {r["arxiv_id"] for r in design["splits"].to_pylist() if r["partition"] == "train"}
+    labels = design["labels"].to_pylist()
+    changed = make_table("labels", [r if r["arxiv_id"] in train else {**r, "groundtruth_arxiv_id": "9999.99999"}
+                                    for r in labels])
+    def selections(table):
+        report = json.loads(run_experiments(pairs=design["pairs"], labels=table, splits=design["splits"],
+                                            seed=9, output_dir=tmp_path).read_text())
+        return [report[name]["selection"] for name in ("logistic_regression", "lightgbm_ranker")]
+    assert selections(design["labels"]) == selections(changed)
