@@ -243,22 +243,26 @@ def validate_splits(splits: pa.Table, labels: pa.Table, manual: pa.Table, auto: 
     """Evaluation papers must have labels; auto requires the group quality floor (default 10)."""
     validate_min_auto_labels(min_auto_labels)
     validate_table("labels", labels)
-    man = {r["arxiv_id"] for r in manual.to_pylist()}
-    aut = {r["arxiv_id"] for r in auto.to_pylist()}
-    _check_registered_splits(splits, man | aut)
+    registered = {}
+    for source, table in (("manual", manual), ("auto", auto)):
+        validate_table(f"{source}_publications", table)
+        for paper, member in column_rows(table, ("arxiv_id", "member_id")):
+            if paper in registered:
+                raise ValueError(f"[splits] {paper} is in both manual and auto registries")
+            registered[paper] = (source, member)
+    _check_registered_splits(splits, registered.keys())
     n_lab = defaultdict(int)
-    for r in labels.to_pylist():
-        n_lab[r["arxiv_id"]] += 1
+    for paper, source, member in column_rows(labels, ("arxiv_id", "label_source", "member_id")):
+        if registered.get(paper) != (source, member):
+            raise ValueError(f"[labels] {paper}: source/owner disagrees with split registry")
+        n_lab[paper] += 1
     for r in splits.to_pylist():
         a, p = r["arxiv_id"], r["partition"]
         if p in {"valid", "test"}:
-            minimum = min_auto_labels if a in aut else 1
+            minimum = min_auto_labels if registered[a][0] == "auto" else 1
             if n_lab[a] < minimum:
                 raise ValueError(f"[splits] bài {a} thuộc {p}: {n_lab[a]} nhãn, cần >= {minimum}, thiếu {minimum - n_lab[a]}")
 
-    missing = set(n_lab) - (man | aut)
-    if missing:
-        raise ValueError(f"[splits] thiếu partition cho bài {min(missing)}")
 
 
 # --------------------------------------------------------------------------------------
@@ -274,9 +278,13 @@ def check_manual_quota(labels: pa.Table, manual: pa.Table, assignments: pa.Table
                        manual_papers: int = 5, min_pairs: int = 20, min_total: int = 100) -> dict[str, dict]:
     """Mỗi thành viên có ít nhất manual_papers bài gán tay, mỗi bài >= min_pairs CẶP MATCH, tổng >= min_total."""
     validate_registry(assignments, manual, make_table("auto_publications", []))
+    validate_table("labels", labels)
+    allowed = set(column_rows(manual, ("arxiv_id", "member_id")))
     per_paper: dict[str, int] = defaultdict(int)
     for r in labels.to_pylist():
         if r["label_source"] == "manual":
+            if (r["arxiv_id"], r["member_id"]) not in allowed:
+                raise ValueError(f"[labels] wrong manual owner for {r['arxiv_id']}")
             per_paper[r["arxiv_id"]] += 1
     report: dict[str, dict] = {}
     for m in sorted({r["member_id"] for r in assignments.to_pylist()}):
@@ -299,7 +307,8 @@ def validate_split_design(splits: pa.Table, manual: pa.Table, auto: pa.Table, as
     """Số bài mỗi pool trong valid/test = (số thành viên) x (hạn mức mỗi thành viên) -- STT 4.3 'căn cứ số lượng
     thành viên'. per_member=True (quyết định N1) còn đòi MỖI thành viên có đúng hạn mức ở mỗi pool/partition,
     để dataset HF của từng người có đủ ba partition."""
-    owner = _owner(assignments)
+    validate_registry(assignments, manual, auto)
+    owner = dict(column_rows(assignments, ("arxiv_id", "member_id")))
     members = sorted(set(owner.values()))
     pool_of = {r["arxiv_id"]: "manual" for r in manual.to_pylist()}
     pool_of.update({r["arxiv_id"]: "auto" for r in auto.to_pylist()})

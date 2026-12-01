@@ -256,13 +256,6 @@ def check_manual_quota(
     labels = canonical_table("labels", labels)
     manual = canonical_table("manual_publications", manual)
     assignments = canonical_table("assignments", assignments)
-    allowed = {(r["arxiv_id"], r["member_id"]) for r in manual.to_pylist()}
-    for row in labels.to_pylist():
-        if (
-            row["label_source"] == "manual"
-            and (row["arxiv_id"], row["member_id"]) not in allowed
-        ):
-            raise ValueError(f"[labels] wrong manual owner for {row['arxiv_id']}")
     return contract_quota(
         labels,
         manual,

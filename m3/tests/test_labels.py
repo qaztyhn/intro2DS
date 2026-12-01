@@ -830,3 +830,40 @@ def test_labeling_verifies_review_bibtex_and_uses_one_shot_csv_paths(tmp_path):
         run_labeling(input_dir=source, manual_csvs=[], bibtex=renamed, output_dir=tmp_path / "changed")
     report = run_labeling(input_dir=source, manual_csvs=iter([gold]), output_dir=tmp_path / "once")
     assert report["complete"]
+
+
+def test_empty_assignments_cannot_publish_complete_split(tmp_path):
+    import pyarrow.parquet as pq
+    from m3.src.labeling import run_labeling
+
+    source, _ = write_runner_inputs(tmp_path)
+    for name in ("assignments", "manual_publications", "auto_publications"):
+        pq.write_table(make_table(name, []), source / f"{name}.parquet")
+    with pytest.raises(ValueError, match="assignments"):
+        run_labeling(input_dir=source, manual_csvs=[], output_dir=tmp_path / "empty")
+    assert not (tmp_path / "empty").exists()
+
+
+def test_contract_quota_requires_distinct_owned_manual_labels():
+    from m3.src.contracts import check_manual_quota as quota
+    data = toy_design(n_members=1)
+    row = data["labels"].to_pylist()[0]
+    registry = make_table("manual_publications", [dict(arxiv_id=row["arxiv_id"], member_id=row["member_id"])])
+    for rows in ([row, row], [dict(row, member_id="other")]):
+        with pytest.raises(ValueError, match=r"\[labels\]"):
+            quota(make_table("labels", rows), registry, data["assignments"], manual_papers=1,
+                  min_pairs=len(rows), min_total=len(rows))
+
+
+def test_split_contracts_verify_registry_before_counting():
+    from m3.src.contracts import validate_splits, validate_split_design
+
+    d = toy_design(n_members=1)
+    manual, auto = d["manual_publications"], d["auto_publications"]
+    labels = d["labels"].to_pylist()
+    labels[0]["label_source"] = "auto"
+    with pytest.raises(ValueError, match=labels[0]["arxiv_id"]):
+        validate_splits(d["splits"], make_table("labels", labels), manual, auto, min_auto_labels=1)
+    wrong = make_table("manual_publications", [dict(r, member_id="other") for r in manual.to_pylist()])
+    with pytest.raises(ValueError, match=labels[0]["arxiv_id"]):
+        validate_split_design(d["splits"], wrong, auto, d["assignments"])

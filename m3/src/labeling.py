@@ -143,6 +143,8 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
         for name in names if not (use_summary and name == "pairs")
     }
     assignments, manual = tables["assignments"], tables["manual_publications"]
+    if not len(assignments):
+        raise ValueError("[assignments] empty publication registry")
     if use_summary:
         totals = Counter(tables["queries"]["arxiv_id"].to_pylist())
         crawl = {r["arxiv_id"]: r for r in tables["crawl_status"].to_pylist()}
