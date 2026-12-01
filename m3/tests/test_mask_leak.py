@@ -35,7 +35,7 @@ def _synthetic_masked_dataset(seed: int = 2026):
                 "arxiv_id": arxiv_id,
                 "ref_arxiv_id": ref_id,
                 "ref_title": f"Reference Paper Alpha {p_idx} {i}",
-                "ref_authors": "Smith, John",
+                "ref_authors": ["Smith, John"],
                 "ref_submission_date": "2024-01-15",
             })
             # Tiêu đề entry sinh ngẫu nhiên và KHÔNG liên quan tiêu đề reference
@@ -45,7 +45,7 @@ def _synthetic_masked_dataset(seed: int = 2026):
                 "arxiv_id": arxiv_id,
                 "citation_key": ckey,
                 "title": rand_words,
-                "authors": "Smith, John",
+                "authors": ["Smith, John"],
                 "year": 2024,
                 "url": f"https://arxiv.org/abs/{ref_id}",
                 "doi": None,
@@ -88,3 +88,19 @@ def test_mask_100_does_not_leak_via_auto_columns():
     assert res.evaluated_entries == 6 * 15
     print(f"MRR@5 = {res.mrr_at_5:.6f}")
     assert res.mrr_at_5 < 0.4, f"MRR@5 quá cao ({res.mrr_at_5:.3f}), nghi ngờ rò rỉ tín hiệu ID chưa che"
+
+
+def test_full_mask_is_invariant_to_url_and_doi_changes():
+    paper, ref = "2507.00001", "2401.00001"
+    entry = dict(arxiv_id=paper, citation_key="q", title="Same title", authors=["Smith, John"])
+    refs = make_table("references", [dict(arxiv_id=paper, ref_arxiv_id=ref, ref_title="Same title",
+                                          ref_authors=["Smith, John"])])
+    def batch(url, doi):
+        return build_pair_batch(arxiv_id=paper, references=refs, mask=MaskConfig(fraction=1.0),
+                                bibtex=make_table("bibtex", [dict(entry, url=url, doi=doi)])).pairs
+    a = batch("https://arxiv.org/abs/" + ref, "10.48550/arXiv." + ref)
+    b = batch("https://arxiv.org/abs/2401.99999", "10.48550/arXiv.2401.99999")
+    from m3.src.features import FEATURE_NAMES
+    assert a.select(FEATURE_NAMES).equals(b.select(FEATURE_NAMES))
+    assert a["auto_id_match"].to_pylist() == [True]
+    assert b["auto_id_match"].to_pylist() == [False]

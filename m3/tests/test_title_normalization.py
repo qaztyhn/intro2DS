@@ -66,3 +66,13 @@ def test_noise_report(tmp_path, capsys):
     pq.write_table(pa.table({'ref_title': titles}), path)
     main(['--references', str(path)])
     assert json.loads(capsys.readouterr().out) == expected
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("Bounds for x<y and z>w", "bounds for x y and z w"),
+    (r"$\mathcal{N}=4$", "n 4"),
+    (r"$\mathbb{R}^n$", "rn"),
+    (r"$\text{SU}(2)$", "su 2"),
+])
+def test_inequalities_and_math_formatting(raw, expected):
+    assert normalize_title(raw) == expected

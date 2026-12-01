@@ -461,3 +461,32 @@ def test_runner_selects_auto_registry(tmp_path):
     result = run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=tmp_path / "selected", auto_strategy="match_rate")
     assert result["complete"] and result["auto_strategy"] == "match_rate"
     assert len(result["auto_publications"]) == 2
+
+
+def test_fingerprint_versions_and_missing_reviewed_fingerprint(tmp_path):
+    from m3.src.fingerprint import title_fingerprint, legacy_title_fingerprint
+    title = r"$\mathbb{R}^n$"
+    bib = make_table("bibtex", [dict(arxiv_id=P, citation_key="k", title=title)])
+    path = tmp_path / "manual.csv"
+    header = "arxiv_id,citation_key,groundtruth_arxiv_id,member_id,title_fingerprint\n"
+    for fingerprint in (title_fingerprint(title), legacy_title_fingerprint(title)):
+        path.write_text(header + f"{P},k,{R},m1,{fingerprint}\n")
+        assert len(load_manual_labels([path], bibtex=bib, **context())) == 1
+    path.write_text(header + f"{P},k,{R},m1,\n")
+    with pytest.raises(ValueError, match="required"):
+        load_manual_labels([path], bibtex=bib, **context())
+
+
+def test_rule_ids_are_independent_of_mask_and_manifest_rejects_mask(tmp_path):
+    import json
+    from m3.src.labels import _rule_matches
+    from m3.src.labeling import run_labeling
+    p = context()["pairs"]
+    p = p.set_column(p.schema.get_field_index("arxiv_id_match"), "arxiv_id_match", pa.array([None], type=pa.bool_()))
+    p = p.append_column("auto_id_match", pa.array([True]))
+    assert list(_rule_matches(p, {P}, .95)) == [(P, "k", R)]
+    inputs, gold = write_runner_inputs(tmp_path)
+    (inputs / "manifest.json").write_text(json.dumps({"mask_fraction": 0.5}))
+    with pytest.raises(ValueError, match="mask_fraction"):
+        run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=tmp_path / "out")
+    assert not (tmp_path / "out").exists()

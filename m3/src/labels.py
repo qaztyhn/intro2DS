@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pyarrow as pa
 
-from .features import normalize_title
+from .fingerprint import title_fingerprint, legacy_title_fingerprint
 from .contracts import (
     KEYS,
     column_rows,
@@ -29,17 +29,13 @@ from .contracts import (
 META_FIELDS = ("difficulty", "reason", "evidence_url", "assisted_by")
 
 
-def title_fingerprint(title):
-    return hashlib.sha1(normalize_title(title).encode("utf-8")).hexdigest()[:12]
-
-
 def fingerprint_index(table):
     index = {}
     for paper, key, title in zip(*(table[col].to_pylist() for col in ("arxiv_id", "citation_key", "title"))):
         entry = normalize_arxiv_id(paper), key
         if entry[0] is None or entry in index:
             raise ValueError(f"[bibtex] invalid or duplicate key {entry}")
-        index[entry] = title_fingerprint(title)
+        index[entry] = {title_fingerprint(title), legacy_title_fingerprint(title)}
     return index
 
 
@@ -63,7 +59,8 @@ def canonical_table(name, table):
             idx = table.schema.get_field_index(name_id)
             values = pa.array((canonical[v] for v in raw.to_pylist()), type=raw.type)
             result = result.set_column(idx, table.schema.field(idx), values)
-    validate_table(name, result)
+    if result is not table:
+        validate_table(name, result)
     return result
 
 
@@ -176,8 +173,10 @@ def load_manual_labels(
                 member = (raw["member_id"] or "").strip()
                 key = normalize_arxiv_id(raw["arxiv_id"]), raw["citation_key"]
                 fingerprint = (raw.get("title_fingerprint") or "").strip()
-                if fingerprint and fingerprints.get(key) != fingerprint:
+                if fingerprint and fingerprint not in fingerprints.get(key, set()):
                     raise ValueError(f"[bibtex] {key}: missing bibtex or mismatched title_fingerprint")
+                if bibtex is not None and (truth or member) and not fingerprint:
+                    raise ValueError(f"[bibtex] {key}: title_fingerprint required for reviewed label")
                 info = {f: (raw.get(f) or "").strip() for f in META_FIELDS}
                 if info["difficulty"] not in ("", "easy", "hard"):
                     raise ValueError(f"[labels] {key}: invalid difficulty")
@@ -312,7 +311,7 @@ def _rule_matches(pairs, selected, title_threshold):
         raise ValueError("[pairs] missing auto rule features")
     groups = defaultdict(list)
     rule_columns = required | {"title_exact_match", "auto_multiple_ids", "auto_id_conflict",
-                               "auto_title_exact_match", "auto_author_signal"}
+                               "auto_title_exact_match", "auto_author_signal", "auto_id_match"}
     columns = [*KEYS["pairs"], *sorted(rule_columns.intersection(pairs.column_names))]
     for values in column_rows(pairs, columns):
         paper, key = values[:2]
@@ -321,7 +320,7 @@ def _rule_matches(pairs, selected, title_threshold):
     for (paper, key), candidates in sorted(groups.items()):
         if any(r.get('auto_multiple_ids') is True for r in candidates):
             continue
-        matches = [r for r in candidates if r["arxiv_id_match"] is True]
+        matches = [r for r in candidates if r.get("auto_id_match", r["arxiv_id_match"]) is True]
         # Multiple exact ID hits remain ambiguous, even if text favors one.
         if len(matches) > 1:
             continue

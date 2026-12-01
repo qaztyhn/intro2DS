@@ -1,6 +1,6 @@
 """Contract dùng chung của Milestone 3, bản 6 (nguồn chân lý; thay v4 và bản 2).
 
-Chạy `python m3_contracts.py` để tự kiểm thử: schema, khóa, sổ đăng ký manual/auto, nhãn, quota,
+Chạy `python -m m3.src.contracts` để tự kiểm thử: schema, khóa, sổ đăng ký manual/auto, nhãn, quota,
 thiết kế chia tập, MRR@5 (có tách manual/auto) và chuẩn hóa ID.
 Quyết định bám theo phản hồi của thầy (QA Replies) và M3 Contract v6 (tài liệu đi kèm).
 """

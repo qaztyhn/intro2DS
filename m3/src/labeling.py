@@ -40,11 +40,26 @@ def file_checksums(paths):
     return result
 
 
-def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, auto_strategy=None):
+def _check_pairing_manifest(path, pairs_path):
+    """Reject known masked inputs and verify the pairing checksum when supplied."""
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    fraction = manifest.get("mask_fraction")
+    if not isinstance(fraction, (int, float)) or isinstance(fraction, bool) or fraction != 0:
+        raise ValueError(f"[pairing manifest] expected mask_fraction=0, got {fraction!r}")
+    expected = manifest.get("output_sha256", {}).get("pairs.parquet")
+    if not expected or file_checksums([pairs_path])[str(pairs_path.resolve())] != expected:
+        raise ValueError("[pairing manifest] missing or mismatched pairs.parquet checksum")
+
+
+def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, auto_strategy=None,
+                 pairing_manifest=None):
     """Write one atomic, independently inspectable TV2 run from TV1's tables."""
     source, output = Path(input_dir), Path(output_dir)
     if os.path.lexists(output):
         raise FileExistsError(output)
+    manifest_path = Path(pairing_manifest) if pairing_manifest is not None else source / "manifest.json"
+    if pairing_manifest is not None or manifest_path.exists():
+        _check_pairing_manifest(manifest_path, source / "pairs.parquet")
     names = (
         "assignments",
         "manual_publications",
@@ -63,6 +78,8 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
     if bibtex is not None:
         bibtex = Path(bibtex)
         paths.extend(sorted(bibtex.rglob("*.parquet")) if bibtex.is_dir() else [bibtex])
+    if manifest_path.exists():
+        paths.append(manifest_path)
     checksums = file_checksums(paths)
     tables = {
         name: canonical_table(name, pq.read_table(source / f"{name}.parquet"))
@@ -211,6 +228,7 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
             seed=seed,
             commit=git_commit(),
             rule="auto_rule_v2",
+            pairing_manifest_verified=manifest_path.exists(),
             labels=len(labels),
             auto_entry_audit={"entries": len(auto_audit), **{
                 status: sum(row['status'] == status for row in auto_audit)
@@ -254,6 +272,7 @@ def main(argv=None):
     run.add_argument("--output-dir", required=True, type=Path)
     run.add_argument("--auto-strategy", choices=("random", "match_rate"))
     run.add_argument("--bibtex", type=Path)
+    run.add_argument("--pairing-manifest", type=Path, help="Original unmasked pairing manifest (if separate)")
     run.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args(argv)
     if args.command == "packet":
@@ -271,7 +290,7 @@ def main(argv=None):
         input_dir=args.input_dir,
         manual_csvs=args.manual_csv,
         output_dir=args.output_dir,
-        seed=args.seed, bibtex=args.bibtex, auto_strategy=args.auto_strategy,
+        seed=args.seed, bibtex=args.bibtex, auto_strategy=args.auto_strategy, pairing_manifest=args.pairing_manifest,
     )
     print(json.dumps(result, indent=2))
     return 0 if result["complete"] else 2

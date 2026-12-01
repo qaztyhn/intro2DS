@@ -47,7 +47,7 @@ python -m m3.src.labeling run \
   --output-dir /data/m3/tv2-run-001 --seed 2026
 ```
 
-Packets include a 12-digit SHA-1 prefix of the normalized entry title. Supply the current BibTeX for fingerprint verification. Older CSVs without fingerprints are accepted. Optional columns record difficulty (easy/hard), reason, evidence_url and assisted_by.
+Packets include a 12-digit SHA-1 prefix of the normalized entry title. Supply the current BibTeX for fingerprint verification. Reviewed rows require a fingerprint when `--bibtex` is supplied. New fingerprints use frozen NFKD/casefold/alphanumeric SHA-1 v2, independent of feature normalization; the immediately preceding v1 algorithm is accepted for migration. Older packets that fail both checks require human verification and regeneration, not removing the column. Optional columns record difficulty (easy/hard), reason, evidence_url and assisted_by.
 
 The command writes `auto_entry_audit.csv` (one diagnostic row per query in the auto registry: `matched`, `abstained`, or `no_candidates`), `label_meta.csv`, `labels.parquet`, `auto_rule_report.json`, `coverage_by_paper.csv`, `quota_report.json` and `manifest.json`. Complete runs also write `splits.parquet`. Incomplete quotas produce a diagnostic run with exit status 2 and a specific quota report. Invalid labels or input schemas fail before publication of a run. A new output directory is required. Inputs are hashed before and after processing. Output files have hashes, seed and commit provenance in the manifest.
 
@@ -110,3 +110,5 @@ uses the supplied registry as before. The manifest records the strategy and sele
 Match-rate selection favors papers on which the rule can produce labels.
 
 **Publication output:** TV2 and TV3 require a destination that does not exist (an empty existing directory is rejected). Staging is renamed directly to the new path on success. Do not run two writers against the same output path.
+
+Supply the original unmasked pairing manifest in the input directory or via `--pairing-manifest`; the runner rejects nonzero mask fractions and mismatched pair checksums. Legacy runs without a manifest are marked unverified. Auto rule diagnostics use the original ID signal and remain excluded from model features. Auto split prefers papers with at least 10 confirmed labels, then papers with fewer labels, and finally unlabeled papers if needed. Report match-rate selection bias: rule-selected auto papers are easier and the same rule creates their pseudo-ground-truth; auto MRR is not independent accuracy or a guaranteed mathematical upper bound.

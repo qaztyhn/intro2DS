@@ -1,6 +1,7 @@
 """Deterministic publication-level splits, balanced by member and registry pool."""
 
 import random
+from collections import Counter
 
 import pyarrow as pa
 
@@ -45,7 +46,8 @@ def split_publications(
                 )
         tables.append(table)
     labels = pa.concat_tables(tables)
-    labeled = set(labels["arxiv_id"].to_pylist())
+    label_counts = Counter(labels["arxiv_id"].to_pylist())
+    labeled = set(label_counts)
     quotas = (test_per_pool_per_member, valid_per_pool_per_member)
     if any(type(q) is not int or q < 0 for q in quotas):
         raise ValueError("[splits] quotas must be nonnegative integers")
@@ -60,6 +62,9 @@ def split_publications(
             eligible = sorted(set(papers) & labeled)
             required = sum(quotas)
             rng.shuffle(eligible)
+            if source == "auto":
+                # Prefer robust evaluation papers; random within the >=10 tier.
+                eligible.sort(key=lambda a: (label_counts[a] >= 10, min(label_counts[a], 10)), reverse=True)
             if source == "auto" and len(eligible) < required:
                 unmatched = sorted(set(papers) - labeled)
                 rng.shuffle(unmatched)

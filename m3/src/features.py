@@ -48,7 +48,8 @@ EXTRA_FEATURES = [
 RULE_FEATURES = [pa.field('auto_author_signal', pa.string()),
                  pa.field('auto_title_exact_match', pa.bool_()),
                  pa.field('auto_id_conflict', pa.bool_()),
-                 pa.field('auto_multiple_ids', pa.bool_())]
+                 pa.field('auto_multiple_ids', pa.bool_()),
+                 pa.field('auto_id_match', pa.bool_())]
 PAIR_SCHEMA = pa.schema(list(SCHEMAS['pairs']) + EXTRA_FEATURES + RULE_FEATURES)
 # Rule diagnostics are categorical and must not enter the numeric ranker.
 FEATURE_NAMES = [field.name for field in list(SCHEMAS['pairs'])[3:] + EXTRA_FEATURES]
@@ -68,8 +69,8 @@ _ACCENTS = {'\'': '\u0301', '`': '\u0300', '"': '\u0308', '^': '\u0302',
 _ACCENT_RE = re.compile(r"\\(['`\"^~=.]|[cvuHrkbd](?![A-Za-z]))\s*\{?([A-Za-z])\}?")
 _LATEX_LETTERS = {'ae': 'ae', 'AE': 'AE', 'oe': 'oe', 'OE': 'OE', 'ss': 'ss',
                   'o': 'o', 'O': 'O', 'l': 'l', 'L': 'L', 'i': 'i', 'j': 'j'}
-_FORMAT_RE = re.compile(r'\\(?:textbf|textit|texttt|textsc|emph|mathrm|mathbf|mathit|operatorname|protect|bfseries|itshape)\b')
-MARKUP_TAG = re.compile(r'</?[A-Za-z][^>]*>')
+_FORMAT_RE = re.compile(r'\\(?:textbf|textit|texttt|textsc|emph|mathrm|mathbf|mathit|operatorname|protect|bfseries|itshape|mathcal|mathbb|mathsf|mathfrak|mathscr|boldsymbol|textrm|textsf|textnormal|text|rm|bf|it|cal)\b')
+MARKUP_TAG = re.compile(r'</?(?:mml:[\w.-]+|math|i|b|em|strong|sub|sup|sc|scp|span|inf|italic|bold|tex-math)(?:\s[^>]*)?/?>', re.I)
 PREAMBLE_COMMAND = re.compile(r'\\(?:documentclass|usepackage)\b')
 _PREAMBLE = re.compile(PREAMBLE_COMMAND.pattern + r'\s*(?:\[[^\]]*\]\s*)?\{[^{}]*\}'
                        r'|\\(?:begin|end)\s*\{document\}')
@@ -336,6 +337,7 @@ def _features(e, r, ids, ref_id, rule_ids=None):
                               and (ya is None or yb is None or abs(ya-yb) <= 1)
                               else None,
         'auto_title_exact_match': a == b if a and b else None,
+        'auto_id_match': ref_id in rule_ids if rule_ids else None,
         'auto_id_conflict': bool(rule_ids and ref_id not in rule_ids),
         'auto_multiple_ids': len(rule_ids or ()) > 1,
     }
