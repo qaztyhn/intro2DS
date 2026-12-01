@@ -36,4 +36,4 @@ Trong ablation, mọi đặc trưng tương đối có tên chứa `title` thu�
 python -m m3.src.tools.feature_analysis --pairs pairs.parquet --labels labels.parquet --splits splits.parquet
 ```
 
-Công cụ chỉ xét entry có nhãn của paper train. Cặp dương trùng ground truth, mọi ứng viên khác của cùng entry là cặp âm. JSON ghi mean/median từng lớp, tỷ lệ thiếu trên toàn bộ cặp và AUC lấy giá trị lớn hơn làm điểm dương (do đó hiệu năm hoặc gap nhỏ có thể cho AUC dưới 0,5). Bỏ giá trị thiếu khi tính mean, median và AUC. AUC null khi thiếu một lớp. Số liệu corpus cho poster: **&lt;điền sau khi chạy&gt;**.
+Công cụ kiểm tra mỗi paper chỉ thuộc một partition, rồi chỉ xét entry có nhãn của paper train. Nhãn trùng khóa hoặc ground truth thiếu trong tập ứng viên làm lệnh dừng trước khi tính AUC. Cặp dương trùng ground truth, mọi ứng viên khác của cùng entry là cặp âm. JSON ghi mean/median từng lớp, tỷ lệ thiếu trên toàn bộ cặp và AUC lấy giá trị lớn hơn làm điểm dương (do đó hiệu năm hoặc gap nhỏ có thể cho AUC dưới 0,5). Bỏ giá trị thiếu khi tính mean, median và AUC. AUC null khi thiếu một lớp. Số liệu corpus cho poster: **&lt;điền sau khi chạy&gt;**.
