@@ -5,11 +5,11 @@ import argparse
 import csv
 import hashlib
 import json
-import subprocess
 from pathlib import Path
 
 from .contracts import MaskConfig, normalize_arxiv_id
 from .features import FEATURE_NAMES, prepare_pairs
+from .provenance import git_commit, git_dirty
 
 
 def sha256(path):
@@ -42,12 +42,7 @@ def read_ids(path):
 
 
 def git_info():
-    try:
-        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-        dirty = bool(subprocess.check_output(['git', 'status', '--porcelain'], text=True).strip())
-        return {'commit': head, 'git_dirty': dirty}
-    except (OSError, subprocess.CalledProcessError):
-        return {'commit': None, 'git_dirty': None}
+    return {'commit': git_commit(), 'git_dirty': git_dirty()}
 
 
 def main(argv=None):

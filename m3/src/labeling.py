@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 
 import pyarrow as pa
@@ -25,6 +24,7 @@ from .labels import (
     write_labeling_packet,
 )
 from .splits import split_publications
+from .provenance import git_commit, git_dirty
 
 
 def file_checksums(paths):
@@ -168,22 +168,15 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026):
             writer.writerows(coverage)
         if checksums != file_checksums(paths):
             raise ValueError("Input files changed during labeling")
-        commit = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], text=True
-        ).strip()
         manifest = dict(
             run_id=output.name,
             seed=seed,
-            commit=commit,
-                rule="auto_rule_v2",
+            commit=git_commit(),
+            rule="auto_rule_v2",
             labels=len(labels),
             selected_papers=len(selected),
             complete=splits is not None,
-            git_dirty=bool(
-                subprocess.check_output(
-                    ["git", "status", "--porcelain"], text=True
-                ).strip()
-            ),
+            git_dirty=git_dirty(),
             output_sha256={
                 Path(k).name: v
                 for k, v in file_checksums(sorted(staging.iterdir())).items()

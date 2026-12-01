@@ -31,8 +31,9 @@ import pyarrow.parquet as pq
 
 from .contracts import validate_table
 from .evaluate import evaluate_mrr_at_5
-from .experiments import _Context, _git_commit, _versions, run_experiments
+from .experiments import _Context, _versions, run_experiments
 from .model import fit_ranker, predict_top5
+from .provenance import git_commit, git_dirty
 
 INPUT_TABLES = ("pairs", "labels", "splits", "queries")
 SCOPES = ("all_entries", "labeled_only")
@@ -182,7 +183,7 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
             "predictions": {"rows": preds.num_rows, "scope": scope, "papers_in_queries_not_in_splits": dropped},
             "inputs": {n: {"path": str(p), "rows": tables[n].num_rows} for n, p in input_paths.items()},
             "masked_pairs_levels": sorted(masked) if masked else None,
-            "commit": _git_commit(), "versions": _versions()}
+            "commit": git_commit(), "git_dirty": git_dirty(), "versions": _versions()}
         _dump(stage / "metrics.json", metrics)
 
         final_files = {n: out_dir / n for n in ("predictions.parquet", "metrics.json", "experiments.json")}

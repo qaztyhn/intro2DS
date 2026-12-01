@@ -240,10 +240,8 @@ def test_splits_and_audit():
     assert all(r["coverage"] == 1 for r in coverage)
 
 
-def test_runner_complete_and_pending(tmp_path):
-    import json
+def write_runner_inputs(tmp_path):
     import pyarrow.parquet as pq
-    from m3.src.labeling import run_labeling
 
     data = toy_design(n_members=1, n_manual=5, n_auto=3)
     manual_rows = []
@@ -287,6 +285,15 @@ def test_runner_complete_and_pending(tmp_path):
         writer = csv.DictWriter(stream, fieldnames=manual_rows[0])
         writer.writeheader()
         writer.writerows(manual_rows)
+    return inputs, path
+
+
+def test_runner_complete_and_pending(tmp_path):
+    import json
+    import pyarrow.parquet as pq
+    from m3.src.labeling import run_labeling
+
+    inputs, path = write_runner_inputs(tmp_path)
     result = run_labeling(
         input_dir=inputs, manual_csvs=[path], output_dir=tmp_path / "complete"
     )

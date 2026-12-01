@@ -8,7 +8,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -18,6 +17,7 @@ import yaml
 
 from m3.src.contracts import SCHEMAS
 from m3.src.export import DatasetInputs, check_dataset, export_dataset
+from m3.src.provenance import git_commit, git_dirty
 
 # ---------------------------------------------------------------- tiện ích chung
 def load_config(path) -> dict:
@@ -49,14 +49,6 @@ def find_table(base: Path, name: str) -> Path:
     raise FileNotFoundError(f"Thiếu bảng '{name}' trong {base} (file {name}.parquet hoặc thư mục {name}/)")
 
 
-def git_commit() -> str:
-    try:
-        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
-                              check=True).stdout.strip()
-    except Exception:
-        return "unknown"
-
-
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -73,7 +65,7 @@ def write_manifest(path: Path, *, stage: str, seed: int, run_id: str, files_root
                       "rows": pq.ParquetFile(f).metadata.num_rows,
                       "sha256": sha256_file(f)})
     manifest = {"stage": stage, "seed": seed, "run_id": run_id, "commit": git_commit(),
-                "files": files, **extra}
+                "git_dirty": git_dirty(), "files": files, **extra}
     path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
     return manifest
 

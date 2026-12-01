@@ -20,7 +20,6 @@ import datetime as dt
 import json
 import os
 import platform
-import subprocess
 import tempfile
 import warnings
 from pathlib import Path
@@ -34,6 +33,7 @@ import sklearn
 from .contracts import MrrResult, make_table, validate_table
 from .evaluate import evaluate_mrr_at_5, per_entry_reciprocal_rank
 from .model import KEY_COLUMNS, RULE_DIAGNOSTIC_PREFIX, TOP_K, fit_ranker, predict_top5
+from .provenance import git_commit as _git_commit
 
 N_BOOT = 1000
 LR_GRID = [{"C": c} for c in (0.01, 0.1, 1, 10)]
@@ -79,15 +79,6 @@ def bootstrap_ci(scores, seed: int, n_boot: int = N_BOOT) -> dict | None:
     means = arr[rng.integers(0, arr.size, size=(n_boot, arr.size))].mean(axis=1)
     lo, hi = np.percentile(means, [2.5, 97.5])
     return {"low": float(lo), "high": float(hi), "n_boot": n_boot, "level": 0.95}
-
-
-def _git_commit() -> str | None:
-    try:
-        out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent, capture_output=True,
-                             text=True, timeout=10, check=True)
-        return out.stdout.strip() or None
-    except (OSError, subprocess.SubprocessError):
-        return None
 
 
 def _versions() -> dict:
