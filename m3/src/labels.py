@@ -15,6 +15,7 @@ from .fingerprint import title_fingerprint, legacy_title_fingerprint
 from .contracts import (
     KEYS,
     MIN_AUTO_EVAL_LABELS,
+    validate_min_auto_labels,
     column_rows,
     USABLE_CRAWL,
     auto_quota,
@@ -269,14 +270,16 @@ def _wilson_lower(hits, total):
     return (p + z*z/(2*total) - z*math.sqrt(p*(1-p)/total + z*z/(4*total*total))) / (1 + z*z/total)
 
 
-def select_auto_from_counts(eligible, totals, hits, count, *, min_eval_papers=0):
+def select_auto_from_counts(eligible, totals, hits, count, *, min_eval_papers=0,
+                            min_auto_labels=MIN_AUTO_EVAL_LABELS):
     """Reserve evaluation-quality papers, rank by conservative rate, keep quota."""
-    ready = [p for p in eligible if hits.get(p, 0) >= MIN_AUTO_EVAL_LABELS]
+    validate_min_auto_labels(min_auto_labels)
+    ready = [p for p in eligible if hits.get(p, 0) >= min_auto_labels]
     if len(ready) < min_eval_papers:
-        raise ValueError(f"[auto selection] need {min_eval_papers} papers with >= {MIN_AUTO_EVAL_LABELS} "
+        raise ValueError(f"[auto selection] need {min_eval_papers} papers with >= {min_auto_labels} "
                          f"matches, got {len(ready)}, missing {min_eval_papers-len(ready)}")
     return sorted(eligible, key=lambda p: (
-        hits.get(p, 0) < MIN_AUTO_EVAL_LABELS,
+        hits.get(p, 0) < min_auto_labels,
         -_wilson_lower(hits.get(p, 0), totals[p]), -hits.get(p, 0), p))[:count]
 
 
@@ -292,7 +295,9 @@ def choose_auto_publications(
     manual_publications,
     strategy="random",
     min_papers=0,
+    min_auto_labels=MIN_AUTO_EVAL_LABELS,
 ):
+    validate_min_auto_labels(min_auto_labels)
     assigned = set(normalize_publications(assigned_publication_ids))
     manual = canonical_table("manual_publications", manual_publications)
     labels = canonical_table("labels", manual_labels)
@@ -319,7 +324,8 @@ def choose_auto_publications(
         raise ValueError(f"Unknown auto selection strategy {strategy!r}")
     totals = Counter(paper for paper, _ in keys)
     hits = Counter(paper for paper, _, _ in _rule_matches(pairs, set(eligible), title_threshold=0.95))
-    return select_auto_from_counts(eligible, totals, hits, count, min_eval_papers=min_papers)
+    return select_auto_from_counts(eligible, totals, hits, count, min_eval_papers=min_papers,
+                                   min_auto_labels=min_auto_labels)
 
 
 def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_threshold):

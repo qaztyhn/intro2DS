@@ -14,7 +14,7 @@ import pyarrow.dataset as ds
 from collections import Counter
 import pyarrow.parquet as pq
 
-from .contracts import auto_quota, make_table, validate_labels, validate_registry
+from .contracts import MIN_AUTO_EVAL_LABELS, validate_min_auto_labels, auto_quota, make_table, validate_labels, validate_registry
 from .labels import (
     META_FIELDS,
     AUTO_RULE_VERSION,
@@ -58,8 +58,9 @@ def _check_pairing_manifest(path, pairs_path):
 
 
 def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, auto_strategy=None,
-                 pairing_manifest=None, allow_no_manifest=False):
+                 pairing_manifest=None, allow_no_manifest=False, min_auto_eval_labels=MIN_AUTO_EVAL_LABELS):
     """Write one atomic, independently inspectable TV2 run from TV1's tables."""
+    validate_min_auto_labels(min_auto_eval_labels)
     source, output = Path(input_dir), Path(output_dir)
     if os.path.lexists(output):
         raise FileExistsError(output)
@@ -143,7 +144,8 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
             if len(candidates) < count:
                 raise ValueError(f"[quota] {member}: need {count}, eligible {len(candidates)}")
             selection.extend(dict(arxiv_id=a, member_id=member) for a in
-                             select_auto_from_counts(candidates, totals, hits, count, min_eval_papers=2))
+                             select_auto_from_counts(candidates, totals, hits, count, min_eval_papers=2,
+                                                     min_auto_labels=min_auto_eval_labels))
         tables["auto_publications"] = make_table("auto_publications", selection)
         selected = sorted(manual_ids | {r["arxiv_id"] for r in selection})
         tables["pairs"] = canonical_table("pairs", ds.dataset(source / "pairs.parquet", format="parquet").to_table(
@@ -163,7 +165,8 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
                         if m == member]
             selected_ids = choose_auto_publications(
                 **context, assigned_publication_ids=assigned, manual_labels=manual_labels,
-                manual_publications=manual, fraction=0.10, seed=seed, strategy=auto_strategy, min_papers=2)
+                manual_publications=manual, fraction=0.10, seed=seed, strategy=auto_strategy, min_papers=2,
+                min_auto_labels=min_auto_eval_labels)
             selection.extend(dict(arxiv_id=a, member_id=member) for a in selected_ids)
         auto = make_table("auto_publications", selection)
     validate_registry(assignments, manual, auto)
@@ -237,6 +240,7 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
                 manual_publications=manual,
                 auto_publications=auto,
                 seed=seed,
+                min_auto_labels=min_auto_eval_labels,
             )
         except ValueError as exc:
             split_error = str(exc)
@@ -292,6 +296,7 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
             raise ValueError("Input files changed during labeling")
         manifest = dict(
             run_id=output.name,
+            min_auto_eval_labels=min_auto_eval_labels,
             seed=seed,
             commit=git_commit(),
             rule=AUTO_RULE_VERSION,
@@ -344,6 +349,7 @@ def main(argv=None):
     run.add_argument("--bibtex", type=Path)
     run.add_argument("--pairing-manifest", type=Path, help="Original unmasked pairing manifest (if separate)")
     run.add_argument("--allow-no-manifest", action="store_true", help="Explicitly permit missing manifest; provenance unverified")
+    run.add_argument("--min-auto-eval-labels", type=int, default=MIN_AUTO_EVAL_LABELS)
     run.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args(argv)
     if args.command == "packet":
@@ -362,7 +368,7 @@ def main(argv=None):
         manual_csvs=args.manual_csv,
         output_dir=args.output_dir,
         seed=args.seed, bibtex=args.bibtex, auto_strategy=args.auto_strategy, pairing_manifest=args.pairing_manifest,
-        allow_no_manifest=args.allow_no_manifest,
+        allow_no_manifest=args.allow_no_manifest, min_auto_eval_labels=args.min_auto_eval_labels,
     )
     print(json.dumps(result, indent=2))
     return 0 if result["complete"] else 2

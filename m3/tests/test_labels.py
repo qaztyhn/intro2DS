@@ -653,3 +653,18 @@ def test_match_rate_prefers_eval_quality_and_penalizes_tiny_samples():
     hits["c"] = 9
     with pytest.raises(ValueError, match="missing 1"):
         select_auto_from_counts(papers, totals, hits, 2, min_eval_papers=2)
+    assert select_auto_from_counts(papers, totals, hits, 2, min_eval_papers=2, min_auto_labels=8) == ["b", "d"]
+
+
+def test_configurable_auto_evaluation_floor(tmp_path):
+    from m3.src.labeling import run_labeling
+
+    inputs, gold = write_runner_inputs(tmp_path)
+    args = dict(input_dir=inputs, manual_csvs=[gold], auto_strategy="match_rate")
+    with pytest.raises(ValueError, match="need 2 papers"):
+        run_labeling(**args, output_dir=tmp_path / "short", min_auto_eval_labels=11)
+    for invalid in [0, True, 1.5]:
+        with pytest.raises(ValueError, match=">= 1"):
+            run_labeling(**args, output_dir=tmp_path / "invalid", min_auto_eval_labels=invalid)
+    result = run_labeling(**args, output_dir=tmp_path / "ok", min_auto_eval_labels=2)
+    assert result["complete"] and result["min_auto_eval_labels"] == 2

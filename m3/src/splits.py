@@ -9,6 +9,7 @@ from .contracts import (
     make_table,
     MIN_AUTO_EVAL_LABELS,
     validate_registry,
+    validate_min_auto_labels,
     validate_splits,
     validate_split_design,
 )
@@ -23,9 +24,11 @@ def split_publications(
     valid_per_pool_per_member=1,
     test_per_pool_per_member=1,
     seed=2026,
+    min_auto_labels=MIN_AUTO_EVAL_LABELS,
     manual_publications,
     auto_publications,
 ):
+    validate_min_auto_labels(min_auto_labels)
     assignments = canonical_table("assignments", owners)
     manual = canonical_table("manual_publications", manual_publications)
     auto = canonical_table("auto_publications", auto_publications)
@@ -59,7 +62,7 @@ def split_publications(
             papers = sorted(
                 r["arxiv_id"] for r in registry.to_pylist() if r["member_id"] == member
             )
-            minimum = MIN_AUTO_EVAL_LABELS if source == "auto" else 1
+            minimum = min_auto_labels if source == "auto" else 1
             eligible = [a for a in papers if label_counts[a] >= minimum]
             required = sum(quotas)
             if len(eligible) < required:
@@ -75,7 +78,7 @@ def split_publications(
     result = make_table(
         "splits", [dict(arxiv_id=a, partition=p) for a, p in sorted(partitions.items())]
     )
-    validate_splits(result, labels, manual, auto)
+    validate_splits(result, labels, manual, auto, min_auto_labels=min_auto_labels)
     validate_split_design(
         result,
         manual,

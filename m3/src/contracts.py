@@ -233,11 +233,15 @@ def _check_registered_splits(splits, registered):
 MIN_AUTO_EVAL_LABELS = 10
 
 
+def validate_min_auto_labels(min_auto_labels):
+    if type(min_auto_labels) is not int or min_auto_labels < 1:
+        raise ValueError("[splits] min_auto_labels must be >= 1")
+
+
 def validate_splits(splits: pa.Table, labels: pa.Table, manual: pa.Table, auto: pa.Table, *,
                     min_auto_labels: int = MIN_AUTO_EVAL_LABELS) -> None:
     """Evaluation papers must have labels; auto requires the group quality floor (default 10)."""
-    if type(min_auto_labels) is not int or min_auto_labels < 1:
-        raise ValueError("[splits] min_auto_labels must be >= 1")
+    validate_min_auto_labels(min_auto_labels)
     validate_table("labels", labels)
     man = {r["arxiv_id"] for r in manual.to_pylist()}
     aut = {r["arxiv_id"] for r in auto.to_pylist()}
