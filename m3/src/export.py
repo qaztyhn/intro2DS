@@ -143,8 +143,39 @@ def _write_shards(table: pa.Table, schema: pa.Schema, out: Path, rows_per_shard:
 def _dataset_card() -> str:
     cfgs = "\n".join(
         f"- config_name: {t}\n  data_files:\n  - split: train\n    path: data/{t}/*.parquet" for t in HF_TABLES)
-    return f"---\nconfigs:\n{cfgs}\n---\n\n# arXiv reference matching dataset\n\n" \
-           "Sharded Parquet tables: " + ", ".join(HF_TABLES) + ".\n"
+    return f"""---
+configs:
+{cfgs}
+---
+
+# arXiv reference matching dataset
+
+Member: &lt;điền sau khi chạy&gt;. Assigned arXiv ID range: &lt;điền sau khi chạy&gt;.
+This export contains the citing publications assigned to one member.
+
+| Configuration | Contents |
+| --- | --- |
+| papers | Metadata for citing publications |
+| references | Candidate cited papers for each citing paper |
+| elements | Parsed document elements |
+| hierarchy | Parent–child relationships between elements |
+| bibtex | Bibliography entries keyed by citing paper and citation key |
+| predictions | Entry ground truth when available, partition and ranked candidate IDs |
+
+The Hugging Face loader exposes each table under its train split. In predictions, the
+partition column records the shared group split by citing paper: train for fitting,
+valid for reporting, test for held-out evaluation. Predictions on train papers are in-sample.
+
+A null groundtruth_arxiv_id marks an unlabeled entry. cand_1 through cand_5 list the
+top five in ranking order. Each non-null ID belongs to that citing paper's references.
+Remaining slots are null when fewer than five candidates are available.
+
+Manual labels record reviewed entry–reference matches. Automatic labels use auto_rule_v2:
+a unique explicit arXiv ID hit takes priority, followed by conservative title, author
+and year rules. Ambiguous matches receive no label.
+
+Reference metadata source: [Semantic Scholar Academic Graph](https://www.semanticscholar.org/product/api).
+"""
 
 
 def export_dataset(inputs: DatasetInputs, *, output_dir, publication_ids,

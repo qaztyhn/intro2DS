@@ -241,7 +241,7 @@ def _handoff(out_dir, files, rows, hashes, input_paths, input_hashes, tables, se
               "(kiểm tra trong `m3/tests/test_run_tv3.py`). `experiments.json` chỉ khác ở `metadata.run_at`.", "",
               "## Danh sách kiểm thử T3-x", "", "| Mã | Nội dung | File test |", "|---|---|---|"]
     lines += [f"| {c} | {d} | `{f}` |" for c, d, f in T3_TESTS]
-    lines += ["", "Kết quả `pytest m3/tests -q` cho lần bàn giao này: TODO (chạy và dán output thật khi bàn giao).", ""]
+    lines += ["", "Lệnh kiểm thử bàn giao: `python -m pytest m3/tests -q`.", ""]
     return "\n".join(lines)
 
 

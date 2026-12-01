@@ -117,6 +117,7 @@ def test_handoff_has_paths_rows_sha256_and_checklist(full_run):
     assert "predictions_scope: `all_entries`" in text and f"seed: `{SEED}`" in text
     for code in ("T3-1", "T3-2", "T3-3", "T3-4", "T3-5", "T3-6", "T3-7", "T3-8", "Tích hợp"):
         assert f"| {code} |" in text
+    assert "python -m pytest m3/tests -q" in text and "TODO" not in text
     assert sha(inp / "pairs.parquet") in text
 
 

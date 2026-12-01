@@ -121,3 +121,60 @@ Fresh M1 crawls preserve original text assets and derive `.bib`/`.tex` inputs
 for M2, with a per-version filtering/conversion audit. See
 [source preservation and retry](m1/docs/SOURCE_RECOVERY.md) for fresh member
 configs and selective offline recovery. Existing corpora are not overwritten.
+
+## Milestone 3 — Matching
+
+M3 xếp hạng references của mỗi paper cho từng entry BibTeX, đánh giá MRR@5 và xuất dataset theo thành viên. Cài môi trường bằng `python -m pip install -r m3/src/requirements.txt`. Mã xử lý và CLI trong `m3/src/`, công cụ phân tích trong `m3/src/tools/`, cấu hình đường dẫn và thành viên trong `m3/configs/`, kiểm thử trong `m3/tests/`. Xem [đặc trưng](m3/docs/FEATURES.md), [gán nhãn](m3/docs/LABELS.md) và [thí nghiệm](m3/docs/EXPERIMENTS.md).
+
+### Thứ tự chạy
+
+1. Tạo catalog cho toàn bộ ID được giao từ M1 và BibTeX M2. Ví dụ gọi API Python:
+
+   ```python
+   from pathlib import Path
+   from m3.src.inputs import prepare_catalog
+
+   prepare_catalog(m1_runs=["/data/m1/run"], consolidation_plan=None,
+                   bibtex_path="/data/m2/bibtex.parquet",
+                   publication_ids=Path("/data/assigned.txt").read_text().split(),
+                   output_dir="/data/catalog")
+   ```
+
+2. Dựng pairs cho các ID matching. Biến `BIBTEX_SHA256` trong ví dụ là checksum đã xác minh của snapshot một file. Với thư mục shard, dùng `--expected-bibtex-checksums` cùng bảng checksum tương ứng.
+
+   ```bash
+   python -m m3.src.pairing --catalog-dir /data/catalog --bibtex-path /data/m2/bibtex.parquet --ids-file /data/matching.txt --expected-bibtex-sha256 "$BIBTEX_SHA256" --output-dir /data/pairing
+   ```
+
+3. Lập packet, rà các entry, rồi nhập CSV đã rà. Dùng cùng snapshot BibTeX qua các bước. Thư mục đầu vào labeling tập hợp queries, crawl_status, pairs, assignments và hai sổ đăng ký manual/auto.
+
+   ```bash
+   python -m m3.src.labeling packet --bibtex /data/m2/bibtex.parquet --references /data/catalog/references.parquet --ids-file /data/manual.txt --output-dir /data/packet
+   python -m m3.src.labeling run --input-dir /data/label-input --bibtex /data/m2/bibtex.parquet --manual-csv /data/reviewed.csv --output-dir /data/label-run
+   ```
+
+4. Tập hợp pairs, queries, labels và splits của lượt labeling hoàn tất vào thư mục đầu vào model. Huấn luyện và xuất với cấu hình đường dẫn của nhóm.
+
+   ```bash
+   python -m m3.src.run_tv3 --input /data/model-input --output /data/model-run --label-meta /data/label-run/label_meta.csv --seed 2026
+   python -m m3.src.pipeline --stage export --member 24120058 --run-id final-r1 --config m3/configs/members.yaml --labeling-dir /data/label-run --model-dir /data/model-run
+   ```
+
+### Quyết định theo Q&A của thầy
+
+- **STT 4, câu 1–2.** Entry không có reference đúng không có hàng nhãn và không vào mẫu số |Q| của MRR. Áp dụng giải đáp này cho câu “all-negative row” còn trên đề web.
+- **STT 4, câu 3.** Mỗi thành viên đóng góp một paper manual và một paper auto cho test, và một paper mỗi pool cho valid. Gộp các paper của cả nhóm trong từng partition.
+- **STT 2, 5, 9.** Mỗi thành viên nộp dataset Hugging Face riêng trong dải ID được giao. Cột partition lấy từ split chung.
+- **STT 7.** Thí nghiệm che ID là kết quả phụ.
+
+### Nguồn gốc nhãn
+
+- Ai gán nhãn cho từng dải ID? **&lt;điền sau khi chạy&gt;**
+- Có công cụ hoặc agent đề xuất cặp không? Nếu có, công cụ nào và hỗ trợ bước nào? **&lt;điền sau khi chạy&gt;**
+- Ai rà từng dòng trước khi chốt? **&lt;điền sau khi chạy&gt;**
+- Tiêu chí nào phân biệt easy và hard? **&lt;điền sau khi chạy&gt;**
+- Đã dùng trang arXiv nào và đối chiếu những trường nào? **&lt;điền sau khi chạy&gt;**
+
+### Hạn chế
+
+Luật auto dùng tín hiệu giống model nên MRR trên nhãn auto có tính vòng tròn. Ưu tiên báo `test.manual`. Với test chỉ vài chục entry, các entry trong cùng paper có thể tương quan. Ưu tiên CI bootstrap theo paper và ghi số paper, số entry thực tế **&lt;điền sau khi chạy&gt;**.

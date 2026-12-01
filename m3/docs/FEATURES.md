@@ -1,0 +1,39 @@
+# Đặc trưng ghép entry với reference
+
+Mỗi dòng ứng với một entry BibTeX và một reference của cùng paper. Hai tiêu đề được chuẩn hóa chung trước khi so sánh. Ký hiệu **T** ở cột null nghĩa là ít nhất một tiêu đề rỗng sau chuẩn hóa, kể cả placeholder. Các ví dụ dưới đây minh họa công thức.
+
+| Nhóm | Đặc trưng | Công thức và mục đích | Ví dụ | Khi null |
+|---|---|---|---|---|
+| Title | `title_similarity` | RapidFuzz ratio / 100, độ giống toàn chuỗi | ab/ac → 0,5 | T |
+| Title | `title_token_set_similarity` | token_set_ratio / 100, chịu được đảo thứ tự hoặc lặp từ | red star/star red → 1 | T |
+| Title | `title_partial_similarity` | partial_ratio / 100, tìm phần khớp của tiêu đề ngắn | star/red star → 1 | T |
+| Title | `title_compact_similarity` | ratio / 100 sau khi bỏ mọi khoảng trắng, xử lý lỗi tách từ | h 0/h0 → 1 | T |
+| Title | `title_exact_match` | Hai chuỗi chuẩn hóa bằng nhau, bằng chứng khớp toàn bộ | Planck!/planck → true | T |
+| Title | `title_token_jaccard` | Số từ chung chia số từ trong hợp hai tập, đo độ phủ từ | red star/red sun → 1/3 | T |
+| Title | `title_char_ngram_similarity` | Jaccard tập trigram ký tự, chuỗi dưới 3 ký tự dùng nguyên chuỗi, đo khớp cục bộ | abcd/abce → 1/3 | T |
+| Title | `title_length_ratio` | Độ dài ngắn chia độ dài dài, nhận diện tiêu đề bị cắt | ab/abcd → 0,5 | T |
+| Title | `title_missing` | Ít nhất một tiêu đề rỗng, báo thiếu tín hiệu | placeholder/bài thật → true | Không |
+| Author | `first_author_match` | So họ đầu tiên, gợi ý tác giả chính | J Smith/Smith, John → true | Thiếu họ đầu một phía |
+| Author | `last_author_match` | So họ cuối danh sách, bổ sung so sánh tác giả đầu | [Smith, Li]/[Wu, Li] → true | Thiếu họ cuối một phía |
+| Author | `author_overlap` | Jaccard hai tập họ để nhận diện đồng tác giả | {Li, Wu}/{Li} → 0,5 | Một tập rỗng |
+| Author | `author_count_diff` | Trị tuyệt đối hiệu số tác giả, đo khác biệt quy mô nhóm | 3/1 → 2 | Thiếu danh sách hoặc có tên không xác định được họ |
+| Author | `author_missing` | Một phía không có họ dùng được | []/[Li] → true | Không |
+| Year | `year_diff` | Trị tuyệt đối hiệu năm entry và năm nộp reference, đo độ gần thời gian | 2024/2023 → 1 | Thiếu năm hợp lệ |
+| Year | `year_missing` | Một phía không có năm hợp lệ | null/2023 → true | Không |
+| ID | `arxiv_id_match` | ID ứng viên thuộc tập ID trích được từ URL, DOI arXiv hoặc journal của entry sau che | URL đúng ID → true | Tập ID trích được rỗng |
+| Relative | `title_similarity_rank` | 1 + số điểm cao hơn trong entry, đo thứ hạng | [1; 0,5; 0,5] → [1; 2; 2] | Điểm dòng null |
+| Relative | `title_similarity_gap_best` | Max điểm − điểm dòng, đo khoảng cách tới ứng viên đầu | 1 − 0,5 → 0,5 | Điểm dòng null |
+| Relative | `title_similarity_margin` | Điểm dòng − max điểm ứng viên khác, đo mức dẫn trước | hai dòng cùng đầu → 0 | Dòng hoặc mọi đối thủ thiếu điểm, kể cả không có đối thủ |
+| Relative | `title_similarity_z` | (Điểm − trung bình) / độ lệch chuẩn tổng thể của điểm hợp lệ trong entry | [0; 1] → [−1; 1] | Thiếu điểm dòng, dưới hai điểm hoặc độ lệch chuẩn bằng 0 |
+| Relative | `title_compact_gap_best` | Max compact − compact dòng, đo khoảng cách sau khi bỏ khoảng trắng | 0,9 − 0,8 → 0,1 | Compact dòng null |
+| Other | `candidate_count` | Số reference ứng viên của paper sau khử trùng ID, thể hiện kích thước tập xếp hạng | 3 reference → 3 trên mỗi dòng | Không trên dòng đã sinh |
+
+Trong ablation, mọi đặc trưng tương đối có tên chứa `title` thuộc nhóm title. Các cột `auto_*` dành cho chẩn đoán luật gán nhãn. Một số được tính từ ID trước khi che nên có thể tiết lộ đáp án. Ranker loại toàn bộ tiền tố này.
+
+## Thống kê cho poster
+
+```bash
+python -m m3.src.tools.feature_analysis --pairs pairs.parquet --labels labels.parquet --splits splits.parquet
+```
+
+Công cụ chỉ xét entry có nhãn của paper train. Cặp dương trùng ground truth, mọi ứng viên khác của cùng entry là cặp âm. JSON ghi mean/median từng lớp, tỷ lệ thiếu trên toàn bộ cặp và AUC lấy giá trị lớn hơn làm điểm dương (do đó hiệu năm hoặc gap nhỏ có thể cho AUC dưới 0,5). Bỏ giá trị thiếu khi tính mean, median và AUC. AUC null khi thiếu một lớp. Số liệu corpus cho poster: **&lt;điền sau khi chạy&gt;**.
