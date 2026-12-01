@@ -157,7 +157,7 @@ def test_within_entry_relative_titles():
     assert cols['candidate_count'] == [3]*3
     assert cols['title_similarity_rank'] == [1, 2, 2]
     assert cols['title_similarity_gap_best'] == cols['title_compact_gap_best'] == [0, .5, .5]
-    assert cols['title_similarity_margin'] == [.5, -.5, -.5]
+    assert cols['title_similarity_margin'] == [.5, 0., 0.]
     assert cols['title_similarity_z'] == pytest.approx([2**.5, -2**-.5, -2**-.5])
     one = build_pair_batch(arxiv_id=P, bibtex=bib, references=refs.slice(0, 1)).pairs.to_pylist()[0]
     assert one['title_similarity_z'] is one['title_similarity_margin'] is None

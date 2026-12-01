@@ -80,7 +80,7 @@ def _read_inputs(input_dir: Path) -> tuple[dict[str, pa.Table], dict[str, Path]]
     return tables, found
 
 
-def _read_masked(masked_dir: Path) -> dict[float, pa.Table]:
+def _read_masked(masked_dir: Path) -> dict[float, Path]:
     if not masked_dir.is_dir():
         raise FileNotFoundError(f"Thiếu thư mục masked_pairs: {masked_dir}")
     out = {}
@@ -91,8 +91,7 @@ def _read_masked(masked_dir: Path) -> dict[float, pa.Table]:
         p = _locate(d, "pairs")
         if p is None:
             raise FileNotFoundError(f"Thiếu {d / 'pairs.parquet'}")
-        out[float(m.group(1))] = pq.read_table(p)
-        validate_table("pairs", out[float(m.group(1))])
+        out[float(m.group(1))] = p
     if not out:
         raise FileNotFoundError(f"{masked_dir} không có thư mục mask_<tỉ lệ>/pairs.parquet nào")
     return out

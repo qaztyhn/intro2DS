@@ -23,7 +23,7 @@ Mỗi dòng ứng với một entry BibTeX và một reference của cùng paper
 | ID | `arxiv_id_match` | ID ứng viên thuộc tập ID trích được từ URL, DOI arXiv hoặc journal của entry sau che | URL đúng ID → true | Tập ID trích được rỗng |
 | Relative | `title_similarity_rank` | 1 + số điểm cao hơn trong entry, đo thứ hạng | [1; 0,5; 0,5] → [1; 2; 2] | Điểm dòng null |
 | Relative | `title_similarity_gap_best` | Max điểm − điểm dòng, đo khoảng cách tới ứng viên đầu | 1 − 0,5 → 0,5 | Điểm dòng null |
-| Relative | `title_similarity_margin` | Điểm dòng − max điểm ứng viên khác, đo mức dẫn trước | hai dòng cùng đầu → 0 | Dòng hoặc mọi đối thủ thiếu điểm, kể cả không có đối thủ |
+| Relative | `title_similarity_margin` | Chỉ ứng viên đứng đầu: điểm đầu − điểm thứ hai; các ứng viên còn lại bằng 0, tránh lặp gap_best | hai dòng cùng đầu → 0 | Dòng hoặc mọi đối thủ thiếu điểm, kể cả không có đối thủ |
 | Relative | `title_similarity_z` | (Điểm − trung bình) / độ lệch chuẩn tổng thể của điểm hợp lệ trong entry | [0; 1] → [−1; 1] | Thiếu điểm dòng, dưới hai điểm hoặc độ lệch chuẩn bằng 0 |
 | Relative | `title_compact_gap_best` | Max compact − compact dòng, đo khoảng cách sau khi bỏ khoảng trắng | 0,9 − 0,8 → 0,1 | Compact dòng null |
 | Other | `candidate_count` | Số reference ứng viên của paper sau khử trùng ID, thể hiện kích thước tập xếp hạng | 3 reference → 3 trên mỗi dòng | Không trên dòng đã sinh |

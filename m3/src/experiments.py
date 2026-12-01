@@ -17,6 +17,7 @@ bootstrap theo paper và theo entry (1000 lần, numpy.random.default_rng(seed),
 from __future__ import annotations
 
 import datetime as dt
+from collections import defaultdict
 import json
 import os
 import platform
@@ -29,20 +30,22 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
+import pyarrow.parquet as pq
 import sklearn
 
 from .contracts import MrrResult, column_rows, make_table, validate_table
 from .evaluate import evaluate_mrr_at_5, per_entry_reciprocal_rank
-from .model import KEY_COLUMNS, RULE_DIAGNOSTIC_PREFIX, TOP_K, fit_ranker, predict_top5
+from .model import (KEY_COLUMNS, RULE_DIAGNOSTIC_PREFIX, TOP_K, fit_ranker, predict_top5,
+                    _training_rows, _candidate_features, _fit_prepared)
 from .provenance import git_commit as _git_commit
 
 N_BOOT = 1000
 LR_GRID = [{"C": c} for c in (0.01, 0.1, 1, 10)]
 LGBM_GRID = [{"n_estimators": n, "num_leaves": leaves, "min_child_samples": 5} for n in (50, 100) for leaves in (4, 8)]
-GROUPS = ("title", "author", "year", "id", "other")
+GROUPS = ("title_base", "title_fuzzy", "title_relative", "author", "year", "id", "other")
 HISTOGRAM_BINS = [("0", 0, 0), ("1-5", 1, 5), ("6-10", 6, 10), ("11-20", 11, 20), ("21-50", 21, 50),
                   ("51-100", 51, 100), ("101-200", 101, 200), ("201-500", 201, 500), ("501+", 501, None)]
-SELECTION_RULE = "CV-MRR@5 theo entry cao nhất trên các fold paper train; đồng điểm thì lấy cấu hình đứng trước trong lưới"
+SELECTION_RULE = "CV macro-MRR@5 theo paper manual train nếu có; nếu không, macro theo mọi paper train. Hòa: cấu hình đơn giản đứng trước trong lưới."
 
 
 # ---------------------------------------------------------------------------------------------
@@ -53,8 +56,13 @@ def group_features(columns: list[str]) -> dict[str, str]:
     out = {}
     for c in columns:
         low = c.lower()
-        if "title" in low:
-            out[c] = "title"
+        if low in {"title_similarity_rank", "title_similarity_gap_best", "title_similarity_margin",
+                   "title_similarity_z", "title_compact_gap_best"}:
+            out[c] = "title_relative"
+        elif low in {"title_similarity", "title_missing", "title_length_ratio", "title_exact_match"}:
+            out[c] = "title_base"
+        elif "title" in low:
+            out[c] = "title_fuzzy"
         elif "author" in low:
             out[c] = "author"
         elif "year" in low:
@@ -138,7 +146,7 @@ class _Context:
         """Dự đoán và chấm điểm CHỈ các entry có nhãn của partition `part`."""
         sub_pairs = _subset(pairs, self.papers[part])
         keys = {(r["arxiv_id"], r["citation_key"]) for r in self.labels_in[part].to_pylist()}
-        keys |= set(zip(sub_pairs.column("arxiv_id").to_pylist(), sub_pairs.column("citation_key").to_pylist()))
+        keys.update(column_rows(sub_pairs, ["arxiv_id", "citation_key"]))
         queries = make_table("queries", [{"arxiv_id": a, "citation_key": k} for a, k in sorted(keys)])
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -260,17 +268,34 @@ def _fit_select(ctx: _Context, pairs: pa.Table, *, estimator: str, grid: list[di
         fold_counts.append({"fold": i, "train_positive": train_counts[0], "train_negative": train_counts[1],
                             "held_out_papers": sorted(held)})
         folds.append(_Context(training_labels, splits, partitions=("valid",)))
+    # Fold outermost: prepare once for the grid, release before the next fold.
+    candidates, skipped, excluded = _candidate_features(training_pairs, features)
+    paper_scores = [defaultdict(lambda: [0.0, 0]) for _ in grid]
+    for fold in folds:
+        prepared = _training_rows(training_pairs, training_labels, fold.splits)
+        for i, params in enumerate(grid):
+            model = _fit_prepared(prepared, candidates, skipped, excluded, seed=seed,
+                                  estimator=estimator, params=params)
+            _, scores = fold.evaluate(model, training_pairs, "valid")
+            for a, score in column_rows(scores, ["arxiv_id", "reciprocal_rank"]):
+                paper_scores[i][a][0] += score
+                paper_scores[i][a][1] += 1
+        del prepared
     tried = []
-    for params in grid:
-        total, n = 0.0, 0
-        for fold in folds:
-            model = fit_ranker(pairs=training_pairs, labels=training_labels, splits=fold.splits, seed=seed,
-                               features=features, estimator=estimator, params=params)
-            res, _ = fold.evaluate(model, training_pairs, "valid")
-            total += res.mrr_at_5 * res.evaluated_entries
-            n += res.evaluated_entries
-        tried.append({"params": params, "cv_mrr_at_5": total / n, "entries": n})
+    for params, by_paper in zip(grid, paper_scores):
+        per_paper = {a: total / n for a, (total, n) in by_paper.items()}
+        manual = [v for a, v in per_paper.items() if a in ctx.manual_papers]
+        auto = [v for a, v in per_paper.items() if a not in ctx.manual_papers]
+        macro = float(np.mean(list(per_paper.values())))
+        manual_macro = float(np.mean(manual)) if manual else None
+        n = sum(v[1] for v in by_paper.values())
+        tried.append({"params": params, "cv_mrr_at_5": manual_macro if manual_macro is not None else macro,
+                      "cv_micro_mrr_at_5": sum(v[0] for v in by_paper.values()) / n,
+                      "cv_macro_mrr_at_5": macro, "cv_manual_macro_mrr_at_5": manual_macro,
+                      "cv_auto_macro_mrr_at_5": float(np.mean(auto)) if auto else None,
+                      "manual_papers": len(manual), "auto_papers": len(auto), "entries": n})
     idx = max(range(len(grid)), key=lambda i: tried[i]["cv_mrr_at_5"])
+    tied = [i for i, item in enumerate(tried) if item["cv_mrr_at_5"] == tried[idx]["cv_mrr_at_5"]]
     model = fit_ranker(pairs=pairs, labels=ctx.labels, splits=ctx.splits, seed=seed, features=features,
                        estimator=estimator, params=grid[idx])
     valid = ctx.evaluate(model, pairs, "valid")
@@ -284,6 +309,8 @@ def _fit_select(ctx: _Context, pairs: pa.Table, *, estimator: str, grid: list[di
                                    "random_state", "n_jobs", "deterministic")}
     rec = _record(ctx, name=name, model=model, features=model.features_used_, hyper=hyper, valid=valid, test=test,
                   selection={"rule": SELECTION_RULE, "grid": tried, "chosen_index": idx,
+                             "criterion": "manual_paper_macro" if tried[idx]["manual_papers"] else "all_paper_macro",
+                             "tied_indices": tied, "tie_break": "first grid configuration (stronger LR regularization / smaller LGBM complexity)",
                              "cv": {"n_folds": k, "fold_class_counts": fold_counts, "mrr_at_5": [t["cv_mrr_at_5"] for t in tried]},
                              "cv_mrr_at_5": tried[idx]["cv_mrr_at_5"]}, seed=seed)
     rec["features_dropped_all_null"] = list(model.features_dropped_)
@@ -382,7 +409,8 @@ def _mask(ctx: _Context, masked_pairs, seed: int, original_pairs: pa.Table) -> d
     for frac in sorted(masked_pairs):
         if not isinstance(frac, (int, float)) or isinstance(frac, bool) or not 0.0 <= frac <= 1.0:
             raise ValueError(f"[masked_pairs] tỉ lệ che phải là số trong [0, 1], nhận {frac!r}")
-        table = masked_pairs[frac]
+        source = masked_pairs[frac]
+        table = pq.read_table(source) if isinstance(source, (str, Path)) else source
         validate_table("pairs", table)
         keys = table.select(KEY_COLUMNS)
         if not keys.equals(original_keys):
@@ -419,6 +447,9 @@ def _mask(ctx: _Context, masked_pairs, seed: int, original_pairs: pa.Table) -> d
             "id_columns_used_by_logistic_regression": [c for c in lr_model.features_used_ if c in cols],
             "id_feature_nonnull_rate": rate,
             "logistic_regression": lr, "lightgbm_ranker": lgbm}
+        del table, keys, lr_model
+        if "lgbm_model" in locals():
+            del lgbm_model
     warn = _id_coverage_warning(all_id_cols)
     wanted = (0.0, 0.25, 0.5, 1.0)
     return {"status": "ok", "models": ["logistic_regression", "lightgbm_ranker"],

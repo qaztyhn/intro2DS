@@ -121,11 +121,11 @@ def test_t3_8_json_has_all_sections(result, design, tmp_path):
     assert len(r["lightgbm_ranker"]["selection"]["grid"]) == 4
     # ablation: ánh xạ cột -> nhóm, mỗi nhóm hiện diện được bỏ một lần
     ab = r["ablation"]
-    assert ab["feature_groups"]["title_similarity"] == "title" and ab["feature_groups"]["doi_match"] == "id"
+    assert ab["feature_groups"]["title_similarity"] == "title_base" and ab["feature_groups"]["doi_match"] == "id"
     assert ab["feature_groups"]["page_ratio"] == "other" and ab["feature_groups"]["author_overlap"] == "author"
-    assert set(ab["runs"]) == {"drop_title", "drop_author", "drop_year", "drop_id", "drop_other"}
+    assert set(ab["runs"]) == {"drop_title_base", "drop_author", "drop_year", "drop_id", "drop_other"}
     assert all(run["test"]["entries"] > 0 for run in ab["runs"].values())
-    assert "page_ratio" not in ab["runs"]["drop_other"]["features"] and "title_similarity" not in ab["runs"]["drop_title"]["features"]
+    assert "page_ratio" not in ab["runs"]["drop_other"]["features"] and "title_similarity" not in ab["runs"]["drop_title_base"]["features"]
     # mask 0/25/50/100%
     mk = r["mask"]
     assert mk["status"] == "ok" and set(mk["levels"]) == {"0", "0.25", "0.5", "1"} and mk["missing_levels"] == []
@@ -244,7 +244,7 @@ def test_group_features_mapping_and_new_columns_fall_into_groups():
     cols = ["title_similarity", "title_missing", "first_author_match", "author_overlap", "year_diff", "year_missing",
             "arxiv_id_match", "doi_match", "url_match", "page_ratio", "something_new"]
     g = group_features(cols)
-    assert [g[c] for c in cols] == ["title", "title", "author", "author", "year", "year", "id", "id", "id", "other", "other"]
+    assert [g[c] for c in cols] == ["title_base", "title_base", "author", "author", "year", "year", "id", "id", "id", "other", "other"]
 
 
 def test_candidate_distribution_by_hand():
@@ -459,3 +459,9 @@ def test_heldout_groundtruth_must_be_a_candidate(design, tmp_path):
     with pytest.raises(ValueError, match=paper):
         run_experiments(pairs=design["pairs"], labels=make_table("labels", rows), splits=design["splits"],
                         seed=1, output_dir=tmp_path)
+
+
+def test_title_ablation_subgroups():
+    assert group_features(['title_similarity', 'title_compact_similarity', 'title_similarity_rank']) == {
+        'title_similarity': 'title_base', 'title_compact_similarity': 'title_fuzzy',
+        'title_similarity_rank': 'title_relative'}

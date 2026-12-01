@@ -16,12 +16,14 @@ from collections import defaultdict
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
+from bisect import insort
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from .contracts import SCHEMAS, validate_table
+from .contracts import SCHEMAS, validate_table, column_rows
 
 KEY_COLUMNS = ("arxiv_id", "citation_key", "ref_arxiv_id")
 # Cột chứa thông tin nhãn/phân chia: tuyệt đối không được làm đặc trưng.
@@ -89,24 +91,29 @@ def _training_rows(pairs: pa.Table, labels: pa.Table, splits: pa.Table) -> tuple
     train = {r["arxiv_id"] for r in splits.to_pylist() if r["partition"] == "train"}
     gt = {(r["arxiv_id"], r["citation_key"]): r["groundtruth_arxiv_id"]
           for r in labels.to_pylist() if r["arxiv_id"] in train}
-    keys = list(zip(*(pairs.column(c).to_pylist() for c in KEY_COLUMNS)))
-    chosen = sorted((i for i, k in enumerate(keys) if (k[0], k[1]) in gt), key=lambda i: keys[i])
-    refs_of: dict[tuple, set] = defaultdict(set)
-    for i in chosen:
-        refs_of[keys[i][:2]].add(keys[i][2])
-    for entry in sorted(gt):                                    # nhãn phải trỏ tới ứng viên có thật của entry
-        if gt[entry] not in refs_of[entry]:
-            raise ValueError(f"[labels] entry {entry}: groundtruth '{gt[entry]}' không có trong pairs")
-    y = np.array([int(keys[i][2] == gt[keys[i][:2]]) for i in chosen], dtype=int)
-    groups: list[int] = []
+    paper_pairs = pairs.filter(pc.is_in(pairs["arxiv_id"], value_set=pa.array(sorted(train), pa.string())))
+    joined = pc.binary_join_element_wise(paper_pairs["arxiv_id"], paper_pairs["citation_key"], "\x1f")
+    wanted = pa.array([a + "\x1f" + k for a, k in gt], pa.string())
+    table = paper_pairs.filter(pc.is_in(joined, value_set=wanted)).sort_by(
+        [(c, "ascending") for c in KEY_COLUMNS])
+    found = set()
+    groups, targets = [], []
     prev = None
-    for i in chosen:
-        if keys[i][:2] == prev:
+    for a, k, ref in column_rows(table, KEY_COLUMNS):
+        entry = (a, k)
+        hit = ref == gt[entry]
+        if hit:
+            found.add(entry)
+        targets.append(int(hit))
+        if entry == prev:
             groups[-1] += 1
         else:
             groups.append(1)
-            prev = keys[i][:2]
-    return pairs.take(pa.array(chosen, type=pa.int64())), y, groups
+            prev = entry
+    if missing := gt.keys() - found:
+        entry = min(missing)
+        raise ValueError(f"[labels] entry {entry}: groundtruth '{gt[entry]}' không có trong pairs")
+    return table, np.asarray(targets, dtype=np.int8), groups
 
 
 def fit_ranker(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed: int,
@@ -122,7 +129,13 @@ def fit_ranker(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed: int
     for name, t in (("pairs", pairs), ("labels", labels), ("splits", splits)):
         validate_table(name, t)
     candidates, skipped, excluded_rule = _candidate_features(pairs, features)
-    table, y, groups = _training_rows(pairs, labels, splits)
+    return _fit_prepared(_training_rows(pairs, labels, splits), candidates, skipped, excluded_rule,
+                         seed=seed, estimator=estimator, params=params)
+
+
+def _fit_prepared(prepared, candidates, skipped, excluded_rule, *, seed, estimator, params):
+    """Fit one configuration using already-validated, train-only rows."""
+    table, y, groups = prepared
     n_pos, n_neg = int(y.sum()), int(len(y) - y.sum())
     if n_pos == 0 or n_neg == 0:
         raise ValueError(f"[train] thiếu một lớp: {n_pos} mẫu dương, {n_neg} mẫu âm "
@@ -185,20 +198,27 @@ def score_pairs(model: Pipeline, pairs: pa.Table) -> np.ndarray:
 # ---------------------------------------------------------------------------------------------
 def rank_candidates(pairs: pa.Table, scores: np.ndarray, k: int = TOP_K) -> dict[tuple[str, str], list[str]]:
     """Top-k ref_arxiv_id của từng entry: (score giảm, ref_arxiv_id tăng), bỏ ứng viên trùng. NaN xếp cuối."""
-    per_entry: dict[tuple[str, str], list[tuple[float, str]]] = defaultdict(list)
-    cols = [pairs.column(c).to_pylist() for c in KEY_COLUMNS]
-    for a, key, ref, s in zip(*cols, scores.tolist()):
-        per_entry[(a, key)].append((np.inf if np.isnan(s) else -s, ref))
-    ranked: dict[tuple[str, str], list[str]] = {}
-    for entry, items in per_entry.items():
-        out: list[str] = []
-        for _, ref in sorted(items):
-            if ref not in out:
-                out.append(ref)
-            if len(out) == k:
-                break
-        ranked[entry] = out
-    return ranked
+    if len(scores) != pairs.num_rows:
+        raise ValueError("[scores] count differs from pairs")
+    if k < 1:
+        return {}
+    best = defaultdict(list)
+    _accumulate_topk(best, pairs, scores, k)
+    return {entry: [item[2] for item in top] for entry, top in best.items()}
+
+
+def _accumulate_topk(best, pairs, scores, k):
+    for (a, key, ref), score in zip(column_rows(pairs, KEY_COLUMNS), scores):
+        item = (bool(np.isnan(score)), 0.0 if np.isnan(score) else -float(score), ref)
+        top = best[a, key]
+        existing = next((i for i, value in enumerate(top) if value[2] == ref), None)
+        if existing is not None:
+            if top[existing] <= item:
+                continue
+            top.pop(existing)
+        insort(top, item)
+        if len(top) > k:
+            top.pop()
 
 
 def predict_top5(model: Pipeline, *, queries: pa.Table, pairs: pa.Table, labels: pa.Table,
@@ -213,10 +233,14 @@ def predict_top5(model: Pipeline, *, queries: pa.Table, pairs: pa.Table, labels:
     for name, t in (("queries", queries), ("pairs", pairs), ("labels", labels), ("splits", splits)):
         validate_table(name, t)
     query_keys = set(zip(queries.column("arxiv_id").to_pylist(), queries.column("citation_key").to_pylist()))
-    for a, k, r in zip(*(pairs.column(c).to_pylist() for c in KEY_COLUMNS)):
+    for a, k, r in column_rows(pairs, KEY_COLUMNS):
         if (a, k) not in query_keys:
             raise ValueError(f"[pairs] entry {(a, k)} (ứng viên '{r}') không có trong queries")
-    ranked = rank_candidates(pairs, score_pairs(model, pairs))     # chỉ dùng đặc trưng; chưa chạm nhãn/partition
+    best = defaultdict(list)
+    for batch in pairs.to_batches(max_chunksize=32768):
+        table = pa.Table.from_batches([batch])
+        _accumulate_topk(best, table, score_pairs(model, table), TOP_K)
+    ranked = {key: [v[2] for v in values] for key, values in best.items()}
     # Từ đây mới nối partition và groundtruth.
     partition = {r["arxiv_id"]: r["partition"] for r in splits.to_pylist()}
     truth = {(r["arxiv_id"], r["citation_key"]): r["groundtruth_arxiv_id"] for r in labels.to_pylist()}

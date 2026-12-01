@@ -361,8 +361,8 @@ def _relative_titles(rows):
         row['title_compact_gap_best'] = compact_best - compact if compact is not None else None
         row['title_similarity_margin'] = None
         if score is not None and len(scores) > 1:
-            other = scores[1] if score == scores[0] else scores[0]
-            row['title_similarity_margin'] = score - other
+            # Only the leader margin adds information beyond gap_best.
+            row['title_similarity_margin'] = max(0.0, score - scores[1]) if score == scores[0] else 0.0
         row['title_similarity_z'] = (score - mean) / std if score is not None and len(ranks) > 1 else None
 
 
