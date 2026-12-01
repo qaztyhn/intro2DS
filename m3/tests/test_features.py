@@ -9,7 +9,7 @@ import pytest
 
 from m3.src.contracts import MaskConfig, make_table, validate_pairs
 from m3.src.features import (FEATURE_NAMES, PAIR_SCHEMA, _person_compatible, _rule_authors,
-                             arxiv_submission_year, build_pair_batch, extract_entry_arxiv_ids,
+                             arxiv_submission_year, build_pair_batch, extract_entry_arxiv_ids, extract_year,
                              get_first_author_surname, is_masked, normalize_title,
                              prepare_pairs)
 from m3.src.pairing import main as run_pairing, read_ids
@@ -229,3 +229,29 @@ def test_within_entry_relative_titles():
     model = fit_ranker(pairs=batch.pairs, labels=labels, splits=make_table('splits', [dict(arxiv_id=P, partition='train')]), seed=1)
     assert set(cols).intersection({'candidate_count'} | {k for k in cols if k.startswith('title_')}) <= set(model.features_used_)
     assert not any(k.startswith('auto_') for k in model.features_used_)
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("2020-05-03", 2020), ("2020", 2020), ("2020-05", 2020),
+    ("2020-05-03T10:00:00", 2020), ("2020-05-03 10:00:00", 2020),
+    ("May 2020", None), ("2020-05-03Tbad", None), ("", None), (None, None),
+])
+def test_extract_year_precision(value, expected):
+    assert extract_year(value) == expected
+
+
+@pytest.mark.parametrize("field, context, expected", [
+    ("url", "https://arxiv.org/html/", True),
+    ("url", "https://ar5iv.labs.arxiv.org/html/", True),
+    ("url", "https://ar5iv.org/abs/", True),
+    ("url", "https://ar5iv.org/html/", True),
+    ("journal", "CoRR abs/", True),
+    ("url", "https://notarxiv.org/html/", False),
+    ("url", "https://ar5iv.labs.arxiv.org.example/html/", False),
+    ("url", "https://fake-ar5iv.org/abs/", False),
+    ("url", "https://ar5iv.org.example/html/", False),
+    ("journal", "Other abs/", False), ("url", "CoRR abs/", False),
+    ("url", "https://openreview.net/forum?id=", False),
+])
+def test_explicit_id_contexts(field, context, expected):
+    assert extract_entry_arxiv_ids({field: context + R1}) == ({R1} if expected else set())

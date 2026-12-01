@@ -18,6 +18,8 @@ python -m pip install -r m3/src/requirements.txt
 
 Trên macOS, LightGBM cần thư viện hệ thống `libomp` (`brew install libomp` nếu chưa có).
 
+Sau cập nhật cách đọc năm và ID arXiv (HTML, ar5iv, CoRR), chạy lại `m3.src.pairing` rồi `m3.src.labeling run` để cập nhật pairs và nhãn auto trước khi dựng đầu vào model.
+
 Từ lượt labeling đã có splits, dựng đầu vào theo đúng tập paper. Để chạy thí nghiệm che ID trên cùng tập khóa, thêm các tùy chọn như ví dụ sau:
 
 ```bash

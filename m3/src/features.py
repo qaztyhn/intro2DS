@@ -13,6 +13,7 @@ import unicodedata
 from functools import lru_cache
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import pyarrow as pa
@@ -340,8 +341,17 @@ def get_first_author_surname(authors: list[str] | None) -> str | None:
 def extract_year(date: str | None) -> int | None:
     if not date:
         return None
-    m = re.fullmatch(r'\s*(\d{4})(?:-\d{2}-\d{2}(?:[T ].*)?)?\s*', date)
-    return _valid_year(int(m[1])) if m else None
+    value = date.strip()
+    if re.fullmatch(r'\d{4}', value):
+        return _valid_year(int(value))
+    if re.fullmatch(r'\d{4}-\d{2}', value):
+        value += '-01'
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}(?:[T ].+)?', value):
+        return None
+    try:
+        return _valid_year(datetime.fromisoformat(value).year)
+    except ValueError:
+        return None
 
 
 def _valid_year(year):
@@ -351,8 +361,11 @@ def _valid_year(year):
 # Only explicit arXiv contexts are accepted; no guessing from arbitrary numbers.
 _ID = r'(?:\d{4}\.\d{4,5}|[a-z]+(?:-[a-z]+)*(?:\.[A-Za-z]{2})?/\d{7})(?:v\d+)?'
 _ID_RE = re.compile(
-    r'(?:(?<![\w-])arxiv\s*:\s*|(?<![\w./-])(?:https?://)?(?:[\w-]+\.)*arxiv\.org/(?:abs|pdf)/'
+    r'(?:(?<![\w-])arxiv\s*:\s*|(?<![\w./-])(?:https?://)?(?:(?:[\w-]+\.)*arxiv\.org/(?:abs|pdf|html)|ar5iv\.org/(?:abs|html))/'
     r'|(?<![\w.])10\.48550/arxiv\.)(' + _ID + r')(?![\w/])', re.I)
+
+
+_CORR_RE = re.compile(r'\bCoRR\s+abs/(' + _ID + r')(?![\w/])', re.I)
 
 
 def extract_entry_arxiv_ids(entry: dict, *, masked_fields=()) -> set[str]:
@@ -369,10 +382,12 @@ def extract_entry_arxiv_ids(entry: dict, *, masked_fields=()) -> set[str]:
         direct = normalize_arxiv_id(text) if field == 'url' else None
         if direct:
             result.add(direct)
-        for match in _ID_RE.finditer(text):
-            candidate = normalize_arxiv_id(match[1])
-            if candidate:
-                result.add(candidate)
+        patterns = (_ID_RE, _CORR_RE) if field == 'journal' else (_ID_RE,)
+        for pattern in patterns:
+            for match in pattern.finditer(text):
+                candidate = normalize_arxiv_id(match[1])
+                if candidate:
+                    result.add(candidate)
     return result
 
 
