@@ -164,7 +164,7 @@ def _read_paper(folder, arxiv_id):
     try:
         if not isinstance(record.get("status"), str) or record.get("status") not in _M1_STATUS:
             raise ValueError("invalid metadata status")
-        return _project("papers", record, arxiv_id), "ok"
+        return _project("papers", record, arxiv_id), _M1_STATUS[record["status"]]
     except ValueError as exc:
         LOG.warning("[papers] %s: %s", arxiv_id, exc)
         return _project("papers", {}, arxiv_id), "failed"
@@ -267,7 +267,7 @@ def load_m1_tables(m1_runs, publication_ids, *, consolidation_plan=None) -> M1Ta
                 if (report_state == "failed" or metadata_state == "failed"
                         or (report and report.get("status") == "failed")):
                     status = "failed"
-                elif not validated or metadata_state == "missing":
+                elif not validated or metadata_state in {"missing", "incomplete"}:
                     status = "incomplete"
             if not validated:
                 LOG.warning("[crawl_status] %s: no validation=ok; fallback %s, status=%s", arxiv_id, run, status)

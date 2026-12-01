@@ -104,3 +104,12 @@ def test_duplicate_query_rejected_without_output(tmp_path):
         prepare_catalog(m1_runs=[run], consolidation_plan=None, bibtex_path=bibtex,
                         publication_ids=[P], output_dir=tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("metadata, expected", [("failed", "failed"), ("running", "incomplete"),
+                                               ("skipped", "incomplete")])
+def test_catalog_respects_metadata_status_after_validation(tmp_path, metadata, expected):
+    folder = _paper(tmp_path, refs=[_ref()])
+    (folder / "metadata.json").write_text(json.dumps(dict(arxiv_id=P, status=metadata)))
+    result = load_m1_tables([tmp_path], [P])
+    assert result.crawl_status["status"].to_pylist() == [expected]
