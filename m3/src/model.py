@@ -26,6 +26,7 @@ from .contracts import SCHEMAS, validate_table
 KEY_COLUMNS = ("arxiv_id", "citation_key", "ref_arxiv_id")
 # Cột chứa thông tin nhãn/phân chia: tuyệt đối không được làm đặc trưng.
 FORBIDDEN_FEATURES = frozenset({"groundtruth_arxiv_id", "label_source", "member_id", "partition"})
+RULE_DIAGNOSTIC_PREFIX = "auto_"
 ESTIMATORS = ("logreg", "lgbm_ranker")
 SCOPES = ("all_entries", "labeled_only")
 TOP_K = 5
@@ -47,17 +48,25 @@ def _feature_frame(pairs: pa.Table, names: list[str]) -> pd.DataFrame:
     return pd.DataFrame({n: _as_float(pairs.column(n)) for n in names})
 
 
-def _candidate_features(pairs: pa.Table, features: list[str] | None) -> tuple[list[str], list[str]]:
-    """(cột ứng viên, cột bị bỏ vì không phải số). Kiểm tra cột cấm và cột không tồn tại."""
+def _candidate_features(pairs: pa.Table, features: list[str] | None) -> tuple[list[str], list[str], list[str]]:
+    """(cột ứng viên, cột bị bỏ vì không phải số, cột chẩn đoán luật auto_*). Kiểm tra cột cấm và cột không tồn tại."""
     names = pairs.schema.names
     if features is None:
         banned = [n for n in names if n in FORBIDDEN_FEATURES]
         if banned:
             raise ValueError(f"[pairs] chứa cột cấm làm đặc trưng: {banned}")
         rest = [n for n in names if n not in KEY_COLUMNS]
-        numeric = [n for n in rest if _is_numeric(pairs.schema.field(n).type)]
-        return numeric, [n for n in rest if n not in numeric]
+        excluded_rule = [n for n in rest if n.startswith(RULE_DIAGNOSTIC_PREFIX)]
+        rest_non_rule = [n for n in rest if not n.startswith(RULE_DIAGNOSTIC_PREFIX)]
+        numeric = [n for n in rest_non_rule if _is_numeric(pairs.schema.field(n).type)]
+        return numeric, [n for n in rest_non_rule if n not in numeric], excluded_rule
     features = list(features)
+    rule_cols = [n for n in features if n.startswith(RULE_DIAGNOSTIC_PREFIX)]
+    if rule_cols:
+        raise ValueError(
+            f"[features] cột chẩn đoán luật gán nhãn ({RULE_DIAGNOSTIC_PREFIX}*) không được làm đặc trưng "
+            f"vì rò rỉ tín hiệu ID chưa che: {rule_cols}"
+        )
     banned = [n for n in features if n in FORBIDDEN_FEATURES or n in KEY_COLUMNS]
     if banned:
         raise ValueError(f"[features] cột cấm hoặc cột khóa không được làm đặc trưng: {banned}")
@@ -69,7 +78,7 @@ def _candidate_features(pairs: pa.Table, features: list[str] | None) -> tuple[li
     bad = [n for n in features if not _is_numeric(pairs.schema.field(n).type)]
     if bad:
         raise ValueError(f"[features] cột không phải số/bool: {bad}")
-    return features, []
+    return features, [], []
 
 
 # ---------------------------------------------------------------------------------------------
@@ -106,13 +115,13 @@ def fit_ranker(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed: int
     """Huấn luyện chỉ trên bài `train`. `params` truyền cho estimator (vd. {"C": 1.0} hoặc tham số LGBMRanker).
 
     Model trả về là Pipeline đã fit, kèm thuộc tính: `features_used_`, `features_dropped_` (toàn null trên tập train),
-    `features_skipped_nonnumeric_`, `estimator_name_`, `seed_`, `train_counts_`.
+    `features_skipped_nonnumeric_`, `features_excluded_rule_`, `estimator_name_`, `seed_`, `train_counts_`.
     """
     if estimator not in ESTIMATORS:
         raise ValueError(f"[model] estimator '{estimator}' không thuộc {list(ESTIMATORS)}")
     for name, t in (("pairs", pairs), ("labels", labels), ("splits", splits)):
         validate_table(name, t)
-    candidates, skipped = _candidate_features(pairs, features)
+    candidates, skipped, excluded_rule = _candidate_features(pairs, features)
     table, y, groups = _training_rows(pairs, labels, splits)
     n_pos, n_neg = int(y.sum()), int(len(y) - y.sum())
     if n_pos == 0 or n_neg == 0:
@@ -141,6 +150,7 @@ def fit_ranker(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed: int
     model.features_used_ = list(used)
     model.features_dropped_ = list(dropped)
     model.features_skipped_nonnumeric_ = list(skipped)
+    model.features_excluded_rule_ = list(excluded_rule)
     model.estimator_name_ = estimator
     model.seed_ = seed
     model.train_counts_ = {"positive": n_pos, "negative": n_neg, "entries": len(groups)}

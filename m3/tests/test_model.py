@@ -292,6 +292,19 @@ def test_explicit_features_subset_used_in_given_order():
     assert model.named_steps["clf"].coef_.shape == (1, 2)
 
 
+def test_rule_diagnostics_excluded_by_default_and_rejected_if_explicit():
+    d = make_synth()
+    diagnostics = ["auto_id_conflict", "auto_multiple_ids", "auto_title_exact_match"]
+    for column in diagnostics:
+        d["pairs"] = d["pairs"].append_column(column, pa.array([False] * d["pairs"].num_rows))
+    model = fit(d, features=None)
+    assert not any(c.startswith("auto_") for c in model.features_used_)
+    assert model.features_excluded_rule_ == diagnostics
+    assert set(diagnostics).isdisjoint(model.features_skipped_nonnumeric_)
+    with pytest.raises(ValueError, match="rò rỉ tín hiệu ID chưa che.*auto_id_conflict"):
+        fit(d, features=["title_similarity", "auto_id_conflict"])
+
+
 @pytest.mark.parametrize("bad", sorted(FORBIDDEN_FEATURES))
 def test_forbidden_column_in_pairs_raises_when_features_none(bad):
     d = make_synth()

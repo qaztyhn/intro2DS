@@ -132,6 +132,12 @@ Với mỗi mức che có trong `masked_pairs`, **cả LR và LightGBM** đượ
 kết quả nằm ở `mask.levels["<mức>"].logistic_regression` và `.lightgbm_ranker`. Việc che áp dụng cho cả train lẫn đánh giá
 vì model fit và dự đoán trên cùng bảng đã che.
 
+Ranker mặc định loại mọi cột `auto_*` và báo lỗi nếu người gọi chọn tường minh một cột có tiền tố này.
+Đây là các cột chẩn đoán luật gán nhãn. Ví dụ, `auto_id_conflict` so sánh ứng viên với ID trích từ entry
+trước khi che, nên có thể tiết lộ ứng viên đúng ngay cả khi `arxiv_id_match` đã toàn null.
+Ở từng mức che, `mask.levels["<mức>"].features_used` liệt kê các đặc trưng từng model đã dùng.
+Thí nghiệm báo lỗi nếu bất kỳ danh sách nào chứa cột `auto_*`.
+
 Để chắc là che thật sự làm đặc trưng biến mất, mỗi mức ghi:
 
 - `id_columns`: các cột nhóm id có trong bảng pairs đã che; `id_columns_used_by_logistic_regression`: cột nhóm id mà LR còn dùng

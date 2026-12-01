@@ -132,6 +132,8 @@ def test_t3_8_json_has_all_sections(result, design, tmp_path):
     for lvl in mk["levels"].values():                                     # mỗi mức che chạy cả LR lẫn LGBM
         for name in ("logistic_regression", "lightgbm_ranker"):
             m = lvl[name]
+            assert lvl["features_used"][name] == m["features"]
+            assert not any(c.startswith("auto_") for c in lvl["features_used"][name])
             assert 0 <= m["valid"]["mrr_at_5"] <= 1 and 0 <= m["test"]["mrr_at_5"] <= 1
             assert m["test"]["ci95"]["low"] <= m["test"]["ci95"]["high"] and set(m["test"]["by_member"]) == set(MEMBERS)
             assert m["selection"]["grid"] and m["hyperparameters"]

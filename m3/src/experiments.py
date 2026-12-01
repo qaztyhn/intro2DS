@@ -33,7 +33,7 @@ import sklearn
 
 from .contracts import MrrResult, make_table, validate_table
 from .evaluate import evaluate_mrr_at_5, per_entry_reciprocal_rank
-from .model import KEY_COLUMNS, TOP_K, fit_ranker, predict_top5
+from .model import KEY_COLUMNS, RULE_DIAGNOSTIC_PREFIX, TOP_K, fit_ranker, predict_top5
 
 N_BOOT = 1000
 LR_GRID = [{"C": c} for c in (0.01, 0.1, 1, 10)]
@@ -316,13 +316,19 @@ def _mask(ctx: _Context, masked_pairs, seed: int) -> dict:
                     f"test {rate['test']['rows_with_nonnull_id']}/{rate['test']['rows']})")
         lr, lr_model = _fit_select(ctx, table, estimator="logreg", grid=LR_GRID, features=None, seed=seed,
                                    name=f"logistic_regression_mask_{frac:g}")
+        features_used = {"logistic_regression": lr_model.features_used_}
         try:
-            lgbm = _fit_select(ctx, table, estimator="lgbm_ranker", grid=LGBM_GRID, features=None, seed=seed,
-                               name=f"lightgbm_lambdarank_mask_{frac:g}")[0]
+            lgbm, lgbm_model = _fit_select(ctx, table, estimator="lgbm_ranker", grid=LGBM_GRID, features=None,
+                                           seed=seed, name=f"lightgbm_lambdarank_mask_{frac:g}")
+            features_used["lightgbm_ranker"] = lgbm_model.features_used_
         except ImportError as e:
             lgbm = {"status": "skipped", "reason": f"không import được lightgbm: {e}"}
+        for name, columns in features_used.items():
+            leaked = [c for c in columns if c.startswith(RULE_DIAGNOSTIC_PREFIX)]
+            if leaked:
+                raise ValueError(f"[masked_pairs] mức che {frac:g}: {name} dùng cột chẩn đoán luật {leaked}")
         levels[f"{frac:g}"] = {
-            "mask_fraction": float(frac), "id_columns": cols,
+            "mask_fraction": float(frac), "id_columns": cols, "features_used": features_used,
             "id_columns_used_by_logistic_regression": [c for c in lr_model.features_used_ if c in cols],
             "id_feature_nonnull_rate": rate,
             "logistic_regression": lr, "lightgbm_ranker": lgbm}
