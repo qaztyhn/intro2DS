@@ -8,12 +8,62 @@ import pyarrow.parquet as pq
 import pytest
 
 from m3.src.contracts import MaskConfig, make_table, validate_pairs
-from m3.src.features import (FEATURE_NAMES, PAIR_SCHEMA, build_pair_batch, extract_entry_arxiv_ids,
+from m3.src.features import (FEATURE_NAMES, PAIR_SCHEMA, _person_compatible, _rule_authors,
+                             arxiv_submission_year, build_pair_batch, extract_entry_arxiv_ids,
                              get_first_author_surname, is_masked, normalize_title,
                              prepare_pairs)
 from m3.src.pairing import main as run_pairing, read_ids
 
 P, R1, R2 = '2507.00001', '2301.00001', '2301.00002'
+
+
+def test_compound_given_names_without_hyphen():
+    assert _person_compatible('Guangchi Fang', 'Guang-Chi Fang')
+    assert _person_compatible('Honghui Liu', 'Hong-Hui Liu')
+    assert _person_compatible('Man-Di Zhao', 'Mandi Zhao')
+    assert not _person_compatible('Yuqi Wang', 'Yu-Quan Wang')
+    assert not _person_compatible('B. P. Abbott', 'T. Abbott')
+    assert not _person_compatible('Paul A. Smith', 'Paula Smith')
+
+
+def test_rule_author_fragments_and_collaboration_prefix():
+    assert _rule_authors(['Morris', 'M. R. (2020)']) == ['M. R. Morris']
+    assert _rule_authors(['Hagendorff', 'T. (2020)']) == ['T. Hagendorff']
+    assert _rule_authors(['Smith', 'Jane Doe']) == ['Smith', 'Jane Doe']
+    assert _person_compatible('M. Abdul Karim', 'Desi Collaboration M. Abdul-Karim')
+    assert not _person_compatible('M. Abdul Karim', 'Desi Collaboration T. Abdul-Karim')
+    assert not _person_compatible('B. P. Abbott', 'The Ligo Scientific Collaboration')
+
+
+def test_arxiv_id_year_is_submission_year():
+    assert arxiv_submission_year('2301.00001') == 2023
+    assert arxiv_submission_year('1912.11929') == 2019
+    assert arxiv_submission_year('0704.0001') == 2007
+    assert arxiv_submission_year('hep-th/9901001') == 1999
+    assert arxiv_submission_year('0703.0001') is None
+
+
+def test_rule_year_uses_arxiv_id_when_reference_date_conflicts():
+    bib = make_table('bibtex', [dict(arxiv_id=P, citation_key='k',
+                                    title='GASOL: Gas Analysis and Optimization',
+                                    authors=['Elvira Albert'], year=2020)])
+    refs = make_table('references', [dict(arxiv_id=P, ref_arxiv_id='1912.11929',
+                                          ref_title='GASOL: Gas Analysis and Optimization',
+                                          ref_authors=['Elvira Albert'],
+                                          ref_submission_date='2014-12-15')])
+    row = build_pair_batch(arxiv_id=P, bibtex=bib, references=refs).pairs.to_pylist()[0]
+    assert row['year_diff'] == 6  # The baseline model feature is unchanged.
+    assert row['auto_year_diff'] == 1
+    assert row['auto_ref_year_from_id'] is True
+    assert row['auto_author_signal'] == 'first'
+
+
+def test_rule_id_survives_model_feature_mask():
+    bib, refs = tables()
+    batch = build_pair_batch(arxiv_id=P, bibtex=bib, references=refs,
+                             mask=MaskConfig(fraction=1.0, seed=2026))
+    row = batch.pairs.to_pylist()[0]
+    assert row['arxiv_id_match'] is None and row['auto_id_match'] is True
 
 
 def tables():
@@ -120,6 +170,7 @@ def test_prepare_pairs(tmp_path):
                         '--ids-file', str(ids_file), '--output-dir', str(cli_out),
                         '--allow-unverified-snapshot']) == 0
     manifest = json.loads((cli_out / 'manifest.json').read_text())
+    assert manifest['rule'] == 'auto_rule_v5'
     assert manifest['features'] == FEATURE_NAMES
     assert 'title_compact_similarity' in manifest['features']
     assert pq.read_table(out/'pairs.parquet').num_rows == 4

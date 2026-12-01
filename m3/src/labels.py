@@ -25,9 +25,19 @@ from .contracts import (
     validate_table,
 )
 
+RULE_V5_COLUMNS = frozenset({
+    'auto_author_signal', 'auto_title_exact_match',
+    'auto_id_conflict', 'auto_multiple_ids',
+    'auto_id_match', 'auto_id_metadata_conflict',
+    'auto_id_full_author_conflict', 'auto_year_diff',
+    'auto_ref_year_from_id',
+    'auto_entry_year_missing', 'auto_author_pair_count',
+    'auto_first_author_compatible',
+})
+
 
 META_FIELDS = ("difficulty", "reason", "evidence_url", "assisted_by")
-AUTO_RULE_VERSION = "auto_rule_v3"
+AUTO_RULE_VERSION = "auto_rule_v5"
 
 
 def fingerprint_index(table):
@@ -328,14 +338,13 @@ def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_thresho
 
 def _rule_matches(pairs, selected, title_threshold):
     """Yield the same unique matches for labeling and match-rate selection."""
-    required = {"auto_id_match", "title_similarity", "first_author_match", "year_diff"}
+    required = RULE_V5_COLUMNS | {"title_similarity", "year_diff"}
     if not required <= set(pairs.column_names):
         raise ValueError(f"[pairs] missing auto rule features {sorted(required - set(pairs.column_names))}; rerun unmasked pairing")
     if not pa.types.is_boolean(pairs.schema.field("auto_id_match").type):
         raise ValueError("[pairs] auto_id_match must be boolean")
     groups = defaultdict(list)
-    rule_columns = required | {"title_exact_match", "auto_multiple_ids", "auto_id_conflict",
-                               "auto_title_exact_match", "auto_author_signal", "auto_id_match"}
+    rule_columns = required
     columns = [*KEYS["pairs"], *sorted(rule_columns.intersection(pairs.column_names))]
     for values in column_rows(pairs, columns):
         paper, key = values[:2]
@@ -344,35 +353,47 @@ def _rule_matches(pairs, selected, title_threshold):
     for (paper, key), candidates in sorted(groups.items()):
         if any(r.get('auto_multiple_ids') is True for r in candidates):
             continue
-        matches = [r for r in candidates if r["auto_id_match"] is True]
+        rejected_id_refs = set()
+        matches = [r for r in candidates if r['auto_id_match'] is True]
         # Multiple exact ID hits remain ambiguous, even if text favors one.
         if len(matches) > 1:
             continue
+        if matches:
+            hit = matches[0]
+            similarity = hit.get('title_similarity')
+            title_supported = (hit.get('auto_title_exact_match') is True
+                               or similarity is not None and
+                               (similarity >= title_threshold
+                                or similarity >= 0.80
+                                and (hit.get('auto_author_pair_count') or 0) >= 2))
+            if (not title_supported or hit.get('auto_id_metadata_conflict') is True
+                    or hit.get('auto_id_full_author_conflict') is True):
+                rejected_id_refs.add(hit['ref_arxiv_id'])
+                matches = []
         if not matches:
-            # A stated ID pointing outside the candidate pool must not be
-            # overridden by a plausible title match.
-            if any(r.get('auto_id_conflict') is True for r in candidates):
-                continue
-            exact = [r for r in candidates if r.get('auto_title_exact_match') is True
-                     or ('auto_title_exact_match' not in r
-                         and (r.get('title_exact_match') is True
-                              or r.get('title_similarity') == 1.0))]
+            # Treat an unsupported ID as untrusted. Never reconsider the
+            # rejected candidate through the weaker metadata route.
+            metadata_candidates = [r for r in candidates
+                                   if r['ref_arxiv_id'] not in rejected_id_refs]
+            exact = [r for r in metadata_candidates if r['auto_title_exact_match'] is True]
             if exact:
                 matches = [r for r in exact if
-                           (r.get('year_diff') in (None, 0, 1)
-                            and (r.get('auto_author_signal') in ('first', 'coauthors', 'etal')
-                                or (r.get('auto_author_signal') == 'organization'
-                                    and r.get('year_diff') == 0)))
-                           or (r.get('auto_author_signal') is None
-                               and 'auto_author_signal' not in r
-                               and r['first_author_match'] is True
-                               and r['year_diff'] in (None, 0))]
+                           (r.get('auto_year_diff', r['year_diff']) is not None
+                            and r.get('auto_year_diff', r['year_diff']) <= 2
+                            and r.get('auto_author_signal') in
+                                ('first', 'coauthors', 'etal', 'organization'))
+                           or (r.get('auto_entry_year_missing') is True
+                               and r.get('auto_author_signal') in ('first', 'coauthors')
+                               and (r.get('auto_author_pair_count') or 0) >= 2)]
             else:
-                matches = [r for r in candidates
+                matches = [r for r in metadata_candidates
                            if r.get('title_similarity') is not None
                            and r['title_similarity'] >= title_threshold
-                           and r['first_author_match'] is True
-                           and r['year_diff'] in (None, 0)]
+                           and r.get('auto_year_diff', r['year_diff']) is not None
+                           and ((r.get('auto_author_pair_count') or 0) >= 2
+                                and r.get('auto_year_diff', r['year_diff']) <= 2
+                                or r.get('auto_first_author_compatible') is True
+                                and r.get('auto_year_diff', r['year_diff']) <= 2)]
         if len(matches) == 1:
             yield paper, key, matches[0]["ref_arxiv_id"]
 
