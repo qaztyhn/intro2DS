@@ -143,3 +143,26 @@ def test_read_ids(tmp_path):
     p.write_text(P+'\n'+P+'v2\n')
     with pytest.raises(ValueError,match='duplicate'):
         read_ids(p)
+
+
+def test_within_entry_relative_titles():
+    from m3.src.model import fit_ranker
+
+    bib = make_table('bibtex', [dict(arxiv_id=P, citation_key='k', title='ab')])
+    refs = make_table('references', [dict(arxiv_id=P, ref_arxiv_id=f'2301.0000{i}', ref_title=t)
+                                    for i, t in enumerate(['ab', 'ac', 'ad'], 1)])
+    batch = build_pair_batch(arxiv_id=P, bibtex=bib, references=refs)
+    validate_pairs(batch.queries, refs, batch.pairs)
+    cols = batch.pairs.to_pydict()
+    assert cols['candidate_count'] == [3]*3
+    assert cols['title_similarity_rank'] == [1, 2, 2]
+    assert cols['title_similarity_gap_best'] == cols['title_compact_gap_best'] == [0, .5, .5]
+    assert cols['title_similarity_margin'] == [.5, -.5, -.5]
+    assert cols['title_similarity_z'] == pytest.approx([2**.5, -2**-.5, -2**-.5])
+    one = build_pair_batch(arxiv_id=P, bibtex=bib, references=refs.slice(0, 1)).pairs.to_pylist()[0]
+    assert one['title_similarity_z'] is one['title_similarity_margin'] is None
+    labels = make_table('labels', [dict(arxiv_id=P, citation_key='k', groundtruth_arxiv_id=R1,
+                                        member_id='m', label_source='manual')])
+    model = fit_ranker(pairs=batch.pairs, labels=labels, splits=make_table('splits', [dict(arxiv_id=P, partition='train')]), seed=1)
+    assert set(cols).intersection({'candidate_count'} | {k for k in cols if k.startswith('title_')}) <= set(model.features_used_)
+    assert not any(k.startswith('auto_') for k in model.features_used_)

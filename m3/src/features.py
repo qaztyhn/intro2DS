@@ -25,6 +25,14 @@ from .contracts import (MaskConfig, SCHEMAS, make_table, normalize_arxiv_id,
 
 LOG = logging.getLogger(__name__)
 EXTRA_FEATURES = [
+    pa.field('title_token_set_similarity', pa.float64()),
+    pa.field('title_partial_similarity', pa.float64()),
+    pa.field('title_similarity_rank', pa.int32()),
+    pa.field('title_similarity_gap_best', pa.float64()),
+    pa.field('title_similarity_margin', pa.float64()),
+    pa.field('title_similarity_z', pa.float64()),
+    pa.field('title_compact_gap_best', pa.float64()),
+    pa.field('candidate_count', pa.int32()),
     pa.field('title_compact_similarity', pa.float64()),
     pa.field('title_exact_match', pa.bool_()),
     pa.field('title_token_jaccard', pa.float64()),
@@ -304,6 +312,8 @@ def _features(e, r, ids, ref_id, rule_ids=None):
     ya, yb = e['year'], r['year']
     ca, cb = e['count'], r['count']
     return {
+        'title_token_set_similarity': fuzz.token_set_ratio(a, b) / 100 if a and b else None,
+        'title_partial_similarity': fuzz.partial_ratio(a, b) / 100 if a and b else None,
         'title_compact_similarity': fuzz.ratio(e['compact'], r['compact']) / 100 if a and b else None,
         'title_similarity': fuzz.ratio(a, b) / 100 if a and b else None,
         'first_author_match': _same(e['first'], r['first']),
@@ -327,6 +337,29 @@ def _features(e, r, ids, ref_id, rule_ids=None):
         'auto_id_conflict': bool(rule_ids and ref_id not in rule_ids),
         'auto_multiple_ids': len(rule_ids or ()) > 1,
     }
+
+
+def _relative_titles(rows):
+    scores = sorted((r['title_similarity'] for r in rows if r['title_similarity'] is not None), reverse=True)
+    ranks = {}
+    for index, score in enumerate(scores, 1):
+        ranks.setdefault(score, index)
+    compact_best = max((r['title_compact_similarity'] for r in rows
+                        if r['title_compact_similarity'] is not None), default=None)
+    if len(ranks) > 1:
+        mean = math.fsum(scores) / len(scores)
+        std = math.sqrt(math.fsum((v - mean) ** 2 for v in scores) / len(scores))
+    for row in rows:
+        score, compact = row['title_similarity'], row['title_compact_similarity']
+        row['candidate_count'] = len(rows)
+        row['title_similarity_rank'] = ranks.get(score)
+        row['title_similarity_gap_best'] = scores[0] - score if score is not None else None
+        row['title_compact_gap_best'] = compact_best - compact if compact is not None else None
+        row['title_similarity_margin'] = None
+        if score is not None and len(scores) > 1:
+            other = scores[1] if score == scores[0] else scores[0]
+            row['title_similarity_margin'] = score - other
+        row['title_similarity_z'] = (score - mean) / std if score is not None and len(ranks) > 1 else None
 
 
 def _id(raw, where):
@@ -398,9 +431,12 @@ def build_pair_batch(*, arxiv_id, bibtex, references, mask: MaskConfig | None = 
         ids = extract_entry_arxiv_ids(e, masked_fields=blocked)
         rule_ids = extract_entry_arxiv_ids(e)
         prepared = _prepared(e['title'], e['authors'], _valid_year(e['year']))
+        entry_rows = []
         for ref_id, r in prepared_refs:
-            rows.append({'arxiv_id': paper, 'citation_key': e['citation_key'], 'ref_arxiv_id': ref_id,
+            entry_rows.append({'arxiv_id': paper, 'citation_key': e['citation_key'], 'ref_arxiv_id': ref_id,
                          **_features(prepared, r, ids, ref_id, rule_ids)})
+        _relative_titles(entry_rows)
+        rows.extend(entry_rows)
     pairs = pa.Table.from_pylist(rows, schema=PAIR_SCHEMA) if rows else PAIR_SCHEMA.empty_table()
     validate_pairs(queries, refs_table, pairs)
     return PairBatch(queries, pairs)
