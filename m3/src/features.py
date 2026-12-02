@@ -685,7 +685,7 @@ def prepare_pairs(*, catalog_dir, bibtex_path, publication_ids, output_dir, mask
                            rule_matched_entries=0, eligible=False)
                 try:
                     pairs, matched = _prepare_paper(a, bib, grouped, status, mask)
-                except ValueError as exc:
+                except (ValueError, KeyError, TypeError) as exc:
                     report.append(dict(row, reason=f"error:{str(exc)[:200]}"))
                     continue
                 if len(pairs):

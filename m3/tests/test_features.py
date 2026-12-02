@@ -217,6 +217,53 @@ def test_prepare_pairs(tmp_path):
         assert all('snapshot' in row['reason'] for row in csv.DictReader(stream))
 
 
+@pytest.mark.parametrize("error", [KeyError, TypeError])
+def test_prepare_pairs_isolates_metadata_errors(tmp_path, monkeypatch, error):
+    from m3.src import features
+
+    bib, refs = tables()
+    other = "2507.00002"
+    bib = make_table("bibtex", bib.to_pylist() + [
+        dict(arxiv_id=other, citation_key="q3", title="Another paper")])
+    refs = make_table("references", refs.to_pylist() + [
+        dict(arxiv_id=other, ref_arxiv_id=R1, ref_title="Another paper")])
+    catalog = tmp_path / "catalog"
+    catalog.mkdir()
+    bib_path = tmp_path / "bibtex.parquet"
+    pq.write_table(bib, bib_path)
+    for name, table in {
+        "papers": make_table("papers", [dict(arxiv_id=a) for a in (P, other)]),
+        "references": refs,
+        "queries": make_table("queries", [
+            dict(arxiv_id=r["arxiv_id"], citation_key=r["citation_key"]) for r in bib.to_pylist()]),
+        "crawl_status": make_table("crawl_status", [
+            dict(arxiv_id=P, status="ok", candidate_count=2),
+            dict(arxiv_id=other, status="ok", candidate_count=1)]),
+    }.items():
+        pq.write_table(table, catalog / f"{name}.parquet")
+
+    original = features._prepare_paper
+
+    def fail_first(a, *args, **kwargs):
+        if a == P:
+            raise error("malformed metadata")
+        return original(a, *args, **kwargs)
+
+    monkeypatch.setattr(features, "_prepare_paper", fail_first)
+    out = prepare_pairs(catalog_dir=catalog, bibtex_path=bib_path,
+                        publication_ids=[P, other], output_dir=tmp_path / "out")
+    with (out / "pairing_report.csv").open(encoding="utf-8", newline="") as stream:
+        bad, good = list(csv.DictReader(stream))
+    assert bad["arxiv_id"] == P and bad["eligible"] == "False"
+    assert bad["reason"].startswith("error:") and "malformed metadata" in bad["reason"]
+    assert bad["pair_count"] == bad["rule_matched_entries"] == "0"
+    assert good["arxiv_id"] == other and good["eligible"] == "True"
+    assert good["pair_count"] == "1"
+    pairs = pq.read_table(out / "pairs.parquet")
+    assert pairs.schema.equals(PAIR_SCHEMA)
+    assert pairs["arxiv_id"].to_pylist() == [other]
+
+
 def test_read_ids(tmp_path):
     p=tmp_path/'ids.txt'; p.write_text(P+'\n'+R1+'\n')
     assert read_ids(p)==[P,R1]
