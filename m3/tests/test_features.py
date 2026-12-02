@@ -6,6 +6,7 @@ import pyarrow as pa
 
 import pyarrow.parquet as pq
 import pytest
+from rapidfuzz import fuzz
 
 from m3.src.contracts import MaskConfig, make_table, validate_pairs
 from m3.src.features import (FEATURE_NAMES, PAIR_SCHEMA, _person_compatible, _rule_authors,
@@ -100,6 +101,49 @@ def test_cleaning():
     assert extract_entry_arxiv_ids({'arxiv_id': P, 'doi': '10.48550/arXiv.2301.00001'}) == {R1}
     assert extract_entry_arxiv_ids({'arxiv_id': P, 'doi': '10.1000/2301.00001'}) == set()
     assert extract_entry_arxiv_ids({'arxiv_id': P, 'journal': 'arXiv:hep-th/9901001v2'}) == {'hep-th/9901001'}
+
+
+@pytest.mark.parametrize('entry,reference', [
+    (r'Spinning and excited black holes in Einstein-scalar-Gauss\textendashBonnet theory',
+     'Spinning and excited black holes in Einstein-scalar-Gauss–Bonnet theory'),
+    (r'Spinning black holes in Einstein\textendashGauss-Bonnet\textendashdilaton theory: Nonperturbative solutions',
+     'Spinning black holes in Einstein–Gauss-Bonnet–dilaton theory: Nonperturbative solutions'),
+    (r'Post-Newtonian gravitational and scalar waves in scalar-Gauss\textendashBonnet gravity',
+     'Post-Newtonian gravitational and scalar waves in scalar-Gauss–Bonnet gravity'),
+    (r'Broad search for gravitational waves from subsolar-mass binaries through LIGO and Virgo\textquoterights third observing run',
+     'Broad search for gravitational waves from subsolar-mass binaries through LIGO and Virgo’s third observing run'),
+])
+def test_manual_tex_title_variants_normalize_exactly(entry, reference):
+    assert normalize_title(entry) == normalize_title(reference)
+
+
+def test_manual_math_title_variant_passes_near_threshold():
+    entry = r'Efficient magic state factories with a catalyzed $|\text{CC}{Z}\rangle$ to $2|{T}\rangle$ transformation'
+    reference = 'Efficient magic state factories with a catalyzed|CCZ⟩to2|T⟩transformation'
+    left, right = normalize_title(entry), normalize_title(reference)
+    assert left != right
+    assert left.replace(' ', '') == right.replace(' ', '')
+    assert fuzz.ratio(left, right) / 100 >= .95
+
+
+@pytest.mark.parametrize('full,initialled', [
+    ('Rajeev Acharya', 'R. Acharya'),
+    ('Deborah Ferguson', 'D. Ferguson'),
+    ('David Reitze', 'D. Reitze'),
+])
+def test_id_author_conflict_respects_compatible_first_initial(full, initialled):
+    title = 'A distinct paper title'
+    bib = make_table('bibtex', [dict(arxiv_id=P, citation_key='k', title=title,
+                                    authors=[full], year=2023,
+                                    url=f'https://arxiv.org/abs/{R1}')])
+    refs = make_table('references', [dict(arxiv_id=P, ref_arxiv_id=R1,
+                                          ref_title=title,
+                                          ref_authors=[initialled, 'Evelyn Allsup'],
+                                          ref_submission_date='2023-01-01')])
+    row = build_pair_batch(arxiv_id=P, bibtex=bib, references=refs).pairs.to_pylist()[0]
+    assert row['auto_id_match'] is True
+    assert row['auto_author_signal'] == 'first'
+    assert row['auto_id_full_author_conflict'] is False
 
 
 def test_pairs_and_missing():
@@ -206,7 +250,7 @@ def test_prepare_pairs(tmp_path, capsys):
                      "--expected-bibtex-sha256", ""])
     assert not (tmp_path / "unverified").exists()
     manifest = json.loads((cli_out / 'manifest.json').read_text())
-    assert manifest['rule'] == 'auto_rule_v7'
+    assert manifest['rule'] == 'auto_rule_v8'
     assert manifest['features'] == FEATURE_NAMES
     assert 'title_compact_similarity' in manifest['features']
     assert pq.read_table(out/'pairs.parquet').num_rows == 4

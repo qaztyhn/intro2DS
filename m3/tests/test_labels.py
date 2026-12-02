@@ -197,7 +197,7 @@ def test_rule_fallback_and_manual_guard():
         label_automatically(**args)
 
 
-def test_auto_rule_v7_title_author_year_and_id_guard():
+def test_auto_rule_v8_title_author_year_and_id_guard():
     from m3.src.features import build_pair_batch, normalize_auto_title
 
     assert normalize_auto_title(r'KIC: \ensuremath\delta Sct') == normalize_auto_title('KIC: \u03b4 Sct')
@@ -304,6 +304,12 @@ def test_auto_rule_v7_title_author_year_and_id_guard():
     assert predict(dict(title=title, authors=['Alice Alpha'], year=2024,
                         url=f'https://arxiv.org/abs/{R}'),
                    [(R, title, ['A. Alpha'], 2023)]) == [R]
+    for full, initialled in [('Rajeev Acharya', 'R. Acharya'),
+                             ('Deborah Ferguson', 'D. Ferguson'),
+                             ('David Reitze', 'D. Reitze')]:
+        assert predict(dict(title=title, authors=[full], year=2024,
+                            url=f'https://arxiv.org/abs/{R}'),
+                       [(R, title, [initialled, 'Evelyn Allsup'], 2023)]) == [R]
     assert predict(dict(title=title, authors=['John Smith', 'J. Doe'], year=2024,
                         url=f'https://arxiv.org/abs/{R}'),
                    [(R, title, ['Jane Brown', 'J. Doe'], 2023)]) == []

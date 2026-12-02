@@ -268,7 +268,7 @@ def test_labeling_rejects_old_or_unknown_rule_features_even_with_snapshot_overri
         manifest["rule"] = rule
     path.write_text(json.dumps(manifest))
     output = tmp_path / "labeling"
-    with pytest.raises(ValueError, match="expected rule=auto_rule_v7; rerun pairing"):
+    with pytest.raises(ValueError, match="expected rule=auto_rule_v8; rerun pairing"):
         run_labeling(input_dir=inputs, manual_csvs=[gold], bibtex=inputs / "bibtex.parquet", output_dir=output,
                      allow_unverified_snapshot=allow_unverified)
     assert not output.exists()

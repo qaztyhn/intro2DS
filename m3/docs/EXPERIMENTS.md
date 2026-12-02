@@ -18,7 +18,7 @@ python -m pip install -r m3/src/requirements.txt
 
 Trên macOS, LightGBM cần thư viện hệ thống `libomp` (`brew install libomp` nếu chưa có).
 
-Luật hiện tại là `auto_rule_v7`: giữ ngày reference hợp lệ, chỉ dự phòng bằng năm arXiv khi ngày thiếu hoặc không đọc được. Chạy lại `m3.src.pairing` rồi `m3.src.labeling run` để cập nhật pairs và nhãn auto trước khi dựng đầu vào model. Manifest khai báo luật cũ không đủ điều kiện labeling/export chính thức. Xem [đối chiếu đề và Q&A](REQUIREMENTS.md).
+Luật hiện tại là `auto_rule_v8`: giữ ngày reference hợp lệ, chỉ dự phòng bằng năm arXiv khi ngày thiếu hoặc không đọc được. Chạy lại `m3.src.pairing` rồi `m3.src.labeling run` để cập nhật pairs và nhãn auto trước khi dựng đầu vào model. Manifest khai báo luật cũ không đủ điều kiện labeling/export chính thức. Xem [đối chiếu đề và Q&A](REQUIREMENTS.md).
 
 Từ lượt labeling đã có splits, dựng đầu vào theo đúng tập paper. Để chạy thí nghiệm che ID trên cùng tập khóa, thêm các tùy chọn như ví dụ sau:
 

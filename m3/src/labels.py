@@ -39,7 +39,7 @@ RULE_COLUMNS = frozenset({
 
 
 META_FIELDS = ("difficulty", "reason", "evidence_url", "assisted_by")
-AUTO_RULE_VERSION = "auto_rule_v7"
+AUTO_RULE_VERSION = "auto_rule_v8"
 
 
 def fingerprint_index(table):
