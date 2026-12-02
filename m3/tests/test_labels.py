@@ -192,7 +192,7 @@ def test_rule_fallback_and_manual_guard():
         label_automatically(**args)
 
 
-def test_auto_rule_v5_title_author_year_and_id_guard():
+def test_auto_rule_v6_title_author_year_and_id_guard():
     from m3.src.features import build_pair_batch, normalize_auto_title
 
     assert normalize_auto_title(r'KIC: \ensuremath\delta Sct') == normalize_auto_title('KIC: \u03b4 Sct')
@@ -261,6 +261,14 @@ def test_auto_rule_v5_title_author_year_and_id_guard():
                     (S, title, ['David Chuang'], 2024)]) == []
     assert predict(dict(title=title, authors=['John Chuang'], year=2024,
                         url='https://arxiv.org/abs/2506.22790'), [ref]) == [R]
+    assert predict(dict(title='A distinct paper titles', authors=['John Chuang'], year=2024,
+                        url='https://arxiv.org/abs/2506.22790'), [ref]) == []
+    assert predict(dict(title='A distinct paper titles', authors=['John Chuang'], year=2024,
+                        url=f'https://arxiv.org/abs/{R}'), [ref]) == [R]
+    assert predict(dict(title='A distinct paper titles', authors=['John Chuang'], year=2024,
+                        url=f'https://arxiv.org/abs/{R}'),
+                   [(R, 'An unrelated paper', ['John Chuang'], 2024),
+                    (S, title, ['John Chuang', 'Jane Doe'], 2023)]) == []
     assert predict(dict(title=title, authors=['John Chuang'], year=2024,
                         url=f'https://arxiv.org/abs/{R} and https://arxiv.org/abs/{S}'),
                    [ref]) == []

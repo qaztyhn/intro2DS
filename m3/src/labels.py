@@ -39,7 +39,7 @@ RULE_V5_COLUMNS = frozenset({
 
 
 META_FIELDS = ("difficulty", "reason", "evidence_url", "assisted_by")
-AUTO_RULE_VERSION = "auto_rule_v5"
+AUTO_RULE_VERSION = "auto_rule_v6"
 
 
 def fingerprint_index(table):
@@ -364,6 +364,8 @@ def _rule_matches(pairs, selected, title_threshold):
     for (paper, key), candidates in sorted(groups.items()):
         if any(r.get('auto_multiple_ids') is True for r in candidates):
             continue
+        has_explicit_id = any(r.get('auto_id_match') is True
+                              or r.get('auto_id_conflict') is True for r in candidates)
         rejected_id_refs = set()
         matches = [r for r in candidates if r['auto_id_match'] is True]
         # Multiple exact ID hits remain ambiguous, even if text favors one.
@@ -383,7 +385,8 @@ def _rule_matches(pairs, selected, title_threshold):
                 matches = []
         if not matches:
             # Treat an unsupported ID as untrusted. Never reconsider the
-            # rejected candidate through the weaker metadata route.
+            # rejected candidate through the weaker metadata route. With an
+            # explicit ID, fallback requires an exact normalized title.
             metadata_candidates = [r for r in candidates
                                    if r['ref_arxiv_id'] not in rejected_id_refs]
             exact = [r for r in metadata_candidates if r['auto_title_exact_match'] is True]
@@ -396,7 +399,7 @@ def _rule_matches(pairs, selected, title_threshold):
                            or (r.get('auto_entry_year_missing') is True
                                and r.get('auto_author_signal') in ('first', 'coauthors')
                                and (r.get('auto_author_pair_count') or 0) >= 2)]
-            else:
+            elif not has_explicit_id:
                 matches = [r for r in metadata_candidates
                            if r.get('title_similarity') is not None
                            and r['title_similarity'] >= title_threshold

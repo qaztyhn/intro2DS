@@ -206,7 +206,7 @@ def test_prepare_pairs(tmp_path, capsys):
                      "--expected-bibtex-sha256", ""])
     assert not (tmp_path / "unverified").exists()
     manifest = json.loads((cli_out / 'manifest.json').read_text())
-    assert manifest['rule'] == 'auto_rule_v5'
+    assert manifest['rule'] == 'auto_rule_v6'
     assert manifest['features'] == FEATURE_NAMES
     assert 'title_compact_similarity' in manifest['features']
     assert pq.read_table(out/'pairs.parquet').num_rows == 4
