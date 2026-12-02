@@ -148,6 +148,8 @@ M3 không có một CLI điều phối cả 7 stage: catalog dùng `inputs.prepa
    python -m m3.src.pairing --catalog-dir /data/catalog --bibtex-path /data/m2/bibtex.parquet --ids-file /data/matching.txt --expected-bibtex-sha256 "$BIBTEX_SHA256" --output-dir /data/pairing
    ```
 
+   Luôn mở `pairing_report.csv` và lọc cột `reason` bắt đầu bằng `error:` trước khi sang bước labeling. CLI trả mã 1 nếu có bất kỳ paper nào bị lỗi xử lý, in tổng số paper lỗi và tối đa 5 thông báo đầu tiên; các file đầu ra được giữ để chẩn đoán, không dùng làm đầu vào labeling cho đến khi xử lý lỗi.
+
 3. Lập packet, rà các entry, rồi nhập CSV đã rà. Dùng cùng snapshot BibTeX qua các bước. Thư mục đầu vào labeling tập hợp queries, crawl_status, pairs, assignments và hai sổ đăng ký manual/auto. Phải giữ manifest nguyên gốc của pairing không mask (`mask_fraction=0`) và cột `auto_id_match`; checksum phải khớp file pairs. Chỉ dùng `--allow-no-manifest` khi chấp nhận nguồn chưa xác minh; không bỏ qua manifest sai hoặc cột thiếu. Mặc định `--min-auto-eval-labels 10` yêu cầu auto valid/test có ít nhất 10 nhãn match mỗi paper (ngưỡng chất lượng do nhóm chọn, không phải quota mới của đề); nếu thiếu paper đạt ngưỡng, `match_rate` báo lỗi ngay khi chọn, còn với random/sổ đăng ký, lỗi ở bước chia tập cho ra `complete=false` và không xuất splits.
 
    ```bash

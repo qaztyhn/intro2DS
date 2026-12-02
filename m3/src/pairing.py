@@ -61,6 +61,7 @@ def main(argv=None):
                            publication_ids=ids, output_dir=args.output_dir, mask=mask)
     with (output / 'pairing_report.csv').open(encoding='utf-8', newline='') as f:
         rows = list(csv.DictReader(f))
+    errors = [r for r in rows if r['reason'].startswith('error:')]
     eligible = sum(r['eligible'] == 'True' for r in rows)
     total_pairs = sum(int(r['pair_count']) for r in rows)
     unchanged = (checksums == bibtex_checksums(args.bibtex_path)
@@ -85,6 +86,11 @@ def main(argv=None):
     print(f'Output: {output}')
     if eligible != len(ids):
         print('WARNING: some selected papers cannot be labeled; review pairing_report.csv with TV2.')
+    if errors:
+        print(f'ERROR: {len(errors)} paper(s) failed during pairing; review pairing_report.csv before labeling.')
+        for row in errors[:5]:
+            print(f"  {row['arxiv_id']}: {row['reason']}")
+        return 1
     return 0
 
 

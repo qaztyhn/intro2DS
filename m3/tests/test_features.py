@@ -160,7 +160,7 @@ def test_mask():
         build_pair_batch(arxiv_id=P, bibtex=bib, references=refs, mask=MaskConfig(fraction=2))
 
 
-def test_prepare_pairs(tmp_path):
+def test_prepare_pairs(tmp_path, capsys):
     bib, refs = tables()
     empty_paper = '2507.00002'
     bib = make_table('bibtex', bib.to_pylist() + [{'arxiv_id':empty_paper,'citation_key':'q3'}])
@@ -209,6 +209,19 @@ def test_prepare_pairs(tmp_path):
     assert bad['eligible'] == 'False' and bad['reason'].startswith('error:')
     assert bad['pair_count'] == bad['rule_matched_entries'] == '0'
     assert pq.read_table(partial/'pairs.parquet').num_rows == 4
+    # The CLI must fail even though diagnostic output and good pairs remain.
+    ids_file.write_text(P + '\n' + empty_paper + '\n')
+    error_out = tmp_path / 'cli-error'
+    assert run_pairing(['--catalog-dir', str(catalog), '--bibtex-path', str(kwargs['bibtex_path']),
+                        '--ids-file', str(ids_file), '--output-dir', str(error_out),
+                        '--allow-unverified-snapshot']) == 1
+    captured = capsys.readouterr().out
+    assert 'ERROR: 1 paper(s) failed during pairing' in captured
+    assert f'{empty_paper}: error:' in captured
+    assert (error_out / 'manifest.json').is_file()
+    assert pq.read_table(error_out / 'pairs.parquet').num_rows == 4
+    with (error_out / 'pairing_report.csv').open(encoding='utf-8') as stream:
+        assert sum(r['reason'].startswith('error:') for r in csv.DictReader(stream)) == 1
     pq.write_table(bib, kwargs['bibtex_path'])
     # Snapshot drift is also diagnosed per paper.
     pq.write_table(make_table('queries',[{'arxiv_id':P,'citation_key':'other'}]),catalog/'queries.parquet')
