@@ -94,8 +94,9 @@ SEVERITY = {
     "root_not_document": "error", "document_as_child": "error", "self_loop": "error",
     "cycle": "error", "publication_prefix": "error", "duplicate_citation_key": "error",
     "root_count": "error", "internal_mismatch": "error",
+    "multi_parent": "error", "duplicate_edge": "error",
     # warnings
-    "multi_parent": "warning", "duplicate_edge": "warning", "cite_key_missing": "warning",
+    "cite_key_missing": "warning",
     "reference_heading": "warning", "root_id_convention": "warning",
 }
 
