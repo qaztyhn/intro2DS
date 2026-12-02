@@ -159,6 +159,8 @@ M3 không có một CLI điều phối cả 7 stage: catalog dùng `inputs.prepa
    python -m m3.src.labeling run --input-dir /data/label-input --pairing-manifest /data/pairing/manifest.json --bibtex /data/m2/bibtex.parquet --manual-csv /data/reviewed.csv --output-dir /data/label-run
    ```
 
+   `--bibtex` là bắt buộc cho `labeling run`, kể cả lượt chẩn đoán dùng override manifest. Lệnh kiểm tra fingerprint của các dòng manual đã điền nhãn và checksum của snapshot thực sự được truyền vào. Manifest ghi `bibtex_snapshot_verified` và `manual_fingerprints_verified`; export chính thức yêu cầu cả hai bằng true. Hàm import mức thấp có chế độ legacy tường minh cho CSV không có fingerprint, được mô tả trong [LABELS.md](m3/docs/LABELS.md), nhưng chế độ đó không tạo lượt labeling đã xác minh.
+
    Luật hiện tại là `auto_rule_v7`: chỉ dùng năm arXiv dự phòng khi ngày reference thiếu/không đọc được, giữ ngày S2 hợp lệ theo Q&A M1. Manifest pairing/labeling khai báo luật cũ bị từ chối. Chạy lại `m3.src.pairing` rồi `m3.src.labeling run` trước khi dựng đầu vào model. Labeling kiểm tra đủ ứng viên và query của paper được chọn theo catalog độc lập, tránh nhận match giả do thiếu dòng pairs.
 
 4. Dựng thư mục đầu vào model mới từ lượt labeling hoàn tất. Công cụ yêu cầu manifest labeling có `complete=true`, kiểm tra SHA-256 của pairs, queries, labels, splits và hai registry manual/auto, rồi lọc pairs và queries theo paper trong splits. `label_meta.csv` được sao chép/xác minh khi có trong manifest và model tự nạp; không cần chỉ CSV bên ngoài. Huấn luyện và xuất với cấu hình đường dẫn của nhóm.
@@ -214,6 +216,8 @@ Export cuối yêu cầu `snapshot_verified_against_tv2=true`, checksum của c�
 Assignment dùng trích dữ liệu theo thành viên phải khớp checksum toàn bảng từ labeling. Metadata easy/hard, nếu model dùng, phải có chuỗi checksum từ labeling qua model input; manual chưa ghi độ khó được báo `unspecified`. Khi sinh mask, dữ liệu BibTeX/catalog gốc cũng phải khớp snapshot trước và sau xử lý, kể cả thay đổi không làm đổi feature.
 
 Final checker kiểm tra schema/nullability và hierarchy theo từng `(arxiv_id, version)`. Mỗi node không phải root phải có đúng một `parent_id` phân biệt trong phiên bản đó; nhiều parent trong cùng phiên bản là lỗi. Deduplication cho phép cùng `element_id` được dùng lại ở các phiên bản khác nhau và gắn với parent khác nhau giữa các phiên bản. Quy tắc này theo cấu trúc cây và ví dụ lưu hierarchy qua các phiên bản trong [đề M2](https://hcmus-cs-ta.github.io/lab-book/intro-ds/statement/parsing/). Hàm `_check_graphs` của [validator M2](m2/src/parsing/validation.py) cũng phát hiện `multi_parent` trong từng phiên bản; final checker M3 chặn trường hợp đó. Xem [đối chiếu yêu cầu](m3/docs/REQUIREMENTS.md).
+
+Khi kiểm tra độc lập dataset đã xuất, gọi `check_dataset(..., splits=...)` với bảng splits gốc đã xác minh. Checker lấy các entry cần dự đoán từ BibTeX và splits trong phạm vi `publication_ids`, nên phát hiện cả trường hợp mất toàn bộ predictions của một paper. Kiểm tra chính thức thiếu splits trả `ok=false`; preview có thể không truyền splits. Xem [ví dụ kiểm tra độc lập](m3/docs/EXPERIMENTS.md#kiểm-tra-độc-lập-dataset-đã-xuất).
 
 `--preview` là đường xuất kiểm tra không xác nhận provenance. Nếu snapshot cũ thiếu checksum M2, phải xác minh lại nguồn với TV2, tạo lượt pairing mới rồi chạy lại labeling, chuẩn bị đầu vào và model. `--pairing-manifest` chỉ khôi phục thông tin từ manifest gốc có checksum đã liên kết với lượt labeling; không thể biến một manifest cũ thiếu bằng chứng thành snapshot đã xác minh.
 

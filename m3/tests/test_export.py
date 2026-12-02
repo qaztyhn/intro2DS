@@ -38,6 +38,18 @@ def make_inputs(predictions="fixture") -> DatasetInputs:
                          bibtex=bibtex, splits=f["splits"], labels=f["labels"], predictions=preds)
 
 
+def make_two_split_inputs() -> DatasetInputs:
+    inputs = make_inputs()
+    inputs.splits = make_table("splits", inputs.splits.to_pylist() + [dict(arxiv_id=P2, partition="valid")])
+    inputs.labels = make_table("labels", inputs.labels.to_pylist() + [dict(
+        arxiv_id=P2, citation_key="q4", groundtruth_arxiv_id=OTHER_REF,
+        label_source="auto", member_id="24120058")])
+    inputs.predictions = make_table("predictions", inputs.predictions.to_pylist() + [dict(
+        arxiv_id=P2, citation_key="q4", partition="valid", groundtruth_arxiv_id=OTHER_REF,
+        cand_1=OTHER_REF)])
+    return inputs
+
+
 def test_export_schema_and_row_counts(tmp_path):
     res = export_dataset(make_inputs(), output_dir=tmp_path / "ds", publication_ids=ALL)
     for name in HF_TABLES:
@@ -46,7 +58,7 @@ def test_export_schema_and_row_counts(tmp_path):
         assert t.schema.names == HF_SCHEMAS[name].names, name
         assert all(t.schema.field(n).type == HF_SCHEMAS[name].field(n).type for n in t.schema.names), name
         assert sum(pq.ParquetFile(p).metadata.num_rows for p in files) == t.num_rows == res.row_counts[name]
-    assert check_dataset(tmp_path / "ds", publication_ids=ALL)["ok"]
+    assert check_dataset(tmp_path / "ds", publication_ids=ALL, splits=fixture()["splits"])["ok"]
 
 
 @pytest.mark.parametrize("shard_size", [1, 100])
@@ -58,7 +70,7 @@ def test_check_dataset_reports_duplicate_elements(tmp_path, shard_size):
     inputs = replace(inputs, elements=pa.concat_tables([inputs.elements, duplicate]))
     root = tmp_path / "ds"
     export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=shard_size)
-    report = check_dataset(root, publication_ids=ALL)
+    report = check_dataset(root, publication_ids=ALL, splits=fixture()["splits"])
     assert not report["ok"]
     assert any("[elements] duplicate" in e and duplicate["element_id"][0].as_py() in e
                for e in report["errors"])
@@ -71,7 +83,7 @@ def test_checker_reports_duplicate_hierarchy_edge(tmp_path, shard_size, version)
     inputs.hierarchy = pa.Table.from_pylist([edge, edge], schema=inputs.hierarchy.schema)
     root = tmp_path / "ds"
     export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=shard_size)
-    report = check_dataset(root, publication_ids=ALL)
+    report = check_dataset(root, publication_ids=ALL, splits=fixture()["splits"])
     assert not report["ok"]
     assert any("[hierarchy] duplicate" in e and edge["element_id"] in e and edge["parent_id"] in e
                for e in report["errors"])
@@ -83,7 +95,7 @@ def test_same_hierarchy_edge_in_different_versions_is_valid(tmp_path):
     inputs.hierarchy = pa.Table.from_pylist([edge, dict(edge, version=2)], schema=inputs.hierarchy.schema)
     root = tmp_path / "ds"
     export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=1)
-    assert check_dataset(root, publication_ids=ALL)["ok"]
+    assert check_dataset(root, publication_ids=ALL, splits=fixture()["splits"])["ok"]
 
 
 def test_check_dataset_detects_candidate_from_other_paper(tmp_path):
@@ -91,7 +103,7 @@ def test_check_dataset_detects_candidate_from_other_paper(tmp_path):
     rows[0]["cand_1"] = OTHER_REF                      # ID chỉ có ở bài P2
     bad = pa.Table.from_pylist(rows, schema=fixture()["predictions"].schema)
     export_dataset(make_inputs(bad), output_dir=tmp_path / "ds", publication_ids=ALL)
-    r = check_dataset(tmp_path / "ds", publication_ids=ALL)
+    r = check_dataset(tmp_path / "ds", publication_ids=ALL, splits=fixture()["splits"])
     assert not r["ok"] and any("không thuộc references" in e and "cand_1" in e for e in r["errors"])
 
 
@@ -101,7 +113,7 @@ def test_check_dataset_rejects_gaps_and_repeated_candidates(tmp_path):
     rows[1]["cand_2"] = rows[1]["cand_1"]
     bad = make_table("predictions", rows)
     export_dataset(make_inputs(bad), output_dir=tmp_path / "ds", publication_ids=ALL)
-    report = check_dataset(tmp_path / "ds", publication_ids=ALL)
+    report = check_dataset(tmp_path / "ds", publication_ids=ALL, splits=fixture()["splits"])
     assert sum("cần 2 ứng viên khác nhau" in error for error in report["errors"]) == 2
 
 
@@ -112,7 +124,7 @@ def test_export_slices_by_publication_ids(tmp_path):
         assert set(t["arxiv_id"].to_pylist()) <= {P}, name
     preds = pq.read_table(next((tmp_path / "ds" / "data" / "predictions").glob("*.parquet")))
     assert set(preds["partition"].to_pylist()) == {"test"}          # partition lấy từ splits chung
-    assert check_dataset(tmp_path / "ds", publication_ids=[P])["ok"]
+    assert check_dataset(tmp_path / "ds", publication_ids=[P], splits=fixture()["splits"])["ok"]
 
 
 def test_dataset_card_has_six_configs_and_loads_streaming(tmp_path):
@@ -135,7 +147,7 @@ def test_only_preview_can_export_empty_predictions(tmp_path):
     assert not (tmp_path / "ds").exists()
     res = export_dataset(inputs, output_dir=tmp_path / "ds", publication_ids=ALL, preview=True)
     assert res.row_counts["predictions"] == 0 and res.shard_counts["predictions"] == 1
-    assert not check_dataset(tmp_path / "ds", publication_ids=ALL)["ok"]
+    assert not check_dataset(tmp_path / "ds", publication_ids=ALL, splits=fixture()["splits"])["ok"]
     assert check_dataset(tmp_path / "ds", publication_ids=ALL, preview=True)["ok"]
 
 
@@ -183,6 +195,7 @@ def export_run(tmp_path):
                                    "catalog_sha256": {name: sha256(work / name) for name in ("papers.parquet", "references.parquet")}}))
     (labeling / "manifest.json").write_text(json.dumps({
         "complete": True, "pairing_manifest_verified": True, "snapshot_verified_against_tv2": True,
+        "bibtex_snapshot_verified": True, "manual_fingerprints_verified": True,
         "rule": AUTO_RULE_VERSION,
         "input_table_sha256": {name: sha256(work / name) for name in ("pairs.parquet", "queries.parquet", "assignments.parquet")},
         "input_sha256": {str(pairing): sha256(pairing)},
@@ -224,7 +237,7 @@ def test_export_cli_connects_labeling_and_model_outputs(tmp_path, export_run):
     assert not target.exists()
     write_model_fixture(tmp_path, inputs.predictions)
     main(args)
-    assert check_dataset(target / "dataset", publication_ids=ALL)["row_counts"]["predictions"] == 3
+    assert check_dataset(target / "dataset", publication_ids=ALL, splits=fixture()["splits"])["row_counts"]["predictions"] == 3
     exported = json.loads((target / "manifest.json").read_bytes())
     assert exported["matching_snapshot"]["papers_sha256"] == sha256(tmp_path / "work/papers.parquet")
     for name in ("elements", "hierarchy"):
@@ -339,7 +352,7 @@ def test_checker_rejects_duplicate_catalog_keys_across_shards(tmp_path, name):
     export_dataset(make_inputs(), output_dir=root, publication_ids=ALL, rows_per_shard=1)
     folder = root / "data" / name
     (folder / "extra.parquet").write_bytes(next(folder.glob("part-*.parquet")).read_bytes())
-    report = check_dataset(root, publication_ids=ALL)
+    report = check_dataset(root, publication_ids=ALL, splits=fixture()["splits"])
     assert not report["ok"]
     assert any(f"[{name}] duplicate" in error for error in report["errors"])
 
@@ -348,7 +361,7 @@ def test_checker_reports_missing_shard(tmp_path):
     root = tmp_path / "ds"
     export_dataset(make_inputs(), output_dir=root, publication_ids=ALL)
     next((root / "data" / "bibtex").glob("*.parquet")).unlink()
-    report = check_dataset(root, publication_ids=ALL)
+    report = check_dataset(root, publication_ids=ALL, splits=fixture()["splits"])
     assert not report["ok"] and any("[bibtex]" in error for error in report["errors"])
 
 
@@ -558,7 +571,7 @@ def test_checker_rejects_invalid_hierarchy_versions(tmp_path, version):
     inputs.hierarchy = pa.Table.from_pylist(rows, schema=inputs.hierarchy.schema)
     root = tmp_path / "dataset"
     export_dataset(inputs, output_dir=root, publication_ids=ALL)
-    report = check_dataset(root, publication_ids=ALL)
+    report = check_dataset(root, publication_ids=ALL, splits=fixture()["splits"])
     assert not report["ok"]
     assert any("version must be a positive integer" in error for error in report["errors"])
 
@@ -586,7 +599,7 @@ def test_checker_rejects_broken_hierarchy_graph(tmp_path, case):
     inputs.hierarchy = pa.Table.from_pylist(rows, schema=inputs.hierarchy.schema)
     root = tmp_path / "dataset"
     export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=1)
-    report = check_dataset(root, publication_ids=ALL)
+    report = check_dataset(root, publication_ids=ALL, splits=fixture()["splits"])
     assert not report["ok"]
     assert any(diagnostic in error for error in report["errors"])
 
@@ -604,7 +617,7 @@ def test_checker_rejects_multiple_parents_in_same_version(tmp_path, shard_size):
     inputs.hierarchy = pa.Table.from_pylist(rows, schema=inputs.hierarchy.schema)
     root = tmp_path / "dataset"
     export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=shard_size)
-    report = check_dataset(root, publication_ids=ALL)
+    report = check_dataset(root, publication_ids=ALL, splits=fixture()["splits"])
     assert not report["ok"]
     # A single-root acyclic graph still violates the tree contract here.
     assert report["n_errors"] == 1
@@ -627,7 +640,7 @@ def test_checker_allows_shared_element_with_different_parents_across_versions(tm
     inputs.hierarchy = pa.Table.from_pylist(rows, schema=inputs.hierarchy.schema)
     root = tmp_path / "dataset"
     export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=shard_size)
-    report = check_dataset(root, publication_ids=ALL)
+    report = check_dataset(root, publication_ids=ALL, splits=fixture()["splits"])
     assert report["ok"], report["errors"]
 
 
@@ -638,7 +651,7 @@ def test_checker_requires_exact_declared_nullability(tmp_path):
     table = pq.read_table(path)
     changed_schema = pa.schema([field.with_nullable(True) for field in table.schema])
     pq.write_table(table.cast(changed_schema), path)
-    report = check_dataset(root, publication_ids=ALL)
+    report = check_dataset(root, publication_ids=ALL, splits=fixture()["splits"])
     assert not report["ok"] and any("[papers] sai schema" in error for error in report["errors"])
 
 
@@ -651,7 +664,7 @@ def test_checker_validates_legacy_publication_element_prefix(tmp_path):
         schema=inputs.elements.schema)
     root = tmp_path / "dataset"
     export_dataset(inputs, output_dir=root, publication_ids=[*ALL, legacy])
-    report = check_dataset(root, publication_ids=[*ALL, legacy])
+    report = check_dataset(root, publication_ids=[*ALL, legacy], splits=fixture()["splits"])
     assert not report["ok"] and any("unrelated#root1" in error for error in report["errors"])
 
 
@@ -659,7 +672,115 @@ def test_checker_requires_assigned_papers_but_allows_no_tex_outputs(tmp_path):
     root = tmp_path / "dataset"
     # P3 has a papers row but legitimately no elements, hierarchy or bibliography.
     export_dataset(make_inputs(), output_dir=root, publication_ids=ALL)
-    assert check_dataset(root, publication_ids=ALL)["ok"]
-    missing = check_dataset(root, publication_ids=[*ALL, "2507.99999"])
+    assert check_dataset(root, publication_ids=ALL, splits=fixture()["splits"])["ok"]
+    missing = check_dataset(root, publication_ids=[*ALL, "2507.99999"], splits=fixture()["splits"])
     assert not missing["ok"]
     assert any("[papers] thiếu 1 bài được giao" in error for error in missing["errors"])
+
+
+@pytest.mark.parametrize("shard_size", [1, 100])
+def test_checker_detects_entire_missing_split_publication(tmp_path, shard_size):
+    inputs = make_two_split_inputs()
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=shard_size)
+    assert check_dataset(root, publication_ids=ALL, splits=inputs.splits)["ok"]
+    # Drop EVERY prediction for P2 while P1's predictions remain. With one-row
+    # shards this removes whole files; with a shared shard it removes only rows.
+    for path in (root / "data/predictions").glob("*.parquet"):
+        table = pq.read_table(path)
+        remaining = [r for r in table.to_pylist() if r["arxiv_id"] != P2]
+        if remaining:
+            pq.write_table(pa.Table.from_pylist(remaining, schema=table.schema), path)
+        else:
+            path.unlink()
+    report = check_dataset(root, publication_ids=ALL, splits=inputs.splits)
+    assert not report["ok"]
+    assert report["row_counts"]["predictions"] == 3
+    assert any("thiếu 1 entry" in error and P2 in error and "q4" in error for error in report["errors"])
+
+
+def test_official_checker_requires_independent_splits(tmp_path):
+    inputs = make_inputs()
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL)
+    report = check_dataset(root, publication_ids=ALL)
+    assert not report["ok"]
+    assert any("requires independent splits" in error for error in report["errors"])
+    assert check_dataset(root, publication_ids=ALL, preview=True)["ok"]
+    assert check_dataset(root, publication_ids=ALL, splits=inputs.splits)["ok"]
+
+
+@pytest.mark.parametrize("change", ["duplicate_key", "invalid_partition", "null_partition", "wrong_schema", "not_table"])
+def test_checker_validates_independent_split_input(tmp_path, change):
+    inputs = make_inputs()
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL)
+    rows = inputs.splits.to_pylist()
+    if change == "duplicate_key":
+        rows.append(dict(rows[0]))
+    elif change == "invalid_partition":
+        rows[0]["partition"] = "validation"
+    elif change == "null_partition":
+        rows[0]["partition"] = None
+    splits = make_table("splits", rows)
+    if change == "wrong_schema":
+        splits = pa.table({"arxiv_id": [P], "partition": [1]})
+    elif change == "not_table":
+        splits = rows
+    report = check_dataset(root, publication_ids=ALL, splits=splits)
+    assert not report["ok"]
+    assert any("[splits]" in error for error in report["errors"])
+
+
+def test_checker_scopes_global_split_to_member_publications(tmp_path):
+    inputs = make_two_split_inputs()
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=[P, P3])
+    # P2 belongs to the trusted global split but is outside the exported slice.
+    # P3 is assigned to this slice and has no matching task, so needs no predictions.
+    report = check_dataset(root, publication_ids=[P, P3], splits=inputs.splits)
+    assert report["ok"], report["errors"]
+    assert report["row_counts"]["papers"] == 2
+    assert report["row_counts"]["predictions"] == 3
+    assert {p.name for p in (root / "data").iterdir()} == set(HF_TABLES)
+
+
+@pytest.mark.parametrize("change", ["out_of_split", "wrong_partition"])
+def test_checker_compares_publication_partition_to_independent_splits(tmp_path, change):
+    inputs = make_inputs()
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL)
+    path = next((root / "data/predictions").glob("*.parquet"))
+    rows = pq.read_table(path).to_pylist()
+    if change == "out_of_split":
+        # A genuine BibTeX key and candidate belonging to a nonmatching paper.
+        rows.append(dict(arxiv_id=P2, citation_key="q4", partition="valid", cand_1=OTHER_REF))
+        diagnostic = "không thuộc splits"
+    else:
+        # All rows agree with each other but disagree with the trusted split.
+        for row in rows:
+            row["partition"] = "train"
+        diagnostic = "khác splits"
+    pq.write_table(make_table("predictions", rows), path)
+    report = check_dataset(root, publication_ids=ALL, splits=inputs.splits)
+    assert not report["ok"]
+    assert any(diagnostic in error for error in report["errors"])
+
+
+@pytest.mark.parametrize("flag", ["bibtex_snapshot_verified", "manual_fingerprints_verified"])
+@pytest.mark.parametrize("value", [None, False, "true", 1])
+def test_final_export_requires_verified_bibtex_and_manual_fingerprints(tmp_path, export_run, flag, value):
+    args, target, inputs = export_run
+    path = tmp_path / "labeling/manifest.json"
+    manifest = json.loads(path.read_bytes())
+    if value is None:
+        manifest.pop(flag)
+    else:
+        manifest[flag] = value
+    path.write_text(json.dumps(manifest))
+    write_model_fixture(tmp_path, inputs.predictions)
+    with pytest.raises(ValueError, match=f"{flag} must be true"):
+        main(args)
+    assert not target.exists()
+    main(args + ["--preview"])
+    assert json.loads((target / "manifest.json").read_bytes())["preview"] is True

@@ -3,7 +3,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from m3.src.contracts import make_table, toy_design, validate_split_design, validate_splits
+from m3.src.contracts import fixture, make_table, toy_design, validate_split_design, validate_splits
 from m3.src.export import export_dataset
 from m3.src.features import extract_entry_arxiv_ids
 from m3.src.model import rank_candidates
@@ -76,7 +76,7 @@ def test_checker_detects_missing_entry_and_mixed_paper_partition(tmp_path):
     rows = table.to_pylist()[:-1]
     rows[0]["partition"] = "train"
     pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), shard)
-    report = check_dataset(out, publication_ids=ALL)
+    report = check_dataset(out, publication_ids=ALL, splits=fixture()["splits"])
     assert not report["ok"]
     assert any("partition" in err for err in report["errors"])
     assert any("thiếu 1 entry" in err for err in report["errors"])
@@ -163,10 +163,10 @@ def test_checker_streams_shards_and_checks_cross_shard_keys(tmp_path, monkeypatc
 
     monkeypatch.setattr(pa, "concat_tables", forbidden)
     monkeypatch.setattr(pq, "read_table", forbidden)
-    assert check_dataset(out, publication_ids=ALL)["ok"]
+    assert check_dataset(out, publication_ids=ALL, splits=fixture()["splits"])["ok"]
     readme = out / "README.md"
     assert "Member: m1." in readme.read_text(encoding="utf-8")
     with readme.open("a", encoding="utf-8") as stream:
         stream.write("\n&lt;điền sau khi chạy&gt;\n")
-    report = check_dataset(out, publication_ids=ALL)
+    report = check_dataset(out, publication_ids=ALL, splits=fixture()["splits"])
     assert any("placeholder" in error for error in report["errors"])

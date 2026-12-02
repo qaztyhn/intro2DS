@@ -86,6 +86,9 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
                  pairing_manifest=None, allow_no_manifest=False, allow_unverified_snapshot=False,
                  min_auto_eval_labels=MIN_AUTO_EVAL_LABELS):
     """Write one atomic, independently inspectable TV2 run from TV1's tables."""
+    if bibtex is None:
+        raise ValueError("[bibtex] BibTeX snapshot required for labeling; supply bibtex=... "
+                         "or --bibtex with the snapshot used to create the labeling packet")
     validate_min_auto_labels(min_auto_eval_labels)
     source, output = Path(input_dir), Path(output_dir)
     if os.path.lexists(output):
@@ -110,28 +113,27 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
         names = tuple(n for n in names if n != "auto_publications")
     manual_csvs = list(map(Path, manual_csvs))
     paths = [source / f"{name}.parquet" for name in names] + manual_csvs
-    bibtex_files = []
-    if bibtex is not None:
-        bibtex = Path(bibtex)
-        bibtex_files = sorted(bibtex.rglob("*.parquet")) if bibtex.is_dir() else [bibtex]
-        if not bibtex_files:
-            raise FileNotFoundError(f"No Parquet under {bibtex}")
-        paths.extend(bibtex_files)
+    bibtex = Path(bibtex)
+    bibtex_files = sorted(bibtex.rglob("*.parquet")) if bibtex.is_dir() else [bibtex]
+    if not bibtex_files:
+        raise FileNotFoundError(f"No Parquet under {bibtex}")
+    paths.extend(bibtex_files)
     if manifest_verified:
         paths.append(manifest_path)
     checksums = file_checksums(paths)
+    bibtex_snapshot_verified = False
     if manifest_verified:
         pairing_info = _check_pairing_manifest(manifest_path, source, checksums,
                                                allow_unverified_snapshot=allow_unverified_snapshot)
-        if bibtex_files:
-            expected = pairing_info.get("bibtex_sha256")
-            actual = {p.relative_to(bibtex).as_posix() if bibtex.is_dir() else p.name:
-                      checksums[str(p.resolve())] for p in bibtex_files}
-            # A single Parquet file can be renamed when copied.
-            matches = (actual == expected if bibtex.is_dir() else
-                       isinstance(expected, dict) and list(actual.values()) == list(expected.values()))
-            if not matches:
-                raise ValueError("[pairing manifest] missing or mismatched BibTeX snapshot checksum")
+        expected = pairing_info.get("bibtex_sha256")
+        actual = {p.relative_to(bibtex).as_posix() if bibtex.is_dir() else p.name:
+                  checksums[str(p.resolve())] for p in bibtex_files}
+        # A single Parquet file can be renamed when copied.
+        matches = (actual == expected if bibtex.is_dir() else
+                   isinstance(expected, dict) and list(actual.values()) == list(expected.values()))
+        if not matches:
+            raise ValueError("[pairing manifest] missing or mismatched BibTeX snapshot checksum")
+        bibtex_snapshot_verified = True
 
     # Check schema before loading the potentially large table.
     schema = pq.ParquetFile(source / "pairs.parquet").schema_arrow
@@ -205,7 +207,7 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
     metadata = {}
     manual_labels = load_manual_labels(
         manual_csvs, **context, assignments=assignments, manual_publications=manual, metadata=metadata,
-        bibtex=pq.read_table(bibtex_files, columns=["arxiv_id", "citation_key", "title"]) if bibtex is not None else None
+        bibtex=pq.read_table(bibtex_files, columns=["arxiv_id", "citation_key", "title"])
     )
     if auto_strategy is None or use_summary:
         auto = tables["auto_publications"]
@@ -358,6 +360,9 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
             matching_snapshot=(matching_snapshot(pairing_info, checksums[str(manifest_path.resolve())])
                                if manifest_verified else None),
             pairs_checksum_verified=manifest_verified,
+            bibtex_snapshot_verified=bibtex_snapshot_verified,
+            # The runner always uses strict import, including diagnostic runs.
+            manual_fingerprints_verified=True,
             snapshot_verified_against_tv2=(pairing_info or {}).get("snapshot_verified_against_tv2"),
             snapshot_verification_override_used=(manifest_verified and
                 pairing_info.get("snapshot_verified_against_tv2") is not True),
@@ -409,7 +414,8 @@ def main(argv=None):
     run.add_argument("--manual-csv", nargs="*", default=[])
     run.add_argument("--output-dir", required=True, type=Path)
     run.add_argument("--auto-strategy", choices=("random", "match_rate"))
-    run.add_argument("--bibtex", type=Path)
+    run.add_argument("--bibtex", required=True, type=Path,
+                     help="BibTeX snapshot used for the manual labeling packet")
     run.add_argument("--pairing-manifest", type=Path, help="Original unmasked pairing manifest (if separate)")
     run.add_argument("--allow-unverified-snapshot", action="store_true",
                      help="Allow a provisional BibTeX snapshot in a checksum-verified pairing manifest")

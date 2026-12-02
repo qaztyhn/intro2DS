@@ -210,7 +210,16 @@ def load_manual_labels(
     manual_publications=None,
     bibtex=None,
     metadata=None,
+    allow_legacy_without_bibtex=False,
 ):
+    """Import reviewed labels with title verification against their BibTeX.
+
+    The explicit legacy escape hatch only accepts fingerprint-free CSVs. It is
+    unavailable in the labeling runner and cannot bypass packet fingerprints.
+    """
+    if bibtex is None and allow_legacy_without_bibtex is not True:
+        raise ValueError("[bibtex] BibTeX snapshot required for manual-label import; supply bibtex "
+                         "or explicitly set allow_legacy_without_bibtex=True for fingerprint-free legacy CSVs")
     keys, pairs, usable = _context(queries, pairs, crawl_status)
     candidates = set(column_rows(pairs, KEYS["pairs"]))
     fingerprints = fingerprint_index(bibtex) if bibtex is not None else {}
@@ -223,16 +232,19 @@ def load_manual_labels(
             if not required <= set(reader.fieldnames or []):
                 raise ValueError(f"[labels] {path}: missing columns {sorted(required)}")
             for raw in reader:
+                fingerprint = (raw.get("title_fingerprint") or "").strip()
+                if bibtex is None and fingerprint:
+                    raise ValueError(f"[bibtex] {path}: legacy import cannot verify title_fingerprint; "
+                                     "supply the BibTeX snapshot used to create the labeling packet")
                 truth = (raw["groundtruth_arxiv_id"] or "").strip()
                 member = (raw["member_id"] or "").strip()
                 # Unreviewed rows do not enter ground truth, even if their old fingerprint is stale.
                 if not truth and not member:
                     continue
                 key = normalize_arxiv_id(raw["arxiv_id"]), raw["citation_key"]
-                fingerprint = (raw.get("title_fingerprint") or "").strip()
                 if fingerprint and fingerprint not in fingerprints.get(key, set()):
-                    raise ValueError(f"[bibtex] {key}: missing bibtex or mismatched title_fingerprint")
-                if bibtex is not None and (truth or member) and not fingerprint:
+                    raise ValueError(f"[bibtex] {key}: mismatched title_fingerprint or entry missing from supplied BibTeX")
+                if bibtex is not None and not fingerprint:
                     raise ValueError(f"[bibtex] {key}: title_fingerprint required for reviewed label")
                 info = {f: (raw.get(f) or "").strip() for f in META_FIELDS}
                 if info["difficulty"] not in ("", "easy", "hard"):

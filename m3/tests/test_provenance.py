@@ -44,7 +44,7 @@ def test_labeling_completes_without_git(tmp_path, monkeypatch):
         raise FileNotFoundError("git")
 
     monkeypatch.setattr(subprocess, "check_output", missing_git)
-    result = run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=output)
+    result = run_labeling(input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[gold], output_dir=output)
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
     assert result["complete"] is True and result["labels"] == 130
     assert manifest == result
@@ -165,9 +165,9 @@ def test_labeling_does_not_promote_legacy_pairing_to_verified(tmp_path, field):
     del original[field]
     path.write_text(json.dumps(original))
     with pytest.raises(ValueError, match="M2 snapshot"):
-        run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=tmp_path / "official")
+        run_labeling(input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[gold], output_dir=tmp_path / "official")
     assert not (tmp_path / "official").exists()
-    result = run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=tmp_path / "provisional",
+    result = run_labeling(input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[gold], output_dir=tmp_path / "provisional",
                           allow_unverified_snapshot=True)
     assert result["complete"] is True
     assert result["snapshot_verified_against_tv2"] is False
@@ -178,6 +178,6 @@ def test_labeling_carries_original_full_m2_snapshot(tmp_path):
     inputs, gold = write_runner_inputs(tmp_path)
     pairing_path = inputs / "manifest.json"
     original = json.loads(pairing_path.read_bytes())
-    result = run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=tmp_path / "labels")
+    result = run_labeling(input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[gold], output_dir=tmp_path / "labels")
     assert result["matching_snapshot"] == provenance.matching_snapshot(original, provenance.sha256(pairing_path))
     assert result["snapshot_verified_against_tv2"] is True

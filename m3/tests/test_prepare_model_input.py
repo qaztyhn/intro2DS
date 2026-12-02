@@ -45,7 +45,7 @@ def test_labeling_to_masked_model_run(tmp_path):
                            ("queries.parquet", "crawl_status.parquet", "papers.parquet", "references.parquet")},
         "output_sha256": {"pairs.parquet": sha256(pairs)}}))
     labels = tmp_path / "labeled"
-    assert run_labeling(input_dir=catalog, manual_csvs=[gold], output_dir=labels,
+    assert run_labeling(input_dir=catalog, bibtex=bib_path, manual_csvs=[gold], output_dir=labels,
                         auto_strategy="match_rate")["complete"]
     args = dict(labeling_dir=labels, pairs_path=pairs, queries_path=catalog / "queries.parquet",
                 bibtex_path=bib_path, catalog_dir=catalog, mask_fractions=[0, .25, .5, 1])
@@ -103,7 +103,7 @@ def test_labeling_to_masked_model_run(tmp_path):
 def test_rejects_mixed_labeling_snapshot(tmp_path, change):
     source, gold = write_runner_inputs(tmp_path)
     labeled = tmp_path / "labeled"
-    run_labeling(input_dir=source, manual_csvs=[gold], output_dir=labeled)
+    run_labeling(input_dir=source, bibtex=source / "bibtex.parquet", manual_csvs=[gold], output_dir=labeled)
     pairs = source / "pairs.parquet"
     if change == "feature":
         table = pq.read_table(pairs)
@@ -166,7 +166,7 @@ def test_model_input_tracks_logical_table_and_normalizes_ids(tmp_path, versioned
         manifest[section][path.name] = sha256(path)
     manifest_path.write_text(json.dumps(manifest))
     labeled = tmp_path / "labels"
-    assert run_labeling(input_dir=source, manual_csvs=[gold], output_dir=labeled)["complete"]
+    assert run_labeling(input_dir=source, bibtex=source / "bibtex.parquet", manual_csvs=[gold], output_dir=labeled)["complete"]
     output = prepare_model_input(labeling_dir=labeled, pairs_path=source / "pairs.parquet",
                                  queries_path=source / "queries.parquet", output_dir=tmp_path / "model")
     for name in ("pairs", "queries"):
@@ -181,7 +181,7 @@ def test_model_input_tracks_logical_table_and_normalizes_ids(tmp_path, versioned
 def test_model_input_requires_checksum_linked_registry(tmp_path, name, change):
     source, gold = write_runner_inputs(tmp_path)
     labeled = tmp_path / "labeled"
-    run_labeling(input_dir=source, manual_csvs=[gold], output_dir=labeled)
+    run_labeling(input_dir=source, bibtex=source / "bibtex.parquet", manual_csvs=[gold], output_dir=labeled)
     if change == "missing_checksum":
         path = labeled / "manifest.json"
         manifest = json.loads(path.read_bytes())
@@ -205,7 +205,7 @@ def test_model_input_verifies_original_difficulty_metadata(tmp_path, monkeypatch
 
     source, gold = write_runner_inputs(tmp_path)
     labeled = tmp_path / "labeled"
-    run_labeling(input_dir=source, manual_csvs=[gold], output_dir=labeled)
+    run_labeling(input_dir=source, bibtex=source / "bibtex.parquet", manual_csvs=[gold], output_dir=labeled)
     output = tmp_path / "model-input"
     metadata = labeled / "label_meta.csv"
     if phase == "before":

@@ -109,6 +109,28 @@ Bộ kiểm tra dataset xác minh cả nullability của schema, prefix khóa el
 
 Bản cuối yêu cầu mỗi entry BibTeX của bài thuộc train, valid hoặc test có đúng một dòng dự đoán, với partition và ground truth khớp đầu vào. `--preview` cho phép tạo bản kiểm tra schema trước khi có dự đoán và ghi trạng thái preview trong manifest.
 
+Labeling phải được chạy với `--bibtex`; manifest ghi riêng `bibtex_snapshot_verified` và `manual_fingerprints_verified`. Final export yêu cầu cả hai bằng true. Lượt cũ thiếu bằng chứng này cần chạy lại labeling từ snapshot đã xác minh, rồi chuẩn bị lại model input và các artifact model liên quan. Override cho lượt chẩn đoán không được tự xác nhận việc kiểm tra đã thiếu.
+
+### Kiểm tra độc lập dataset đã xuất
+
+`check_dataset` nhận bảng `splits` từ nguồn độc lập với predictions. Pipeline truyền bảng splits đã kiểm tra checksum của lượt labeling. Khi kiểm tra một dataset sau export, cung cấp lại splits gốc đã xác minh, cùng danh sách ID của thành viên:
+
+```python
+from pathlib import Path
+import pyarrow.parquet as pq
+from m3.src.export import check_dataset
+
+report = check_dataset(
+    "/data/final-r1/export_24120058/dataset",
+    publication_ids=Path("/data/member_ids.txt").read_text().split(),
+    splits=pq.read_table("/data/label-run/splits.parquet"),
+)
+if not report["ok"]:
+    raise ValueError(report["errors"])
+```
+
+Bảng splits có thể chứa toàn nhóm; checker chỉ yêu cầu các entry của paper thuộc `publication_ids` hiện kiểm tra. Paper được giao nhưng không thuộc split không bị buộc có predictions. Mọi prediction phải thuộc split tương ứng và đúng partition; thiếu một entry hoặc thiếu toàn bộ predictions của một paper đều bị phát hiện. Không dựng lại splits từ chính predictions để gọi checker. Không truyền splits cho lượt kiểm tra chính thức sẽ nhận `ok=false`; `preview=True` vẫn dùng được để kiểm tra sơ bộ khi chưa có splits và không xác nhận coverage chính thức. Dataset Hugging Face vẫn có sáu bảng; splits được giữ ở artifact labeling bên ngoài dataset.
+
 Sau khi đổi chuẩn hóa tiêu đề, chạy lại `m3.src.pairing` cho bảng gốc và từng mức che vì các file
 `pairs.parquet` cũ không còn hợp lệ. Sau đó chạy lại `m3.src.labeling run` với bảng gốc để cập nhật
 nhãn tự động. Nhãn gán tay được giữ nguyên.

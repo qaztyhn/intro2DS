@@ -65,6 +65,8 @@ Trong [validator M2](../../m2/src/parsing/validation.py), `_check_graphs` nhóm 
 | Assignment thay sau labeling làm thay đổi dữ liệu xuất theo thành viên | Xác minh toàn bộ assignments trước khi chọn ID và ghi digest vào export manifest | `test_export.py` |
 | Dữ liệu gốc dùng tạo mask đổi nhưng các feature vẫn bằng nhau | Xác minh raw snapshot trước/sau sinh mask, ngoài kiểm tra các feature | `test_prepare_model_input.py` |
 | Final checker nhận hierarchy sai version, self-loop/cycle hoặc node có nhiều parent trong cùng phiên bản; bỏ sót nullability/prefix legacy | Kiểm tra schema đầy đủ, ID prefix và cấu trúc cây mỗi publication/version; cho phép cùng element có parent khác giữa các phiên bản và paper không có TeX | `test_export.py` |
+| Checker độc lập suy ra publication cần dự đoán từ những dòng predictions còn tồn tại, bỏ sót paper bị xóa hết predictions | Bắt buộc splits từ nguồn độc lập khi kiểm tra chính thức; đối chiếu membership, partition và toàn bộ entry BibTeX trong phạm vi publication đang kiểm tra | `test_export.py`, `test_snapshot_pipeline.py` |
+| Packet có fingerprint nhưng labeling cho phép bỏ BibTeX, gây lỗi import mơ hồ và thiếu bằng chứng xác minh | Runner/CLI bắt buộc BibTeX; legacy import phải chọn tường minh và không có fingerprint; manifest ghi việc kiểm tra snapshot/fingerprint, export yêu cầu đã xác minh | `test_labels.py`, `test_labeling_requirements.py`, `test_export.py` |
 
 Các file test nằm trong [`m3/tests`](../tests). `test_snapshot_pipeline.py` kiểm tra luồng writer thực từ catalog đến export bằng dữ liệu tổng hợp; các test export còn kiểm tra streaming Hugging Face khi cài phụ thuộc tương ứng. Chạy `python -m pytest -q m3/tests` và `python -I m3/src/contracts.py` từ root repo.
 

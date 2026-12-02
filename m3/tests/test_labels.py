@@ -29,6 +29,7 @@ def expand_auto(rows):
     return [{**r, "citation_key": f"k{i}"} for r in rows if r["label_source"] == "auto" for i in range(10)]
 from m3.src.labels import (
     AUTO_RULE_VERSION,
+    title_fingerprint,
     write_labeling_packet,
     load_manual_labels,
     check_manual_quota,
@@ -73,23 +74,25 @@ def test_packet_and_blank_labels(tmp_path):
 
 def test_manual_import(tmp_path):
     path = tmp_path / "manual.csv"
-    header = "arxiv_id,citation_key,groundtruth_arxiv_id,member_id\n"
-    row = f"{P},k,arXiv:{R}v2,m1\n"
+    bibtex = make_table("bibtex", [dict(arxiv_id=P, citation_key="k")])
+    fingerprint = title_fingerprint(None)
+    header = "arxiv_id,citation_key,groundtruth_arxiv_id,member_id,title_fingerprint\n"
+    row = f"{P},k,arXiv:{R}v2,m1,{fingerprint}\n"
     path.write_text(header + row + row)
-    assert len(load_manual_labels([path], **context())) == 1
-    path.write_text(header + row + f"{P},k,{R},m2\n")
+    assert len(load_manual_labels([path], bibtex=bibtex, **context())) == 1
+    path.write_text(header + row + f"{P},k,{R},m2,{fingerprint}\n")
     with pytest.raises(ValueError, match="conflicting"):
-        load_manual_labels([path], **context())
-    path.write_text(header + f"{P},k,{S},m1\n")
+        load_manual_labels([path], bibtex=bibtex, **context())
+    path.write_text(header + f"{P},k,{S},m1,{fingerprint}\n")
     with pytest.raises(ValueError, match=P):
-        load_manual_labels([path], **context())
+        load_manual_labels([path], bibtex=bibtex, **context())
     path.write_text(header + row)
     data = context()
     data["crawl_status"] = make_table(
         "crawl_status", [dict(arxiv_id=P, status="missing", candidate_count=0)]
     )
     with pytest.raises(ValueError, match="crawl"):
-        load_manual_labels([path], **data)
+        load_manual_labels([path], bibtex=bibtex, **data)
 
 
 def test_quota():
@@ -357,7 +360,8 @@ def write_runner_inputs(tmp_path):
     manual_rows = []
     for row in data["labels"].to_pylist():
         if row["label_source"] == "manual":
-            manual_rows.extend({**row, "citation_key": f"k{i}"} for i in range(20))
+            manual_rows.extend({**row, "citation_key": f"k{i}",
+                                "title_fingerprint": title_fingerprint("Matched paper")} for i in range(20))
     all_labels = manual_rows + expand_auto(data["labels"].to_pylist())
     inputs = tmp_path / "input"
     inputs.mkdir()
@@ -367,6 +371,8 @@ def write_runner_inputs(tmp_path):
     tables["queries"] = make_table(
         "queries", [{k: r[k] for k in ("arxiv_id", "citation_key")} for r in all_labels]
     )
+    tables["bibtex"] = make_table("bibtex", [dict(arxiv_id=r["arxiv_id"], citation_key=r["citation_key"],
+                                                   title="Matched paper") for r in all_labels])
     tables["pairs"] = pa.Table.from_pylist(
         [
             dict(
@@ -398,7 +404,7 @@ def write_runner_inputs(tmp_path):
     import json
     (inputs / "manifest.json").write_text(json.dumps({"rule": AUTO_RULE_VERSION,
         "mask_fraction": 0.0, "snapshot_verified_against_tv2": True,
-        **m2_pairing_fields(tmp_path / "m2-snapshot"),
+        **m2_pairing_fields(tmp_path / "m2-snapshot", bibtex_path=inputs / "bibtex.parquet"),
         "catalog_sha256": {name: sha256(inputs / name) for name in ("queries.parquet", "crawl_status.parquet")},
         "output_sha256": {
         "pairs.parquet": sha256(inputs / "pairs.parquet")}}))
@@ -419,15 +425,17 @@ def test_runner_complete_and_pending(tmp_path):
     empty_output = tmp_path / "existing-empty"
     empty_output.mkdir()
     with pytest.raises(FileExistsError):
-        run_labeling(input_dir=inputs, manual_csvs=[path], output_dir=empty_output)
+        run_labeling(input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[path], output_dir=empty_output)
     assert list(empty_output.iterdir()) == []
     result = run_labeling(
-        input_dir=inputs, manual_csvs=[path], output_dir=tmp_path / "complete"
+        input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[path], output_dir=tmp_path / "complete"
     )
     audit = list(csv.DictReader((tmp_path / "complete" / "auto_entry_audit.csv").open()))
     assert len(audit) == result["auto_entry_audit"]["entries"]
     assert all(row["status"] in {"matched", "abstained", "no_candidates"} for row in audit)
     assert result["complete"] is True and result["labels"] == 130
+    assert result["bibtex_snapshot_verified"] is True
+    assert result["manual_fingerprints_verified"] is True
     assert len(pq.read_table(tmp_path / "complete/splits.parquet")) == 8
     assert (
         json.loads((tmp_path / "complete/auto_rule_report.json").read_text())[
@@ -437,12 +445,14 @@ def test_runner_complete_and_pending(tmp_path):
     )
     with pytest.raises(FileExistsError):
         run_labeling(
-            input_dir=inputs, manual_csvs=[path], output_dir=tmp_path / "complete"
+            input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[path], output_dir=tmp_path / "complete"
         )
     result = run_labeling(
-        input_dir=inputs, manual_csvs=[], output_dir=tmp_path / "pending"
+        input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[], output_dir=tmp_path / "pending"
     )
     assert result["complete"] is False
+    assert result["bibtex_snapshot_verified"] is True
+    assert result["manual_fingerprints_verified"] is True
     assert not (tmp_path / "pending/splits.parquet").exists()
 
 
@@ -544,16 +554,17 @@ def test_fingerprint_metadata_and_diff(tmp_path):
     row = f"{P},k,{R},m1,{title_fingerprint('hello')},"
     path.write_text(header + row + "hard\n")
     assert len(load_manual_labels([path], bibtex=bib, **context())) == 1
-    for current in (None, changed):
-        with pytest.raises(ValueError, match=P):
-            load_manual_labels([path], bibtex=current, **context())
+    with pytest.raises(ValueError, match="BibTeX.*required"):
+        load_manual_labels([path], **context())
+    with pytest.raises(ValueError, match=P):
+        load_manual_labels([path], bibtex=changed, **context())
     path.write_text(header + row + "other\n")
     with pytest.raises(ValueError, match="difficulty"):
         load_manual_labels([path], bibtex=bib, **context())
     from m3.src.labeling import run_labeling
     inputs, gold = write_runner_inputs(tmp_path)
     output = tmp_path / "output"
-    manifest = run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=output)
+    manifest = run_labeling(input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[gold], output_dir=output)
     assert manifest["output_sha256"]["label_meta.csv"] == hashlib.sha256((output / "label_meta.csv").read_bytes()).hexdigest()
     quota = json.loads((output / "quota_report.json").read_text())
     assert sum(q["by_difficulty"]["unspecified"] for q in quota.values()) == 100
@@ -579,7 +590,7 @@ def test_runner_selects_auto_registry(tmp_path):
 
     inputs, gold = write_runner_inputs(tmp_path)
     (inputs / "auto_publications.parquet").unlink()
-    result = run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=tmp_path / "selected", auto_strategy="match_rate")
+    result = run_labeling(input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[gold], output_dir=tmp_path / "selected", auto_strategy="match_rate")
     assert result["complete"] and result["auto_strategy"] == "match_rate"
     assert len(result["auto_publications"]) == 2
 
@@ -609,7 +620,7 @@ def test_rule_ids_are_independent_of_mask_and_manifest_rejects_mask(tmp_path):
     inputs, gold = write_runner_inputs(tmp_path)
     (inputs / "manifest.json").write_text(json.dumps({"mask_fraction": 0.5}))
     with pytest.raises(ValueError, match="mask_fraction"):
-        run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=tmp_path / "out")
+        run_labeling(input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[gold], output_dir=tmp_path / "out")
     assert not (tmp_path / "out").exists()
 
 
@@ -631,12 +642,14 @@ def test_manifest_required_and_legacy_pairs_rejected_even_with_override(tmp_path
     from m3.src.labels import _rule_matches
     inputs, gold = write_runner_inputs(tmp_path)
     (inputs / "manifest.json").unlink()
-    kw = dict(input_dir=inputs, manual_csvs=[gold])
+    kw = dict(input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[gold])
     with pytest.raises(FileNotFoundError, match="pairing manifest"):
         run_labeling(**kw, output_dir=tmp_path / "missing")
     report = run_labeling(**kw, output_dir=tmp_path / "unverified", allow_no_manifest=True)
     assert report["allow_no_manifest"] and report["pairing_manifest_override_used"]
     assert not report["pairing_manifest_verified"]
+    assert report["bibtex_snapshot_verified"] is False
+    assert report["manual_fingerprints_verified"] is True
     pairs = pq.read_table(inputs / "pairs.parquet").drop(["auto_id_match"])
     with pytest.raises(ValueError, match="auto_id_match"):
         list(_rule_matches(pairs, {P}, .95))
@@ -661,7 +674,7 @@ def test_labeling_rejects_pairs_missing_v5_diagnostic(tmp_path):
     manifest["output_sha256"]["pairs.parquet"] = hashlib.sha256(pairs_path.read_bytes()).hexdigest()
     manifest_path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="auto_id_full_author_conflict"):
-        run_labeling(input_dir=inputs, manual_csvs=[gold], output_dir=tmp_path / "invalid")
+        run_labeling(input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[gold], output_dir=tmp_path / "invalid")
     assert not (tmp_path / "invalid").exists()
 
 
@@ -681,7 +694,7 @@ def test_configurable_auto_evaluation_floor(tmp_path):
     from m3.src.labeling import run_labeling
 
     inputs, gold = write_runner_inputs(tmp_path)
-    args = dict(input_dir=inputs, manual_csvs=[gold], auto_strategy="match_rate")
+    args = dict(input_dir=inputs, bibtex=inputs / "bibtex.parquet", manual_csvs=[gold], auto_strategy="match_rate")
     with pytest.raises(ValueError, match="need 2 papers"):
         run_labeling(**args, output_dir=tmp_path / "short", min_auto_eval_labels=11)
     for invalid in [0, True, 1.5]:
@@ -733,7 +746,7 @@ def test_match_rate_pairing_report(tmp_path, case, error):
     manifest_path.write_text(json.dumps(manifest))
     if case in {"tampered", "old_rule"}:
         report.write_text("modified")
-    args = dict(input_dir=source, manual_csvs=[gold], output_dir=tmp_path / "out",
+    args = dict(input_dir=source, bibtex=source / "bibtex.parquet", manual_csvs=[gold], output_dir=tmp_path / "out",
                 auto_strategy="match_rate", min_auto_eval_labels=9)
     if error:
         with pytest.raises(ValueError, match=error):
@@ -782,12 +795,14 @@ def test_pairing_snapshot_verification(tmp_path, verified):
     else:
         manifest["snapshot_verified_against_tv2"] = verified
     path.write_text(json.dumps(manifest))
-    args = dict(input_dir=source, manual_csvs=[gold], output_dir=tmp_path / "out")
+    args = dict(input_dir=source, bibtex=source / "bibtex.parquet", manual_csvs=[gold], output_dir=tmp_path / "out")
     if verified is not True:
         with pytest.raises(ValueError, match="snapshot_verified_against_tv2"):
             run_labeling(**args, allow_no_manifest=True)
     report = run_labeling(**args, allow_unverified_snapshot=verified is not True)
     assert report["pairs_checksum_verified"] is True
+    assert report["bibtex_snapshot_verified"] is True
+    assert report["manual_fingerprints_verified"] is True
     assert report["snapshot_verified_against_tv2"] is verified
     assert report["snapshot_verification_override_used"] is (verified is not True)
     manifest["output_sha256"]["pairs.parquet"] = "bad"
@@ -806,7 +821,7 @@ def test_labeling_verifies_local_catalog_snapshot(tmp_path, strategy, table):
     original, gold = write_runner_inputs(tmp_path)
     source = tmp_path / "copied"
     shutil.copytree(original, source)
-    args = dict(input_dir=source, pairing_manifest=original / "manifest.json",
+    args = dict(input_dir=source, bibtex=source / "bibtex.parquet", pairing_manifest=original / "manifest.json",
                 manual_csvs=[gold], auto_strategy=strategy)
     assert run_labeling(**args, output_dir=tmp_path / "ok")["complete"]
     path = source / f"{table}.parquet"
@@ -828,21 +843,22 @@ def test_labeling_verifies_review_bibtex_and_uses_one_shot_csv_paths(tmp_path):
     from m3.src.pairing import sha256
 
     source, gold = write_runner_inputs(tmp_path)
-    snapshot = tmp_path / "original.parquet"
-    bib = make_table("bibtex", [dict(arxiv_id=P, citation_key="k", title="Same title", year=2020)])
-    pq.write_table(bib, snapshot)
+    snapshot = source / "bibtex.parquet"
+    bib = pq.read_table(snapshot)
     path = source / "manifest.json"
     manifest = json.loads(path.read_text())
-    manifest["bibtex_sha256"] = {snapshot.name: sha256(snapshot)}
-    path.write_text(json.dumps(manifest))
 
     renamed = tmp_path / "copy.parquet"
     renamed.write_bytes(snapshot.read_bytes())
-    run_labeling(input_dir=source, manual_csvs=[], bibtex=renamed, output_dir=tmp_path / "copied")
-    pq.write_table(make_table("bibtex", [dict(bib.to_pylist()[0], year=2021)]), renamed)
+    copied = run_labeling(input_dir=source, manual_csvs=[gold], bibtex=renamed, output_dir=tmp_path / "copied")
+    assert copied["bibtex_snapshot_verified"] is True and copied["manual_fingerprints_verified"] is True
+    changed = bib.to_pylist()
+    changed[0]["year"] = 2021
+    pq.write_table(make_table("bibtex", changed), renamed)
     with pytest.raises(ValueError, match="BibTeX snapshot"):
-        run_labeling(input_dir=source, manual_csvs=[], bibtex=renamed, output_dir=tmp_path / "changed")
-    report = run_labeling(input_dir=source, manual_csvs=iter([gold]), output_dir=tmp_path / "once")
+        run_labeling(input_dir=source, manual_csvs=[gold], bibtex=renamed, output_dir=tmp_path / "changed")
+    assert not (tmp_path / "changed").exists()
+    report = run_labeling(input_dir=source, bibtex=source / "bibtex.parquet", manual_csvs=iter([gold]), output_dir=tmp_path / "once")
     assert report["complete"]
     assert report["matching_snapshot"]["pairing_manifest_sha256"] == sha256(path)
     assert report["matching_snapshot"]["bibtex_sha256"] == manifest["bibtex_sha256"]
@@ -856,7 +872,7 @@ def test_empty_assignments_cannot_publish_complete_split(tmp_path):
     for name in ("assignments", "manual_publications", "auto_publications"):
         pq.write_table(make_table(name, []), source / f"{name}.parquet")
     with pytest.raises(ValueError, match="assignments"):
-        run_labeling(input_dir=source, manual_csvs=[], output_dir=tmp_path / "empty")
+        run_labeling(input_dir=source, bibtex=source / "bibtex.parquet", manual_csvs=[], output_dir=tmp_path / "empty")
     assert not (tmp_path / "empty").exists()
 
 

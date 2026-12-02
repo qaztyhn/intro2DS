@@ -86,6 +86,10 @@ def _export_snapshot(labeling_dir, pairing_path):
         raise ValueError(f"[export] labeling rule must be {AUTO_RULE_VERSION}; rerun pairing, labeling and modeling")
     if manifest.get("snapshot_verified_against_tv2") is not True:
         raise ValueError("[export] snapshot_verified_against_tv2 must be true for final export; use --preview for provisional data")
+    for flag in ("bibtex_snapshot_verified", "manual_fingerprints_verified"):
+        if manifest.get(flag) is not True:
+            raise ValueError(f"[export] {flag} must be true; rerun labeling with the verified BibTeX snapshot "
+                             "and reviewed manual fingerprints, then rerun preparation/modeling")
     snapshot = manifest.get("matching_snapshot")
     if pairing_path is not None:
         raw = pairing_path.read_bytes()
@@ -250,7 +254,7 @@ def stage_export(cfg: dict, args) -> Path:
         result = export_dataset(inputs, output_dir=dataset, publication_ids=ids,
                                 rows_per_shard=args.rows_per_shard, predictions_scope=args.predictions_scope,
                                 preview=args.preview, member=args.member)
-        report = check_dataset(dataset, publication_ids=ids, preview=args.preview)
+        report = check_dataset(dataset, publication_ids=ids, splits=inputs.splits, preview=args.preview)
         if not report["ok"]:
             raise ValueError(f"[check_dataset] {report['n_errors']} lỗi, ví dụ: {report['errors'][:5]}")
         if not args.preview and (sha256(labeling_dir / "manifest.json") != labeling_digest

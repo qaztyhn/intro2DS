@@ -227,12 +227,33 @@ def _rows(root: Path, name: str, columns=None):
             yield from batch.to_pylist()
 
 
-def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict:
-    """Kiểm tra dataset đã xuất. Trả về {'ok': bool, 'errors': [...], 'row_counts': {...}}."""
+def check_dataset(output_dir, *, publication_ids, splits: pa.Table | None = None,
+                  preview: bool = False) -> dict:
+    """Check an export using independent splits for official prediction coverage.
+
+    ``splits`` may contain the full group split; coverage is scoped to the supplied
+    publication IDs. It must come from the trusted labeling run, never reconstructed
+    from surviving predictions. Preview may omit it. No internal table is published.
+    """
     root, ids = Path(output_dir), set(publication_ids)
     errors: list[str] = []
     counts: dict[str, int] = {}
     paper_ids: dict[str, set[str]] = {}
+    expected_partitions = None
+    if splits is None:
+        if not preview:
+            errors.append("[splits] official dataset validation requires independent splits from the labeling run")
+    elif not isinstance(splits, pa.Table):
+        errors.append("[splits] independent splits must be a pyarrow.Table")
+    else:
+        try:
+            # Validate the complete source before selecting this member's slice.
+            validate_table("splits", splits)
+        except ValueError as exc:
+            errors.append(f"[splits] invalid independent splits: {exc}")
+        else:
+            expected_partitions = {r["arxiv_id"]: r["partition"] for r in splits.to_pylist()
+                                   if r["arxiv_id"] in ids}
 
     for name in HF_TABLES:
         counts[name] = 0
@@ -318,6 +339,11 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
         partition = r["partition"]
         if partition not in {"train", "valid", "test"} or paper_partitions.setdefault(key[0], partition) != partition:
             errors.append(f"[predictions] {key}: partition không hợp lệ hoặc không nhất quán")
+        if expected_partitions is not None:
+            if key[0] not in expected_partitions:
+                errors.append(f"[predictions] {key}: publication không thuộc splits đã xác minh")
+            elif partition != expected_partitions[key[0]]:
+                errors.append(f"[predictions] {key}: partition '{partition}' khác splits '{expected_partitions[key[0]]}'")
         if key not in bib_keys:
             errors.append(f"[predictions] {key} không có trong bibtex")
         if key in seen_predictions:
@@ -338,9 +364,9 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
                 errors.append(f"[predictions] {key}: {c}='{v}' không thuộc references của bài {r['arxiv_id']}")
 
     if not preview:
-        expected = {key for key in bib_keys if key[0] in paper_partitions}
+        expected = {key for key in bib_keys if key[0] in expected_partitions}
         if missing := expected - seen_predictions:
-            errors.append(f"[predictions] thiếu {len(missing)} entry của bài đã xuất: {next(iter(missing))}")
+            errors.append(f"[predictions] thiếu {len(missing)} entry theo bibtex/splits đã xác minh: {min(missing)}")
 
     # Disk-backed index supports hierarchy references across shards.
     with tempfile.TemporaryDirectory(prefix="m3-check-") as temp:

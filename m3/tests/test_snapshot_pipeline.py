@@ -167,7 +167,7 @@ def test_verified_snapshot_survives_real_pipeline_and_rejects_m2_drift(tmp_path)
     for name, count in expected_counts.items():
         shards = sorted((dataset / "data" / name).glob("*.parquet"))
         assert sum(pq.ParquetFile(shard).metadata.num_rows for shard in shards) == count
-    assert check_dataset(dataset, publication_ids=ids)["ok"]
+    assert check_dataset(dataset, publication_ids=ids, splits=pq.read_table(labeled / "splits.parquet"))["ok"]
 
     # Reuse the same trained run: changes to either M2 table must fail against
     # the ORIGINAL upstream snapshot and must publish no new export directory.
