@@ -369,7 +369,7 @@ def test_final_export_rejects_mixed_model_run(tmp_path, export_run, change):
     else:
         manifest["input_sha256"][change][change + ".parquet"] = "0" * 64
     path.write_text(json.dumps(manifest))
-    with pytest.raises(ValueError, match="checksum"):
+    with pytest.raises(ValueError, match="differs from embedded" if change == "labeling" else "checksum"):
         main(args)
     assert not target.exists()
 
