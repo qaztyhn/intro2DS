@@ -591,7 +591,8 @@ def test_checker_rejects_broken_hierarchy_graph(tmp_path, case):
     assert any(diagnostic in error for error in report["errors"])
 
 
-def test_checker_allows_shared_node_under_multiple_parents(tmp_path):
+@pytest.mark.parametrize("shard_size", [1, 100])
+def test_checker_rejects_multiple_parents_in_same_version(tmp_path, shard_size):
     inputs = make_inputs()
     elements = inputs.elements.to_pylist()
     elements.extend(dict(elements[1], element_id=f"2507-00001#section{i}", kind="section") for i in (1, 2))
@@ -602,8 +603,32 @@ def test_checker_allows_shared_node_under_multiple_parents(tmp_path):
     inputs.elements = pa.Table.from_pylist(elements, schema=inputs.elements.schema)
     inputs.hierarchy = pa.Table.from_pylist(rows, schema=inputs.hierarchy.schema)
     root = tmp_path / "dataset"
-    export_dataset(inputs, output_dir=root, publication_ids=ALL)
-    assert check_dataset(root, publication_ids=ALL)["ok"]
+    export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=shard_size)
+    report = check_dataset(root, publication_ids=ALL)
+    assert not report["ok"]
+    # A single-root acyclic graph still violates the tree contract here.
+    assert report["n_errors"] == 1
+    error = report["errors"][0]
+    assert f"[hierarchy] {P} v1:" in error
+    assert "2507-00001#s1" in error and "multiple parents" in error
+
+
+@pytest.mark.parametrize("shard_size", [1, 100])
+def test_checker_allows_shared_element_with_different_parents_across_versions(tmp_path, shard_size):
+    inputs = make_inputs()
+    elements = inputs.elements.to_pylist()
+    elements.append(dict(elements[0], element_id="2507-00001#root2"))
+    elements.extend(dict(elements[1], element_id=f"2507-00001#section{i}", kind="section") for i in (1, 2))
+    rows = [dict(arxiv_id=P, version=i, element_id=f"2507-00001#section{i}", parent_id=f"2507-00001#root{i}")
+            for i in (1, 2)]
+    rows.extend(dict(arxiv_id=P, version=i, element_id="2507-00001#s1", parent_id=f"2507-00001#section{i}")
+                for i in (1, 2))
+    inputs.elements = pa.Table.from_pylist(elements, schema=inputs.elements.schema)
+    inputs.hierarchy = pa.Table.from_pylist(rows, schema=inputs.hierarchy.schema)
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=shard_size)
+    report = check_dataset(root, publication_ids=ALL)
+    assert report["ok"], report["errors"]
 
 
 def test_checker_requires_exact_declared_nullability(tmp_path):

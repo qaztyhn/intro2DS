@@ -382,13 +382,17 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
                 for c in ("element_id", "parent_id"):
                     if db.execute("SELECT 1 FROM elements WHERE paper=? AND element=?", (a, r[c])).fetchone() is None:
                         errors.append(f"[hierarchy] {a} v{r['version']}: {c}='{r[c]}' không có trong elements")
-            # One publication/version graph at a time: allow shared deduplicated
-            # nodes with multiple parents, but never cycles or non-document roots.
+            # Each publication/version must be a tree. A deduplicated element
+            # may have different parents across versions, never within one.
             rows = db.execute("SELECT paper, version, child, parent FROM edges ORDER BY paper, version, child, parent")
             for (a, version), group in groupby(rows, key=lambda row: row[:2]):
                 parents = {}
                 for _, _, child, parent in group:
                     parents.setdefault(child, set()).add(parent)
+                for child, parent_ids in parents.items():
+                    if len(parent_ids) > 1:
+                        errors.append(f"[hierarchy] {a} v{version}: {child} has multiple parents "
+                                      f"in this version: {sorted(parent_ids)}")
                 kinds = dict(db.execute("SELECT element, kind FROM elements WHERE paper=?", (a,)))
                 roots = set().union(*parents.values()) - parents.keys()
                 if len(roots) != 1:

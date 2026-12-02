@@ -33,8 +33,17 @@ Rà soát ngày 2026-12-02 trên đề và các bản Q&A do nhóm cung cấp. T
 | Thí nghiệm che ID là kết quả phụ, kết quả chính không mask | Q&A M3 STT 7 | `experiments.mask` báo riêng; `run_tv3` chọn model/dự đoán chính thức từ pairs gốc |
 | `ref_submission_date` được phép dùng ngày xuất bản S2 | Q&A M1 STT 19 | `features` giữ năm hợp lệ đã cung cấp. Luật v7 chỉ dự phòng bằng năm arXiv khi ngày thiếu/không đọc được; không ghi đè chỉ vì khác năm arXiv |
 | Hợp nhất field bổ sung khi dedup references; export đúng schema M1/M2/M3 | Đề M2 và M3 | `reference_dedup.merge_reference_rows`, checksum snapshot trong pairing/labeling/export; `check_dataset` kiểm tra schema, khóa, FK và hierarchy |
+| Hierarchy là cây theo từng publication/version; mỗi node không phải root có đúng một parent phân biệt | Đề M2, mục Hierarchy Construction và ví dụ lưu hierarchy qua các phiên bản | `check_dataset` chặn nhiều parent trong cùng `(arxiv_id, version, element_id)`; cùng element được dùng lại với parent khác ở phiên bản khác vẫn hợp lệ |
 
 Phản hồi ở STT 4.3 có chỗ lặp tên pool trong phần mô tả; cách triển khai được đối chiếu với đề và STT 4.4, không suy ra rằng manual được phép xuất hiện trong auto. Đề gốc có mô tả all-negative rows nhưng STT 4.1–2 trả lời trực tiếp về sample hợp lệ trong Q; pipeline áp dụng lời làm rõ này và không coi heuristic abstention là nhãn âm đã xác minh.
+
+### Hierarchy và deduplication qua các phiên bản
+
+[Đề M2](https://hcmus-cs-ta.github.io/lab-book/intro-ds/statement/parsing/) yêu cầu dựng cây cho từng phiên bản của publication, đồng thời dùng một kho `elements` chung để khử trùng nội dung qua các phiên bản. Vì vậy root document không có parent; mỗi node còn lại phải có đúng một `parent_id` phân biệt khi cố định cả `arxiv_id` và `version`.
+
+Cùng `element_id` có thể nối với các parent khác nhau **giữa các phiên bản**. Ví dụ trong đề, câu `2310-12345#s1` được dùng ở phiên bản 1 dưới `2310-12345#h1` và ở phiên bản 2 dưới `2310-12345#h2`. Hai cạnh này hợp lệ vì thuộc hai phiên bản. Nếu cả hai cạnh thuộc cùng một phiên bản thì node có hai parent và final checker phải báo lỗi.
+
+Trong [validator M2](../../m2/src/parsing/validation.py), `_check_graphs` nhóm cạnh theo publication rồi theo version và phát hiện `multi_parent` khi một child có hơn một parent phân biệt. M2 hiện xếp chẩn đoán này là warning; final checker M3 chặn nó để bảo đảm yêu cầu cây khi công bố dữ liệu. Kiểm tra trùng cạnh, self-loop và cycle vẫn được thực hiện riêng. Publication hoặc phiên bản không có TeX được phép không có dòng M2, không bị buộc tạo node giả.
 
 ## Lựa chọn của nhóm
 
@@ -55,7 +64,7 @@ Phản hồi ở STT 4.3 có chỗ lặp tên pool trong phần mô tả; cách 
 | CSV độ khó từ lượt khác có thể làm sai báo cáo easy/hard | Liên kết checksum từ labeling qua model/export; kiểm tra key/owner; giữ nhóm `unspecified` | `test_run_tv3.py`, `test_prepare_model_input.py`, `test_export.py` |
 | Assignment thay sau labeling làm thay đổi dữ liệu xuất theo thành viên | Xác minh toàn bộ assignments trước khi chọn ID và ghi digest vào export manifest | `test_export.py` |
 | Dữ liệu gốc dùng tạo mask đổi nhưng các feature vẫn bằng nhau | Xác minh raw snapshot trước/sau sinh mask, ngoài kiểm tra các feature | `test_prepare_model_input.py` |
-| Final checker nhận hierarchy sai version, self-loop/cycle; bỏ sót nullability/prefix legacy | Kiểm tra schema đầy đủ, ID prefix, graph mỗi publication/version; vẫn cho phép shared nodes và paper không có TeX | `test_export.py` |
+| Final checker nhận hierarchy sai version, self-loop/cycle hoặc node có nhiều parent trong cùng phiên bản; bỏ sót nullability/prefix legacy | Kiểm tra schema đầy đủ, ID prefix và cấu trúc cây mỗi publication/version; cho phép cùng element có parent khác giữa các phiên bản và paper không có TeX | `test_export.py` |
 
 Các file test nằm trong [`m3/tests`](../tests). `test_snapshot_pipeline.py` kiểm tra luồng writer thực từ catalog đến export bằng dữ liệu tổng hợp; các test export còn kiểm tra streaming Hugging Face khi cài phụ thuộc tương ứng. Chạy `python -m pytest -q m3/tests` và `python -I m3/src/contracts.py` từ root repo.
 
