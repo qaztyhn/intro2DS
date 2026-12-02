@@ -171,7 +171,7 @@ M3 không có một CLI điều phối cả 7 stage: catalog dùng `inputs.prepa
 
 Q&A là giải đáp cho câu hỏi của các nhóm, dùng để tham khảo chứ không phải yêu cầu bắt buộc bổ sung. Nhóm tham khảo khi đề chưa rõ và ghi rõ những lựa chọn riêng; các căn cứ STT dưới đây là cách nhóm ghi nhận nội dung Q&A, không phải trích dẫn nguyên văn.
 
-- **STT 1.** Đề ghi “at least 5 publications” và quy định số publication theo từng thành viên → Nhóm chọn gán tay 5 paper cho mỗi thành viên (code cho phép nhiều hơn) → Tham khảo STT 1.
+- **STT 1.** Đề ghi “at least 5 publications” nhưng không nói rõ tính theo nhóm hay theo thành viên → Nhóm gán tay 5 paper cho mỗi thành viên (code cho phép nhiều hơn) → Tham khảo STT 1.
 - **STT 4, câu 1–2.** Đề vừa ghi “Unlabeled entries simply carry no rows”, vừa ghi “an entirely no-valued row” cho entry không có reference đúng → Nhóm chọn không tạo hàng nhãn cho entry không có reference đúng và không đưa entry đó vào |Q| → Tham khảo STT 4, câu 1–2; đây là cách diễn giải của nhóm, không phải cách biểu diễn all-negative row trong đề.
 - **STT 4, câu 3.** Đề ghi mỗi tập test/valid gồm “1 publication from the manually labeled set and 1 from the automatically matched set” → Nhóm chọn mỗi thành viên góp một paper mỗi pool vào mỗi tập, rồi gộp thành split chung → Tham khảo STT 4, câu 3.
 - **STT 8.** Đề ghi “one row per BibTeX entry” → Nhóm mặc định xuất mọi entry thuộc split (`all_entries`), dù có thể chạy với `labeled_only` để chỉ giữ entry có nhãn → Tham khảo STT 8 về hai phạm vi predictions.
