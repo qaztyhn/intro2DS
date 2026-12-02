@@ -9,7 +9,8 @@ hoặc từ dòng lệnh (Colab):
 
     python -m m3.src.run_tv3 --input <thư mục> --output <thư mục mới> [--seed 2026] [--masked-pairs-dir <thư mục>] [--scope all_entries]
 
-Đầu vào: `input_dir/{pairs,labels,splits,queries}.parquet` (hoặc thư mục shard cùng tên); `masked_pairs_dir/mask_<tỉ lệ>/pairs.parquet`.
+Đầu vào: `input_dir/{pairs,labels,splits,queries,manual_publications,auto_publications}.parquet`
+(hoặc thư mục shard cùng tên); `masked_pairs_dir/mask_<tỉ lệ>/pairs.parquet`.
 Đầu ra (thư mục phải chưa tồn tại; không bao giờ ghi đè): predictions.parquet, metrics.json, experiments.json, handoff_G4.md, manifest.json.
 Chạy offline (D9): chỉ dùng pyarrow, numpy, pandas, scikit-learn, lightgbm.
 """
@@ -36,7 +37,7 @@ from .experiments import _Context, _versions, run_experiments
 from .model import fit_ranker, predict_top5
 from .provenance import bibtex_checksums, git_commit, git_dirty
 
-INPUT_TABLES = ("pairs", "labels", "splits", "queries")
+INPUT_TABLES = ("pairs", "labels", "splits", "queries", "manual_publications", "auto_publications")
 SCOPES = ("all_entries", "labeled_only")
 MASK_DIR = re.compile(r"^mask_(\d+(?:\.\d+)?)$")
 ESTIMATOR_OF = {"logistic_regression": "logreg", "lightgbm_ranker": "lgbm_ranker"}
@@ -159,7 +160,9 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
     for n, p in input_paths.items():
         tables[n] = pq.read_table(p)
         validate_table(n, tables[n])
-    pairs, labels, splits, queries = (tables[n] for n in INPUT_TABLES)
+    pairs, labels, splits, queries = (tables[n] for n in ("pairs", "labels", "splits", "queries"))
+    registries = {n: tables[n] for n in ("manual_publications", "auto_publications")}
+    ctx = _Context(labels, splits, **registries)
     references = tables.get("references")
 
     difficulty = None
@@ -177,7 +180,7 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
     try:
         exp_path = run_experiments(pairs=pairs, labels=labels, splits=splits, seed=seed, output_dir=stage,
                                    masked_pairs=masked, difficulty=difficulty, queries=queries, references=references,
-                                   mask_seed=mask_seed)
+                                   mask_seed=mask_seed, **registries)
         exp = json.loads(exp_path.read_text(encoding="utf-8"))
         name, reason = choose_model(exp)
         chosen = exp[name]
@@ -197,7 +200,6 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
         preds = pq.read_table(pred_path)
         validate_table("predictions", preds)               # file ghi ra cũng phải hợp lệ
 
-        ctx = _Context(labels, splits)
         final = evaluate_mrr_at_5(predictions=preds, labels=labels, splits=splits, manual=ctx.manual)
         rep = chosen["test"]                                                  # kiểm chứng: predictions cuối = số của experiments
         if final.evaluated_entries != rep["entries"] or abs(final.mrr_at_5 - rep["mrr_at_5"]) > 1e-12:
@@ -288,7 +290,8 @@ def _handoff(out_dir, files, rows, hashes, input_paths, input_hashes, tables, se
 # ---------------------------------------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m m3.src.run_tv3", description=__doc__.split("\n")[0])
-    p.add_argument("--input", required=True, help="thư mục chứa pairs, labels, splits, queries (.parquet)")
+    p.add_argument("--input", required=True,
+                   help="thư mục chứa pairs, labels, splits, queries, manual_publications, auto_publications (.parquet)")
     p.add_argument("--output", required=True, help="thư mục đầu ra chưa tồn tại; không ghi đè")
     p.add_argument("--seed", type=int, default=2026)
     p.add_argument("--mask-seed", type=int, default=2026, help="seed dùng để tạo masked pairs")

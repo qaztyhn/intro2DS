@@ -23,6 +23,7 @@ from .contracts import (MaskConfig, SCHEMAS, make_table, normalize_arxiv_id,
                         validate_pairs, validate_table)
 
 from .masking import is_masked, validate_mask_config
+from .reference_dedup import merge_reference_rows
 
 LOG = logging.getLogger(__name__)
 EXTRA_FEATURES = [
@@ -528,24 +529,7 @@ def _canonical_rows(table, name, paper):
 
 
 def _dedup_refs(rows):
-    def present(v):
-        if isinstance(v, str):
-            return bool(v.strip())
-        if isinstance(v, list):
-            return any(present(x) for x in v)
-        return v is not None
-    fields = SCHEMAS['references'].names[2:]
-    kept = {}
-    for row in rows:
-        key = row['ref_arxiv_id']
-        old = kept.get(key)
-        if old is not None:
-            if any(present(old[f]) and present(row[f]) and old[f] != row[f] for f in fields):
-                LOG.warning('[references] conflicting metadata: %s/%s', row['arxiv_id'], key)
-            if sum(present(row[f]) for f in fields) <= sum(present(old[f]) for f in fields):
-                continue
-        kept[key] = row
-    return [kept[k] for k in sorted(kept)]
+    return merge_reference_rows(rows, logger=LOG)
 
 
 def build_pair_batch(*, arxiv_id, bibtex, references, mask: MaskConfig | None = None) -> PairBatch:

@@ -70,5 +70,6 @@ def test_run_experiments_with_network_blocked(monkeypatch, tmp_path):
     monkeypatch.setattr(socket, "getaddrinfo", blocked)
     from m3.tests.test_experiments import make_design
     d = make_design()
-    path = run_experiments(pairs=d["pairs"], labels=d["labels"], splits=d["splits"], seed=2026, output_dir=tmp_path)
+    path = run_experiments(pairs=d["pairs"], labels=d["labels"], splits=d["splits"], manual_publications=d["manual_publications"],
+                           auto_publications=d["auto_publications"], seed=2026, output_dir=tmp_path)
     assert path.exists()

@@ -57,6 +57,9 @@ input_dir/
   labels.parquet
   splits.parquet
   queries.parquet
+  manual_publications.parquet  # registry gốc của lượt labeling
+  auto_publications.parquet    # registry đã chọn của lượt labeling
+  manifest.json                # prepare_model_input; bắt buộc cho export chính thức
 masked_pairs_dir/    # tùy chọn
   mask_0/pairs.parquet   mask_0.25/pairs.parquet   mask_0.5/pairs.parquet   mask_1/pairs.parquet
 ```
@@ -82,7 +85,7 @@ Ghi vào một thư mục tạm cạnh `output_dir` rồi đổi tên, nên lỗ
 
 1. Dùng `m3.src.inputs.prepare_catalog` với các M1 run đã hợp nhất, toàn bộ ID được giao và đầu vào BibTeX để lấy `papers`, `references`, `crawl_status`, `queries`.
 2. Chạy `python -m m3.src.pairing` cho các ID được chọn vào matching. Đưa `pairs.parquet` vào thư mục đầu vào của bước gán nhãn, cùng bảng catalog và các bảng đăng ký. Xem [hướng dẫn gán nhãn](LABELS.md) để chuẩn bị CSV đã rà và chạy `m3.src.labeling run`.
-3. Tập hợp `queries.parquet` từ catalog, `pairs.parquet` từ pairing và `labels.parquet`, `splits.parquet` từ lượt labeling hoàn tất vào thư mục `--input` của `m3.src.run_tv3`. Dùng scope mặc định `all_entries` để xuất bản nộp.
+3. Chạy `m3.src.tools.prepare_model_input` từ lượt labeling hoàn tất. Công cụ sao chép `labels.parquet`, `splits.parquet`, `manual_publications.parquet`, `auto_publications.parquet` có checksum đã xác minh và lọc pairs/queries theo split. Truyền thư mục tạo được vào `--input` của `m3.src.run_tv3`. Cả hai registry đều bắt buộc; không dựng lại registry từ các dòng labels. Dùng scope mặc định `all_entries` để xuất bản nộp.
 4. Cấu hình `paths.m2_dir` chứa ba bảng M2, `paths.work_dir` chứa `assignments`, `papers`, `references`, và `paths.output_dir` trỏ đến nơi ghi kết quả của nhóm. Xuất từng thành viên từ cùng một lượt modeling:
 
 ```bash
@@ -91,7 +94,9 @@ python -m m3.src.pipeline --stage export \
   --labeling-dir /data/m3/labeling-r1 --model-dir /data/m3/model-r1
 ```
 
-Bản cuối đối chiếu SHA-256 của BibTeX, papers và references với snapshot pairing ghi trong manifest labeling, cùng checksum của labels và splits. Nếu manifest labeling cũ chưa lưu snapshot hoặc thiếu papers_sha256, truyền `--pairing-manifest` trỏ tới manifest gốc đã dùng khi labeling; manifest gốc phải có checksum papers và khớp checksum đã ghi khi labeling. Với BibTeX dạng shard, giữ nguyên tên tương đối và nội dung từng shard.
+Bản cuối đối chiếu SHA-256 của `bibtex`, `elements`, `hierarchy`, papers và references với snapshot pairing ghi trong manifest labeling, cùng checksum của labels, splits và hai registry trong chuỗi đầu vào model. Pairing chính thức phải dùng `--m2-dir` và `--expected-m2-checksums` để xác minh ba bảng M2 với file checksum bàn giao của TV2 **trước** khi tạo pairs; manifest lưu checksum file bàn giao và kiểm tra dữ liệu không thay đổi trong lúc chạy. Với bảng dạng shard, giữ nguyên tên tương đối và nội dung từng shard.
+
+`--pairing-manifest` chỉ được dùng để đọc lại manifest gốc đã liên kết checksum với labeling. Nếu manifest gốc thiếu checksum elements/hierarchy hoặc bằng chứng xác minh toàn snapshot, bản xuất chính thức bị chặn. Xác minh lại nguồn với TV2 rồi chạy pairing và các bước phụ thuộc trong thư mục mới; không tính checksum ở bước export rồi bổ sung ngược vào lượt chạy cũ. Chỉ xác minh BibTeX bằng các cờ cũ tạo lượt provisional, không đủ điều kiện nộp.
 
 Bản cuối yêu cầu mỗi entry BibTeX của bài thuộc train, valid hoặc test có đúng một dòng dự đoán, với partition và ground truth khớp đầu vào. `--preview` cho phép tạo bản kiểm tra schema trước khi có dự đoán và ghi trạng thái preview trong manifest.
 
@@ -113,7 +118,7 @@ nhãn tự động. Nhãn gán tay được giữ nguyên.
 - Cột bool ép sang float; null giữ là NaN (SimpleImputer median với LR, LightGBM xử lý NaN sẵn). Cột **toàn null trên tập
   train** bị bỏ và ghi vào `features_dropped_all_null`.
 - **Khoảng tin cậy 95%**: `ci95` bootstrap **theo paper**, lấy trung bình theo entry sau khi lấy mẫu. Dưới hai paper thì trả null kèm lý do. `ci95_entry` lấy mẫu theo entry (1000 lần, `numpy.random.default_rng(seed)`, percentile 2.5/97.5).
-- Sổ manual dựng từ `labels` (bài có `label_source == "manual"`). Vì vậy, các tỷ lệ theo pool (manual/auto) trong `experiments.json` được suy ra từ bảng nhãn; paper đã đăng ký manual nhưng chưa có nhãn nào bị tính vào nhóm auto ở phần thống kê theo pool. Điều này chỉ ảnh hưởng thống kê, không ảnh hưởng MRR vì paper đó không có entry trong Q.
+- Pool và chủ publication lấy từ `manual_publications`/`auto_publications`, bao gồm các paper chưa có nhãn. Labels chỉ xác định entry trong Q; `label_source` và `member_id` phải khớp registry. Hai registry không được giao nhau; publication trong splits phải có registry. Paper manual chưa có nhãn vẫn thuộc manual trong coverage và `per_paper`, có 0 entry đánh giá và MRR bằng null. CV dùng cùng registry, không đổi pool theo các nhãn còn lại trong fold. Quy tắc này không thay đổi cách biểu diễn nhãn positive-only hiện tại của nhóm.
 
 ## 3. Các thí nghiệm trong `experiments.json`
 
@@ -221,7 +226,7 @@ Các con số này do dữ liệu giả lập do chính test sinh ra, **không c
 1. **Baseline tiêu đề có thể ≈ 1.0.** Entry BibTeX thường có sẵn tiêu đề (và url/ID/DOI) khớp reference, nên xếp theo
    `title_similarity` đã gần đúng hết (hai tỉ lệ tín hiệu arXiv ID ở mục 3 cho biết mức độ). Khi đó model không thể hiện lợi thế rõ trên MRR chung, và hai phân tích quan trọng hơn là
    **thí nghiệm che** (model còn đúng khi mất tín hiệu arXiv ID?) và **ablation** (đặc trưng nào thực sự cần?). Luôn so với `random_baseline`.
-2. **Test chỉ khoảng 8 paper**, mẫu đánh giá chỉ vài chục entry, nên phương sai lớn và CI rộng. Ưu tiên CI theo paper vì
+2. **Kích thước test cần lấy từ lượt chạy thật.** Với ít paper hoặc ít entry, phương sai có thể lớn và CI rộng. Ưu tiên CI theo paper vì
    các entry trong cùng một bài tương quan nhau. Chênh lệch giữa các model
    nhỏ hơn bề rộng CI thì không nên diễn giải là khác biệt thật.
 3. **MRR trên bài gán tay đáng tin hơn bài tự động.** Luật gán nhãn tự động dùng đặc trưng tương tự đặc trưng của model, nên
@@ -254,6 +259,6 @@ Bộ kiểm tra bản xuất đọc các cột cần thiết theo batch tối đ
 
 CV chọn theo macro-MRR trên các paper manual trong train theo mục 2, đồng thời ghi micro-MRR, macro-MRR của cả hai pool và chỉ số các cấu hình hòa điểm. Mỗi fold tái sử dụng các dòng train đã chuẩn bị trong cùng lượt dò siêu tham số. Các bảng mask được nạp từng mức một. Thí nghiệm bỏ đặc trưng tiêu đề chỉ xét các nhóm hiện diện trong `title_base`, `title_fuzzy` và `title_relative`.
 
-Official export additionally requires `snapshot_verified_against_tv2=true` and a model `manifest.json` from `run_tv3` linked to the completed labeling via the manifest generated by `prepare_model_input`. The model manifest records input table/shard hashes before/after running and output hashes (including predictions, metrics, experiments and handoff). Old standalone model runs without prepared provenance cannot be published as final; use preview or rerun preparation and modeling. Preview does not establish provenance.
+Official export additionally requires `snapshot_verified_against_tv2=true`, the original M2 checksum-manifest digest and checksums for all three M2 tables, and a model `manifest.json` from `run_tv3` linked to the completed labeling via `prepare_model_input`. The model manifest records input table/shard hashes before/after running, including both publication registries, and output hashes (predictions, metrics, experiments and handoff). Old standalone model runs without prepared provenance or verified registries cannot be published as final; use preview or rerun from verified inputs. If the M2 snapshot provenance itself is missing, rerun pairing and all dependent stages. Preview does not establish provenance.
 
 Export verifies `prepared_input_manifest_sha256` against the exact embedded UTF-8 manifest text and compares its parsed object with `prepared_input`. For model runs produced by the old official writer, the original sorted/indented JSON is reconstructed with LF or CRLF and must match the recorded hash. Missing/mismatched hashes fail closed. Export manifest records the verified prepared-input digest.

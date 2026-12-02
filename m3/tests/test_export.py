@@ -11,6 +11,7 @@ from m3.src.export import EXTRA_SCHEMAS, HF_SCHEMAS, DatasetInputs, check_datase
 from m3.src.labels import AUTO_RULE_VERSION
 from m3.src.pipeline import main
 from m3.src.pairing import bibtex_checksums, sha256
+from m3.src.provenance import M2_TABLES, matching_snapshot
 
 P, P2, P3 = "2507.00001", "2507.00002", "2507.00003"
 OTHER_REF = "2301.00077"   # chỉ tồn tại trong references của bài P2
@@ -168,14 +169,22 @@ def export_run(tmp_path):
             "--labeling-dir", str(labeling), "--model-dir", str(model)]
     for name in ("pairs", "queries"):
         pq.write_table(fixture()[name], work / f"{name}.parquet")
+    for name in ("manual_publications", "auto_publications"):
+        pq.write_table(fixture()[name], labeling / f"{name}.parquet")
+    m2_checksums = {name: bibtex_checksums(m2 / f"{name}.parquet") for name in M2_TABLES}
+    m2_manifest = tmp_path / "tv2_checksums.json"
+    m2_manifest.write_text(json.dumps(m2_checksums))
     pairing = tmp_path / "pairing.json"
-    pairing.write_text(json.dumps({"snapshot_verified_against_tv2": True, "bibtex_sha256": bibtex_checksums(m2 / "bibtex.parquet"),
+    pairing.write_text(json.dumps({"snapshot_verified_against_tv2": True,
+                                   **{f"{name}_sha256": hashes for name, hashes in m2_checksums.items()},
+                                   "m2_manifest_sha256": sha256(m2_manifest),
                                    "catalog_sha256": {name: sha256(work / name) for name in ("papers.parquet", "references.parquet")}}))
     (labeling / "manifest.json").write_text(json.dumps({
         "complete": True, "pairing_manifest_verified": True, "snapshot_verified_against_tv2": True,
         "input_table_sha256": {name: sha256(work / name) for name in ("pairs.parquet", "queries.parquet")},
         "input_sha256": {str(pairing): sha256(pairing)},
-        "output_sha256": {name: sha256(labeling / name) for name in ("labels.parquet", "splits.parquet")},
+        "output_sha256": {name: sha256(labeling / name) for name in
+                          ("labels.parquet", "splits.parquet", "manual_publications.parquet", "auto_publications.parquet")},
     }))
     args += ["--pairing-manifest", str(pairing)]
     return args, output / "demo" / "export_24120058", inputs
@@ -213,11 +222,15 @@ def test_export_cli_connects_labeling_and_model_outputs(tmp_path, export_run):
     assert check_dataset(target / "dataset", publication_ids=ALL)["row_counts"]["predictions"] == 3
     exported = json.loads((target / "manifest.json").read_bytes())
     assert exported["matching_snapshot"]["papers_sha256"] == sha256(tmp_path / "work/papers.parquet")
+    for name in ("elements", "hierarchy"):
+        assert exported["matching_snapshot"][f"{name}_sha256"] == bibtex_checksums(tmp_path / f"m2/{name}.parquet")
+    assert exported["matching_snapshot"]["m2_manifest_sha256"] == sha256(tmp_path / "tv2_checksums.json")
     assert exported["prepared_input_manifest_sha256"] == json.loads((model / "manifest.json").read_bytes())["prepared_input_manifest_sha256"]
 
 
 @pytest.mark.parametrize("name,parent,field", [
     ("papers", "work", "title"), ("references", "work", "ref_title"), ("bibtex", "m2", "title"),
+    ("elements", "m2", "content"), ("hierarchy", "m2", "parent_id"),
 ])
 def test_final_export_rejects_changed_metadata_with_same_keys(tmp_path, export_run, name, parent, field):
     args, target, inputs = export_run
@@ -232,27 +245,23 @@ def test_final_export_rejects_changed_metadata_with_same_keys(tmp_path, export_r
     assert not target.exists()
 
 
-def test_export_from_embedded_snapshot_checks_all_bibtex_shards(tmp_path, export_run):
+@pytest.mark.parametrize("name", M2_TABLES)
+def test_export_from_embedded_snapshot_checks_all_m2_shards(tmp_path, export_run, name):
     args, target, inputs = export_run
     write_model_fixture(tmp_path, inputs.predictions)
-    path = tmp_path / "m2/bibtex.parquet"
+    path = tmp_path / f"m2/{name}.parquet"
     path.unlink()
     path.mkdir()
-    for i, batch in enumerate(inputs.bibtex.to_batches(max_chunksize=2)):
+    for i, batch in enumerate(getattr(inputs, name).to_batches(max_chunksize=2)):
         pq.write_table(pa.Table.from_batches([batch]), path / f"{i}.parquet")
     label_path = tmp_path / "labeling/manifest.json"
     manifest = json.loads(label_path.read_text())
     pairing = tmp_path / "pairing.json"
     recorded = json.loads(pairing.read_bytes())
-    recorded["bibtex_sha256"] = bibtex_checksums(path)
+    recorded[f"{name}_sha256"] = bibtex_checksums(path)
     pairing.write_text(json.dumps(recorded))
     manifest["input_sha256"] = {str(pairing): sha256(pairing)}
-    manifest["matching_snapshot"] = {
-        "pairing_manifest_sha256": sha256(pairing),
-        "references_sha256": sha256(tmp_path / "work/references.parquet"),
-        "papers_sha256": sha256(tmp_path / "work/papers.parquet"),
-        "bibtex_sha256": bibtex_checksums(path),
-    }
+    manifest["matching_snapshot"] = matching_snapshot(recorded, sha256(pairing))
     label_path.write_text(json.dumps(manifest))
     pairing.unlink()
     write_model_fixture(tmp_path, inputs.predictions)
@@ -261,7 +270,7 @@ def test_export_from_embedded_snapshot_checks_all_bibtex_shards(tmp_path, export
     assert json.loads((target / "manifest.json").read_text())["matching_snapshot"] == manifest["matching_snapshot"]
     args[args.index("--run-id") + 1] = "changed-shard"
     (path / "0.parquet").rename(path / "renamed.parquet")
-    with pytest.raises(ValueError, match="bibtex checksum"):
+    with pytest.raises(ValueError, match=f"{name} checksum"):
         main(args)
 
 
@@ -349,7 +358,8 @@ def test_final_export_rejects_unverified_tv2_snapshot(tmp_path, export_run, veri
     assert json.loads((target / "manifest.json").read_bytes())["preview"] is True
 
 
-@pytest.mark.parametrize("change", ["predictions", "labeling", "pairs", "queries", "labels", "splits", "missing_manifest"])
+@pytest.mark.parametrize("change", ["predictions", "labeling", "pairs", "queries", "labels", "splits",
+                                    "manual_publications", "auto_publications", "missing_manifest"])
 def test_final_export_rejects_mixed_model_run(tmp_path, export_run, change):
     args, target, inputs = export_run
     manifest = write_model_fixture(tmp_path, inputs.predictions)
@@ -408,11 +418,8 @@ def test_legacy_snapshot_requires_original_pairing_to_recover_papers_checksum(tm
     label_path = tmp_path / "labeling/manifest.json"
     manifest = json.loads(label_path.read_bytes())
     pairing = tmp_path / "pairing.json"
-    manifest["matching_snapshot"] = {
-        "pairing_manifest_sha256": sha256(pairing),
-        "references_sha256": sha256(tmp_path / "work/references.parquet"),
-        "bibtex_sha256": bibtex_checksums(tmp_path / "m2/bibtex.parquet"),
-    }
+    manifest["matching_snapshot"] = matching_snapshot(json.loads(pairing.read_bytes()), sha256(pairing))
+    del manifest["matching_snapshot"]["papers_sha256"]
     label_path.write_text(json.dumps(manifest))
     write_model_fixture(tmp_path, inputs.predictions)
     with pytest.raises(ValueError, match="papers checksum"):
@@ -434,5 +441,44 @@ def test_pairing_without_papers_checksum_cannot_be_exported_as_final(tmp_path, e
     label_path.write_text(json.dumps(manifest))
     write_model_fixture(tmp_path, inputs.predictions)
     with pytest.raises(ValueError, match="papers checksum"):
+        main(args)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("field", ["elements_sha256", "hierarchy_sha256", "m2_manifest_sha256"])
+@pytest.mark.parametrize("embedded", [False, True])
+def test_final_export_rejects_legacy_incomplete_m2_provenance(tmp_path, export_run, field, embedded):
+    args, target, inputs = export_run
+    pairing_path = tmp_path / "pairing.json"
+    data = json.loads(pairing_path.read_bytes())
+    del data[field]
+    pairing_path.write_text(json.dumps(data))
+    label_path = tmp_path / "labeling/manifest.json"
+    manifest = json.loads(label_path.read_bytes())
+    manifest["input_sha256"][str(pairing_path)] = sha256(pairing_path)
+    if embedded:
+        manifest["matching_snapshot"] = matching_snapshot(data, sha256(pairing_path))
+        args = args[:args.index("--pairing-manifest")]
+    label_path.write_text(json.dumps(manifest))
+    write_model_fixture(tmp_path, inputs.predictions)
+    with pytest.raises(ValueError, match="M2 snapshot"):
+        main(args)
+    assert not target.exists()
+    # A legacy run may still be inspected, but current files do not retroactively
+    # establish the snapshot used when the run was created.
+    main(args + ["--preview"])
+    exported = json.loads((target / "manifest.json").read_bytes())
+    assert exported["preview"] is True
+    assert exported["snapshot_verified_against_tv2"] is False
+    assert exported["matching_snapshot"] is None
+
+
+@pytest.mark.parametrize("name", ["manual_publications", "auto_publications"])
+def test_final_export_requires_registry_model_provenance(tmp_path, export_run, name):
+    args, target, inputs = export_run
+    manifest = write_model_fixture(tmp_path, inputs.predictions)
+    del manifest["input_sha256"][name]
+    (tmp_path / "model/manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=f"{name}.*checksum"):
         main(args)
     assert not target.exists()

@@ -383,8 +383,10 @@ def write_runner_inputs(tmp_path):
     for name, table in tables.items():
         pq.write_table(table, inputs / f"{name}.parquet")
     from m3.src.pairing import sha256
+    from m3.tests.provenance_helpers import m2_pairing_fields
     import json
     (inputs / "manifest.json").write_text(json.dumps({"mask_fraction": 0.0, "snapshot_verified_against_tv2": True,
+        **m2_pairing_fields(tmp_path / "m2-snapshot"),
         "catalog_sha256": {name: sha256(inputs / name) for name in ("queries.parquet", "crawl_status.parquet")},
         "output_sha256": {
         "pairs.parquet": sha256(inputs / "pairs.parquet")}}))

@@ -12,6 +12,7 @@ from m3.src.run_tv3 import run
 from m3.src.masking import mask_validator
 from m3.src.tools.prepare_model_input import prepare_model_input
 from m3.tests.test_labels import write_runner_inputs
+from m3.tests.provenance_helpers import m2_pairing_fields
 
 
 def test_labeling_to_masked_model_run(tmp_path):
@@ -38,6 +39,7 @@ def test_labeling_to_masked_model_run(tmp_path):
     pairs = catalog / "pairs.parquet"
     (catalog / "manifest.json").write_text(json.dumps(
         {"mask_fraction": 0, "snapshot_verified_against_tv2": True,
+        **m2_pairing_fields(tmp_path / "m2-snapshot", bibtex_path=bib_path),
         "catalog_sha256": {name: sha256(catalog / name) for name in ("queries.parquet", "crawl_status.parquet")},
         "output_sha256": {"pairs.parquet": sha256(pairs)}}))
     labels = tmp_path / "labeled"
@@ -49,6 +51,9 @@ def test_labeling_to_masked_model_run(tmp_path):
     prepared = json.loads((model_input / "manifest.json").read_bytes())
     assert prepared["labeling_manifest_sha256"] == sha256(labels / "manifest.json")
     assert all(sha256(model_input / name) == digest for name, digest in prepared["output_sha256"].items())
+    for name in ("manual_publications.parquet", "auto_publications.parquet"):
+        assert prepared["source_sha256"][name] == prepared["output_sha256"][name] == sha256(labels / name)
+        assert (labels / name).read_bytes() == (model_input / name).read_bytes()
     selected = set(pq.read_table(labels / "splits.parquet")["arxiv_id"].to_pylist())
     assert selected < targets.keys()
     for name in ("queries", "pairs"):
@@ -156,3 +161,26 @@ def test_model_input_tracks_logical_table_and_normalizes_ids(tmp_path, versioned
         assert len(table) == 130
         for col in set(table.column_names) & {"arxiv_id", "ref_arxiv_id"}:
             assert all(a == normalize_arxiv_id(a) for a in table[col].to_pylist())
+
+
+@pytest.mark.parametrize("name", ["manual_publications.parquet", "auto_publications.parquet"])
+@pytest.mark.parametrize("change", ["missing_checksum", "changed_file"])
+def test_model_input_requires_checksum_linked_registry(tmp_path, name, change):
+    source, gold = write_runner_inputs(tmp_path)
+    labeled = tmp_path / "labeled"
+    run_labeling(input_dir=source, manual_csvs=[gold], output_dir=labeled)
+    if change == "missing_checksum":
+        path = labeled / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["output_sha256"].pop(name)
+        path.write_text(json.dumps(manifest))
+    else:
+        path = labeled / name
+        rows = pq.read_table(path).to_pylist()
+        rows[0]["member_id"] = "unverified-owner"
+        pq.write_table(make_table(path.stem, rows), path)
+    output = tmp_path / "model-input"
+    with pytest.raises(ValueError, match=name):
+        prepare_model_input(labeling_dir=labeled, pairs_path=source / "pairs.parquet",
+                            queries_path=source / "queries.parquet", output_dir=output)
+    assert not output.exists()

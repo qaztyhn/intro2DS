@@ -44,6 +44,21 @@ def test_newest_validated_and_dedup(tmp_path, caplog):
     assert "conflicting metadata" in caplog.text
 
 
+def test_catalog_merges_complementary_metadata_from_normalized_id_aliases(tmp_path):
+    refs = [_ref("arXiv:2301.00001v2", ref_title="Paper A", ref_authors=["Alice"], ref_s2_id="S2-123"),
+            _ref("https://arxiv.org/abs/2301.00001", ref_title="Paper A",
+                 ref_submission_date="2023-01-15", ref_s2_id="S2-123")]
+    results = []
+    for i, ordering in enumerate((refs, list(reversed(refs)))):
+        run = tmp_path / str(i)
+        _paper(run, refs=ordering)
+        result = load_m1_tables([run], [P])
+        results.append(result.references.to_pylist())
+        assert result.crawl_status.to_pylist()[0]["candidate_count"] == 1
+    assert results[0] == results[1] == [_ref(ref_title="Paper A", ref_authors=["Alice"],
+                                            ref_submission_date="2023-01-15", ref_s2_id="S2-123")]
+
+
 def test_old_id_and_crawl_states(tmp_path):
     run = tmp_path / "run"
     _paper(run, OLD, status="empty")

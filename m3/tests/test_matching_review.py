@@ -104,28 +104,33 @@ def test_auto_audit_reports_abstentions_without_negative_labels():
     assert labels.num_rows == 1
 
 
-def test_zero_label_auto_pool_is_visible_in_test_metrics():
+@pytest.mark.parametrize("empty_pool", ["manual", "auto"])
+def test_zero_label_pool_keeps_registry_membership_in_test_metrics(empty_pool):
     from m3.src.experiments import _Context, ColumnScoreModel
-    from m3.tests.test_experiments import make_design
+    from m3.tests.test_experiments import make_design, registries
     d = make_design()
-    labels = make_table("labels", [r for r in d["labels"].to_pylist() if r["label_source"] == "manual"])
-    ctx = _Context(labels, d["splits"])
+    labels = make_table("labels", [r for r in d["labels"].to_pylist() if r["label_source"] != empty_pool])
+    ctx = _Context(labels, d["splits"], **registries(d))
     result, scores = ctx.evaluate(ColumnScoreModel("title_similarity"), d["pairs"], "test")
     report = ctx.summarize(result, scores, 2026, "test")
-    assert report["auto"]["papers_total"] == 2
-    assert report["auto"]["papers_without_labels"] == 2
-    assert report["auto"]["papers_with_labels"] == report["auto"]["evaluated_entries"] == 0
-    assert report["auto"]["mrr_at_5"] is None
-    assert report["auto"]["mrr_unavailable_reason"]
-    assert report["entries"] == report["manual"]["entries"]
+    assert report[empty_pool]["papers_total"] == 2
+    assert report[empty_pool]["papers_without_labels"] == 2
+    assert report[empty_pool]["papers_with_labels"] == report[empty_pool]["evaluated_entries"] == 0
+    assert report[empty_pool]["mrr_at_5"] is None
+    assert report[empty_pool]["mrr_unavailable_reason"]
+    other_pool = "auto" if empty_pool == "manual" else "manual"
+    assert report["entries"] == report[other_pool]["entries"]
+    registered = {r["arxiv_id"] for r in d[f"{empty_pool}_publications"].to_pylist()}
+    for paper in ctx.papers["test"] & registered:
+        assert report["per_paper"][paper] == {"entries": 0, "mrr_at_5": None, "pool": empty_pool}
 
 
 @pytest.mark.parametrize("informative_count", [0, 1, 2])
 def test_cv_preflight_with_single_candidate_entries(informative_count, monkeypatch):
     from m3.src import experiments as ex
-    from m3.tests.test_experiments import make_design
+    from m3.tests.test_experiments import make_design, registries
     d = make_design()
-    ctx = ex._Context(d["labels"], d["splits"])
+    ctx = ex._Context(d["labels"], d["splits"], **registries(d))
     informative = set(sorted(ctx.papers["train"])[:informative_count])
     truth = {(r["arxiv_id"], r["citation_key"]): r["groundtruth_arxiv_id"]
              for r in d["labels"].to_pylist()}

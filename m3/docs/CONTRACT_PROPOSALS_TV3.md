@@ -9,10 +9,10 @@ Ghi chú của TV3 về chỗ contract bản 6 thiếu hoặc chưa quy định.
 (`MaskConfig`) phải tính lại đặc trưng từ bibtex và references (`build_pair_batch(..., mask=MaskConfig)` của TV1), nên TV3
 không thể tự che từ bảng `pairs` đã có.
 
-**Cách TV3 đã làm (không đổi contract).** Thêm tham số tùy chọn:
+**Cách TV3 đã làm (không đổi schema contract).** Thêm tham số tùy chọn cho mask. Chữ ký hiện tại còn yêu cầu hai registry chính thức để phân loại publication độc lập với số nhãn:
 
 ```python
-run_experiments(*, pairs, labels, splits, seed, output_dir,
+run_experiments(*, pairs, labels, splits, manual_publications, auto_publications, seed, output_dir,
                 masked_pairs: dict[float, pa.Table] | None = None) -> Path
 ```
 

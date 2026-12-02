@@ -33,7 +33,7 @@ from .labels import (
     write_labeling_packet,
 )
 from .splits import split_publications
-from .provenance import git_commit, git_dirty, matching_snapshot
+from .provenance import git_commit, git_dirty, matching_snapshot, verify_m2_snapshot
 
 
 def file_checksums(paths):
@@ -64,6 +64,15 @@ def _check_pairing_manifest(path, source, checksums, *, allow_unverified_snapsho
     verified = manifest.get("snapshot_verified_against_tv2")
     if verified is not None and type(verified) is not bool:
         raise ValueError("[pairing manifest] invalid snapshot_verified_against_tv2")
+    if verified is True:
+        try:
+            verify_m2_snapshot(manifest)
+        except ValueError:
+            if not allow_unverified_snapshot:
+                raise
+            # Older manifests verified only BibTeX. An explicit override permits
+            # diagnosis, but cannot confer verification on missing M2 evidence.
+            manifest["snapshot_verified_against_tv2"] = verified = False
     if verified is not True and not allow_unverified_snapshot:
         raise ValueError("[pairing manifest] expected snapshot_verified_against_tv2=true; "
                          "use --allow-unverified-snapshot for a provisional run")
@@ -298,6 +307,9 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
     staging = Path(tempfile.mkdtemp(prefix=".labeling-", dir=output.parent))
     try:
         pq.write_table(labels, staging / "labels.parquet")
+        # Preserve membership independently of positive matches, including zero-label papers.
+        pq.write_table(manual, staging / "manual_publications.parquet")
+        pq.write_table(auto, staging / "auto_publications.parquet")
         with (staging / "auto_entry_audit.csv").open("w", encoding="utf-8", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=["arxiv_id", "citation_key", "candidate_count",
                                                         "status", "groundtruth_arxiv_id"])
@@ -355,6 +367,7 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
             selected_papers=len(selected),
             auto_strategy=auto_strategy or "registered",
             match_rate_selection_from_verified_report=use_summary,
+            manual_publications=manual.to_pylist(),
             auto_publications=auto.to_pylist(),
             complete=splits is not None,
             git_dirty=git_dirty(),

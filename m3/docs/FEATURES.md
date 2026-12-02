@@ -33,7 +33,25 @@ Trong ablation, các đặc trưng tương đối của tiêu đề thuộc nhó
 ## Thống kê cho poster
 
 ```bash
-python -m m3.src.tools.feature_analysis --pairs pairs.parquet --labels labels.parquet --splits splits.parquet
+mkdir -p /data/reports
+python -m m3.src.tools.feature_analysis --pairs /data/model-input/pairs.parquet --labels /data/model-input/labels.parquet --splits /data/model-input/splits.parquet > /data/reports/feature_analysis.json
 ```
 
-Công cụ kiểm tra mỗi paper chỉ thuộc một partition, rồi chỉ xét entry có nhãn của paper train. Nhãn trùng khóa hoặc ground truth thiếu trong tập ứng viên làm lệnh dừng trước khi tính AUC. Cặp dương trùng ground truth, mọi ứng viên khác của cùng entry là cặp âm. JSON ghi mean/median từng lớp, tỷ lệ thiếu trên toàn bộ cặp và AUC lấy giá trị lớn hơn làm điểm dương (do đó hiệu năm hoặc gap nhỏ có thể cho AUC dưới 0,5). Bỏ giá trị thiếu khi tính mean, median và AUC. AUC null khi thiếu một lớp. Số liệu corpus cho poster: **&lt;điền sau khi chạy&gt;**.
+Công cụ kiểm tra mỗi paper chỉ thuộc một partition, rồi chỉ xét entry có nhãn của paper train. Nhãn trùng khóa hoặc ground truth thiếu trong tập ứng viên làm lệnh dừng trước khi tính AUC. Cặp dương trùng ground truth, mọi ứng viên khác của cùng entry là cặp âm. JSON ghi mean/median từng lớp, tỷ lệ thiếu trên toàn bộ cặp được xét và AUC lấy giá trị lớn hơn làm điểm dương (do đó hiệu năm hoặc gap nhỏ có thể cho AUC dưới 0,5). Bỏ giá trị thiếu khi tính mean, median và AUC. AUC null khi thiếu một lớp.
+
+**Trạng thái số liệu:** repo chưa kèm artifact phân tích trên corpus chính thức đã chốt. Các ví dụ trong bảng trên minh họa công thức; chúng không phải số liệu đo trên corpus. Chỉ đưa kết quả vào poster sau khi tạo lại catalog/pairs và chạy labeling/model trên snapshot đã xác minh.
+
+| Số liệu cần trình bày | Nguồn kết quả và phạm vi |
+|---|---|
+| Mean/median của từng feature cho cặp dương và âm | `feature_analysis.json`, chỉ các entry có nhãn trong train |
+| Tỷ lệ thiếu và AUC của từng feature | `null_rate`, `auc` trong cùng JSON; giữ `null` khi không thể tính |
+| Số publication, số entry có nhãn theo partition/pool | `experiments.json` → `data_summary`, membership từ registry manual/auto |
+| Phân bố số ứng viên | `experiments.json` → `candidate_distribution`; ghi rõ phạm vi partition trong báo cáo |
+| So sánh model và ablation | Các khối model/`ablation` trong `experiments.json`, kèm Q và CI |
+| MRR riêng cho easy/hard | `by_difficulty` của model khi chạy với `--label-meta`; thiếu nhãn độ khó không được tự phân loại |
+
+Lưu file phân tích cùng commit, run ID và checksum manifest của model input đã dùng. `feature_analysis` in thống kê ra stdout, không tự xác minh chuỗi manifest; dùng đúng ba bảng đã được `prepare_model_input` và `run_tv3` kiểm tra. Không trình bày thống kê train như thống kê toàn corpus hoặc dùng test để lựa chọn feature.
+
+## Metadata reference sau deduplication
+
+Catalog và pairing hợp nhất các field bổ sung của reference có cùng publication và arXiv ID. Nhờ đó tác giả ở một dòng và ngày nộp ở dòng khác cùng đóng góp vào feature author/year. Danh sách tác giả xung đột không được nối; các giá trị xung đột được chọn bằng quy tắc tất định và ghi đầy đủ trong warning để rà lại. Xem [quy tắc và thứ tự tạo lại artifact](../../README.md#tạo-lại-artifact-sau-khi-sửa-deduplication). Khi metadata reference thay đổi, tạo lại cả pairs không mask và có mask trước khi đánh giá ảnh hưởng lên feature.

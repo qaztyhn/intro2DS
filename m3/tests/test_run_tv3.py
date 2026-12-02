@@ -28,6 +28,8 @@ def write_inputs(root, d, *, extra_query=True):
         queries = make_table("queries", queries.to_pylist() + [{"arxiv_id": "2507.99999", "citation_key": "z"}])
     for name, table in (("pairs", d["pairs"]), ("labels", d["labels"]), ("splits", d["splits"]), ("queries", queries)):
         pq.write_table(table, root / f"{name}.parquet")
+    for name in ("manual_publications", "auto_publications"):
+        pq.write_table(d[name], root / f"{name}.parquet")
     return root
 
 
@@ -317,7 +319,7 @@ def test_model_manifest_records_actual_input_and_output_hashes(full_run):
     out = base / "out"
     manifest = json.loads(Path(info["manifest"]).read_bytes())
     assert manifest["complete"] is True and manifest["stage"] == "run_tv3"
-    for name in ("pairs", "queries", "labels", "splits"):
+    for name in run_tv3.INPUT_TABLES:
         assert manifest["input_sha256"][name] == {name + ".parquet": sha(inp / (name + ".parquet"))}
     for name in ("predictions.parquet", "metrics.json", "experiments.json", "handoff_G4.md"):
         assert manifest["output_sha256"][name] == sha(out / name)
@@ -327,13 +329,43 @@ def test_model_manifest_records_actual_input_and_output_hashes(full_run):
     assert manifest["prepared_input_manifest_sha256"] is None
 
 
-def test_rejects_changed_prepared_model_input_before_fit(design, tmp_path):
+@pytest.mark.parametrize("changed", ["pairs", "manual_publications", "auto_publications"])
+def test_rejects_changed_prepared_model_input_before_fit(design, tmp_path, changed):
     inp = write_inputs(tmp_path / "in", design)
     manifest = {"stage": "prepare_model_input", "version": 1,
                 "output_sha256": {name + ".parquet": sha(inp / (name + ".parquet"))
-                                  for name in ("pairs", "queries", "labels", "splits")}}
-    manifest["output_sha256"]["pairs.parquet"] = "0" * 64
+                                  for name in run_tv3.INPUT_TABLES}}
+    manifest["output_sha256"][changed + ".parquet"] = "0" * 64
     (inp / "manifest.json").write_text(json.dumps(manifest))
-    with pytest.raises(ValueError, match="pairs checksum"):
+    with pytest.raises(ValueError, match=changed + " checksum"):
         run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED)
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("registry", ["manual_publications", "auto_publications"])
+def test_model_requires_both_publication_registries(design, tmp_path, registry, monkeypatch):
+    inp = write_inputs(tmp_path / "in", design)
+    (inp / f"{registry}.parquet").unlink()
+    def must_not_run(**kwargs):
+        pytest.fail("missing registry must fail before modeling")
+    monkeypatch.setattr(run_tv3, "run_experiments", must_not_run)
+    with pytest.raises(FileNotFoundError, match=registry):
+        run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED)
+    assert not (tmp_path / "out").exists()
+
+
+def test_model_reports_manual_publication_without_positive_labels(design, tmp_path):
+    inp = write_inputs(tmp_path / "in", design)
+    manual = set(design["manual_publications"]["arxiv_id"].to_pylist())
+    test = {r["arxiv_id"] for r in design["splits"].to_pylist() if r["partition"] == "test"}
+    empty = manual & test
+    labels = make_table("labels", [r for r in design["labels"].to_pylist() if r["arxiv_id"] not in empty])
+    pq.write_table(labels, inp / "labels.parquet")
+    result = run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED)
+    metrics = result["metrics_content"]["test"]
+    assert metrics["manual"]["papers_total"] == len(empty)
+    assert metrics["manual"]["papers_without_labels"] == len(empty)
+    assert metrics["manual"]["evaluated_entries"] == 0
+    assert metrics["manual"]["mrr_at_5"] is None
+    for paper in empty:
+        assert metrics["per_paper"][paper] == {"entries": 0, "mrr_at_5": None, "pool": "manual"}

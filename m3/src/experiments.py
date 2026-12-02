@@ -11,8 +11,8 @@ Các thí nghiệm
   random_baseline      MRR kỳ vọng của xếp hạng ngẫu nhiên: mỗi entry (1/n)·Σ_{k=1..min(5,n)} 1/k, lấy trung bình trên Q.
 
 Q = entry có nhãn của bài thuộc partition đánh giá. Mọi MRR đi qua `evaluate.evaluate_mrr_at_5`; khoảng tin cậy 95% là
-bootstrap theo paper và theo entry (1000 lần, numpy.random.default_rng(seed), percentile 2.5/97.5). Sổ manual dựng từ labels
-(bài có label_source == "manual").
+bootstrap theo paper và theo entry (1000 lần, numpy.random.default_rng(seed), percentile 2.5/97.5). Pool và chủ publication
+lấy từ manual_publications/auto_publications; labels chỉ quyết định các entry được chấm điểm.
 """
 from __future__ import annotations
 
@@ -121,22 +121,33 @@ def _subset(table: pa.Table, papers: set[str]) -> pa.Table:
 # Ngữ cảnh dữ liệu
 # ---------------------------------------------------------------------------------------------
 class _Context:
-    def __init__(self, labels: pa.Table, splits: pa.Table, partitions=("valid", "test")):
+    def __init__(self, labels: pa.Table, splits: pa.Table, *, manual_publications: pa.Table,
+                 auto_publications: pa.Table, partitions=("valid", "test")):
         self.difficulty = None
         self.labels, self.splits = labels, splits
         self.part_of = {r["arxiv_id"]: r["partition"] for r in splits.to_pylist()}
         self.papers = {p: {a for a, q in self.part_of.items() if q == p} for p in ("train", "valid", "test")}
-        rows = labels.to_pylist()
-        registries = {}
-        for row in rows:
+        self.manual, self.auto = manual_publications, auto_publications
+        self.member_of, self.pool_of = {}, {}
+        for pool, registry in (("manual", self.manual), ("auto", self.auto)):
+            validate_table(f"{pool}_publications", registry)
+            for row in registry.to_pylist():
+                paper, owner = row["arxiv_id"], row["member_id"]
+                if paper in self.pool_of:
+                    raise ValueError(f"[registries] {paper}: publication belongs to both manual and auto pools")
+                if not owner.strip():
+                    raise ValueError(f"[{pool}_publications] {paper}: empty member_id")
+                self.member_of[paper], self.pool_of[paper] = owner, pool
+        self.manual_papers = set(self.manual["arxiv_id"].to_pylist())
+        self.auto_papers = set(self.auto["arxiv_id"].to_pylist())
+        if missing := self.part_of.keys() - self.pool_of.keys():
+            raise ValueError(f"[registries] split publications missing manual/auto membership: {sorted(missing)}")
+        if missing := self.pool_of.keys() - self.part_of.keys():
+            raise ValueError(f"[splits] missing partition for registered publications: {sorted(missing)}")
+        for row in labels.to_pylist():
             paper = row["arxiv_id"]
-            membership = row["member_id"], row["label_source"]
-            if not membership[0].strip() or registries.setdefault(paper, membership) != membership:
-                raise ValueError(f"[labels] {paper}: inconsistent member_id or label_source")
-        self.member_of = {a: owner for a, (owner, _) in registries.items()}
-        manual = {a: owner for a, (owner, pool) in registries.items() if pool == "manual"}
-        self.manual_papers = set(manual)
-        self.manual = make_table("manual_publications", [{"arxiv_id": a, "member_id": m} for a, m in sorted(manual.items())])
+            if (self.member_of.get(paper), self.pool_of.get(paper)) != (row["member_id"], row["label_source"]):
+                raise ValueError(f"[labels] {paper}: member_id or label_source differs from publication registry")
         self.labels_in, self.splits_in, self.splits_eval = {}, {}, {}
         for p in partitions:
             self.labels_in[p] = _subset(labels, self.papers[p])
@@ -164,7 +175,7 @@ class _Context:
         labeled = set(self.labels['arxiv_id'].to_pylist())
         for pool, papers in (("all", self.papers[part]),
                              ("manual", self.papers[part] & self.manual_papers),
-                             ("auto", self.papers[part] - self.manual_papers)):
+                             ("auto", self.papers[part] & self.auto_papers)):
             with_labels = papers & labeled
             counts[pool] = {"papers_total": len(papers), "papers_with_labels": len(with_labels),
                             "papers_without_labels": len(papers - labeled),
@@ -176,6 +187,7 @@ class _Context:
         k = scores.column("citation_key").to_pylist()
         s = np.asarray(scores.column("reciprocal_rank").to_pylist(), dtype=float)
         is_manual = np.array([x in self.manual_papers for x in a], dtype=bool)
+        is_auto = np.array([x in self.auto_papers for x in a], dtype=bool)
         members = np.array([self.member_of[x] for x in a], dtype=object)
 
         paper_ids = np.asarray(a)
@@ -196,7 +208,7 @@ class _Context:
             return summary
 
         out = block(np.ones(s.size, dtype=bool))
-        out["manual"], out["auto"] = block(is_manual), block(~is_manual)
+        out["manual"], out["auto"] = block(is_manual), block(is_auto)
         coverage = self.pool_coverage(part)
         for pool, blk in (("all", out), ("manual", out["manual"]), ("auto", out["auto"])):
             blk.update(coverage[pool], evaluated_entries=blk["entries"])
@@ -213,16 +225,15 @@ class _Context:
             levels = np.array([self.difficulty.get((x, y)) for x, y in zip(a, k)], dtype=object)
             out["by_difficulty"] = {}
             for level in ("easy", "hard", "auto"):
-                subset = s[~is_manual if level == "auto" else is_manual & (levels == level)]
+                subset = s[is_auto if level == "auto" else is_manual & (levels == level)]
                 out["by_difficulty"][level] = {"entries": int(subset.size),
                                                "mrr_at_5": float(subset.mean()) if subset.size else None}
         out["per_paper"] = {
             paper: {"entries": int((paper_ids == paper).sum()), "mrr_at_5": float(s[paper_ids == paper].mean()),
-                    "pool": "manual" if paper in self.manual_papers else "auto"}
+                    "pool": self.pool_of[paper]}
             for paper in sorted(set(a))}
         for paper in self.papers[part] - set(a):
-            # A valid group split requires manual papers to carry reviewed matches.
-            out["per_paper"][paper] = {"entries": 0, "mrr_at_5": None, "pool": "auto"}
+            out["per_paper"][paper] = {"entries": 0, "mrr_at_5": None, "pool": self.pool_of[paper]}
         return out
 
 
@@ -271,7 +282,8 @@ def _fit_select(ctx: _Context, pairs: pa.Table, *, estimator: str, grid: list[di
             raise ValueError(f"[CV] fold {i} thiếu lớp: positive={train_counts[0]}, negative={train_counts[1]}")
         fold_counts.append({"fold": i, "train_positive": train_counts[0], "train_negative": train_counts[1],
                             "held_out_papers": sorted(held)})
-        folds.append(_Context(training_labels, splits, partitions=("valid",)))
+        folds.append(_Context(training_labels, splits, manual_publications=_subset(ctx.manual, set(papers)),
+                              auto_publications=_subset(ctx.auto, set(papers)), partitions=("valid",)))
     # Fold outermost: prepare once for the grid, release before the next fold.
     candidates, skipped, excluded = _candidate_features(training_pairs, features)
     paper_scores = [defaultdict(lambda: [0.0, 0]) for _ in grid]
@@ -511,7 +523,7 @@ def _random_baseline(ctx: _Context, pairs: pa.Table) -> dict:
         rows = [(r["arxiv_id"], expected_random_rr(n_of.get((r["arxiv_id"], r["citation_key"]), 0)))
                 for r in ctx.labels_in[part].to_pylist()]
         man = [v for a, v in rows if a in ctx.manual_papers]
-        aut = [v for a, v in rows if a not in ctx.manual_papers]
+        aut = [v for a, v in rows if a in ctx.auto_papers]
         mean = lambda xs: float(np.mean(xs)) if xs else None
         out[part] = {"mrr_at_5": mean([v for _, v in rows]), "entries": len(rows),
                      "manual": {"mrr_at_5": mean(man), "entries": len(man)},
@@ -526,7 +538,7 @@ def _data_summary(ctx: _Context) -> dict:
     out["labeled_entries_by_partition"] = {
         p: sum(1 for r in rows if ctx.part_of.get(r["arxiv_id"]) == p) for p in ("train", "valid", "test")}
     out["labeled_entries_by_partition_and_pool"] = {
-        p: {s: sum(1 for r in rows if ctx.part_of.get(r["arxiv_id"]) == p and r["label_source"] == s)
+        p: {s: sum(1 for r in rows if ctx.part_of.get(r["arxiv_id"]) == p and ctx.pool_of[r["arxiv_id"]] == s)
             for s in ("manual", "auto")} for p in ("train", "valid", "test")}
     return out
 
@@ -562,12 +574,14 @@ def _validate_candidate_matrix(pairs, queries, references, assigned):
                              "to verify a publication with zero candidates")
 
 
-def run_experiments(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed: int, output_dir,
+def run_experiments(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table,
+                    manual_publications: pa.Table, auto_publications: pa.Table, seed: int, output_dir,
                     masked_pairs: dict[float, pa.Table] | None = None, difficulty=None,
                     queries: pa.Table | None = None, references: pa.Table | None = None, mask_seed=2026) -> Path:
     """Chạy toàn bộ thí nghiệm và ghi `<output_dir>/experiments.json`; trả đường dẫn file.
 
     `masked_pairs`: {tỉ lệ che: bảng pairs đã tính lại đặc trưng với che}. Không truyền thì mục `mask` là skipped.
+    `manual_publications`, `auto_publications`: sổ đăng ký chính thức, kể cả publication chưa có nhãn.
     Không sửa dữ liệu đầu vào.
     """
     for name, t in (("pairs", pairs), ("labels", labels), ("splits", splits)):
@@ -577,7 +591,7 @@ def run_experiments(*, pairs: pa.Table, labels: pa.Table, splits: pa.Table, seed
         raise ValueError(f"[splits] thiếu partition cho bài có nhãn {min(missing)}")
     validate_ground_truth_candidates(labels, pairs)
     _validate_candidate_matrix(pairs, queries, references, assigned)
-    ctx = _Context(labels, splits)
+    ctx = _Context(labels, splits, manual_publications=manual_publications, auto_publications=auto_publications)
     ctx.difficulty = difficulty
     exps: dict = {"title_baseline": _title_baseline(ctx, pairs, seed)}
     lr_rec, lr_model = _fit_select(ctx, pairs, estimator="logreg", grid=LR_GRID, features=None, seed=seed,

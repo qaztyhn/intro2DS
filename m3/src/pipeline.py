@@ -19,7 +19,7 @@ import yaml
 from m3.src.contracts import SCHEMAS, validate_table
 from m3.src.export import DatasetInputs, check_dataset, export_dataset
 from m3.src.provenance import (bibtex_checksums, git_commit, git_dirty, matching_snapshot, sha256,
-                               verify_prepared_manifest)
+                               verify_m2_snapshot, verify_prepared_manifest)
 
 # ---------------------------------------------------------------- tiện ích chung
 def load_config(path) -> dict:
@@ -106,6 +106,7 @@ def _export_snapshot(labeling_dir, pairing_path):
     if not snapshot.get("papers_sha256"):
         raise ValueError("[export] missing papers checksum (papers_sha256); supply original --pairing-manifest "
                          "or rerun pairing/labeling if the original has no papers checksum")
+    verify_m2_snapshot(snapshot)
     return snapshot, manifest, hashlib.sha256(label_raw).hexdigest()
 
 
@@ -147,14 +148,15 @@ def _verify_model_run(model_dir, labeling_manifest, labeling_digest, snapshot):
     prepared_outputs = prepared.get("output_sha256", {})
     actual_inputs = manifest.get("input_sha256", {})
     from m3.src.tools.prepare_model_input import _input_digest
-    for name in ("pairs.parquet", "queries.parquet", "labels.parquet", "splits.parquet"):
+    copied = ("labels.parquet", "splits.parquet", "manual_publications.parquet", "auto_publications.parquet")
+    for name in ("pairs.parquet", "queries.parquet", *copied):
         expected = (_input_digest(labeling_manifest, name) if name in ("pairs.parquet", "queries.parquet")
                     else labeling_manifest.get("output_sha256", {}).get(name))
         if not expected or source.get(name) != expected:
             raise ValueError(f"[export] model source {name} checksum differs from labeling")
         filtered = prepared_outputs.get(name)
         if (not filtered or actual_inputs.get(Path(name).stem) != {name: filtered}
-                or (name in ("labels.parquet", "splits.parquet") and filtered != expected)):
+                or (name in copied and filtered != expected)):
             raise ValueError(f"[export] model input {name} checksum differs from prepared input")
     if "references" in actual_inputs:
         if actual_inputs["references"] != {"references.parquet": snapshot.get("references_sha256")}:
@@ -195,6 +197,8 @@ def stage_export(cfg: dict, args) -> Path:
         papers = read_table(find_table(work, "papers"), ids)
         references = read_table(find_table(work, "references"), ids)
         bibtex = read_table(find_table(m2, "bibtex"), ids)
+        elements = read_table(find_table(m2, "elements"), ids)
+        hierarchy = read_table(find_table(m2, "hierarchy"), ids)
     else:
         # Preserve the missing-predictions diagnostic for an unfinished model run.
         find_table(model_dir, "predictions")
@@ -207,12 +211,14 @@ def stage_export(cfg: dict, args) -> Path:
         papers = _read_verified_table(work, "papers", ids, snapshot["papers_sha256"])
         references = _read_verified_table(work, "references", ids, snapshot.get("references_sha256"))
         bibtex = _read_verified_table(m2, "bibtex", ids, snapshot.get("bibtex_sha256"))
+        elements = _read_verified_table(m2, "elements", ids, snapshot["elements_sha256"])
+        hierarchy = _read_verified_table(m2, "hierarchy", ids, snapshot["hierarchy_sha256"])
 
     inputs = DatasetInputs(
         papers=papers,
         references=references,
-        elements=read_table(find_table(m2, "elements"), ids),
-        hierarchy=read_table(find_table(m2, "hierarchy"), ids),
+        elements=elements,
+        hierarchy=hierarchy,
         bibtex=bibtex,
         splits=splits,
         labels=labels,

@@ -16,6 +16,7 @@ import pyarrow.parquet as pq
 
 from m1.src.utils.common import paper_key
 from .contracts import KEYS, SCHEMAS, make_table, normalize_arxiv_id, validate_table
+from .reference_dedup import merge_reference_rows
 
 LOG = logging.getLogger(__name__)
 _M1_STATUS = {
@@ -170,29 +171,8 @@ def _read_paper(folder, arxiv_id):
         return _project("papers", {}, arxiv_id), "failed"
 
 
-def _has_value(value):
-    if isinstance(value, str):
-        return bool(value.strip())
-    if isinstance(value, list):
-        return any(_has_value(v) for v in value)
-    return value is not None
-
-
 def _deduplicate(rows):
-    fields = [f.name for f in SCHEMAS["references"] if f.name not in KEYS["references"]]
-    kept = {}
-    for row in rows:
-        key = (row["arxiv_id"], row["ref_arxiv_id"])
-        old = kept.get(key)
-        if old is None:
-            kept[key] = row
-            continue
-        conflicts = [f for f in fields if _has_value(old[f]) and _has_value(row[f]) and old[f] != row[f]]
-        if conflicts:
-            LOG.warning("[references] conflicting metadata %s fields=%s", key, conflicts)
-        if sum(_has_value(row[f]) for f in fields) > sum(_has_value(old[f]) for f in fields):
-            kept[key] = row
-    return [kept[key] for key in sorted(kept)]
+    return merge_reference_rows(rows, logger=LOG)
 
 
 def _read_references(folder, arxiv_id):

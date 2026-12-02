@@ -133,6 +133,25 @@ def test_normalized_candidates_and_old_id():
     assert result.pairs.to_pylist()[0]['ref_arxiv_id'] == 'hep-th/9901002'
 
 
+def test_complementary_duplicate_metadata_populates_author_and_year_features():
+    bib = make_table('bibtex', [dict(arxiv_id=P, citation_key='k', title='Paper A',
+                                    authors=['Alice Smith'], year=2023)])
+    rows = [dict(arxiv_id=P, ref_arxiv_id='arXiv:2301.00001v2', ref_title='Paper A',
+                 ref_authors=['Alice Smith'], ref_s2_id='S2-123'),
+            dict(arxiv_id=P, ref_arxiv_id=R1, ref_title='Paper A',
+                 ref_submission_date='2023-01-15', ref_s2_id='S2-123')]
+    before = make_table('references', rows)
+    first = build_pair_batch(arxiv_id=P, bibtex=bib, references=before).pairs
+    second = build_pair_batch(arxiv_id=P, bibtex=bib, references=make_table('references', rows[::-1])).pairs
+    assert first.equals(second)
+    assert first.num_rows == 1
+    pair = first.to_pylist()[0]
+    assert pair['ref_arxiv_id'] == R1
+    assert pair['first_author_match'] is True and pair['author_overlap'] == 1.0
+    assert pair['year_diff'] == 0 and pair['year_missing'] is False
+    assert before.equals(make_table('references', rows))
+
+
 def test_foreign_and_duplicate_query():
     bib, refs = tables()
     foreign = make_table('references', refs.to_pylist() + [{'arxiv_id':'2507.00002','ref_arxiv_id':R1}])

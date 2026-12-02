@@ -14,6 +14,8 @@ from m3.src.labels import canonical_table, selected_publication_batches
 from m3.src.masking import mask_fraction_name, mask_validator
 from m3.src.pairing import sha256
 
+LABELING_TABLES = ("labels.parquet", "splits.parquet", "manual_publications.parquet", "auto_publications.parquet")
+
 
 def _filter_papers(source, destination, ids):
     dataset = ds.dataset(source, format="parquet")
@@ -59,7 +61,9 @@ def prepare_model_input(*, labeling_dir, pairs_path, queries_path, output_dir,
         _verify(path, name, expected)
     output.mkdir(parents=True, exist_ok=False)
     try:
-        for name in ("labels.parquet", "splits.parquet"):
+        for name in LABELING_TABLES:
+            if not manifest.get("output_sha256", {}).get(name):
+                raise ValueError(f"[labeling manifest] missing {name} checksum; rerun labeling with verified registries")
             shutil.copyfile(labeling / name, output / name)
             _verify(output / name, name, manifest.get("output_sha256", {}).get(name))
         splits = pq.read_table(output / "splits.parquet")
@@ -82,15 +86,15 @@ def prepare_model_input(*, labeling_dir, pairs_path, queries_path, output_dir,
             raise ValueError("[labeling manifest] changed during model input preparation")
         for path, name, expected in inputs:
             _verify(path, name, expected)
-        for name in ("labels.parquet", "splits.parquet"):
+        for name in LABELING_TABLES:
             _verify(labeling / name, name, manifest.get("output_sha256", {}).get(name))
         prepared = {
             "stage": "prepare_model_input", "version": 1,
             "labeling_manifest_sha256": label_manifest_sha256,
             "source_sha256": {name: expected for _, name, expected in inputs} |
-                             {name: manifest["output_sha256"][name] for name in ("labels.parquet", "splits.parquet")},
+                             {name: manifest["output_sha256"][name] for name in LABELING_TABLES},
             "output_sha256": {name: sha256(output / name) for name in
-                              ("pairs.parquet", "queries.parquet", "labels.parquet", "splits.parquet")},
+                              ("pairs.parquet", "queries.parquet", *LABELING_TABLES)},
         }
         (output / "manifest.json").write_text(json.dumps(prepared, indent=2, sort_keys=True) + "\n",
                                               encoding="utf-8")
