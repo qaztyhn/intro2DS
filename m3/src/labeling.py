@@ -29,7 +29,7 @@ from .labels import (
     label_automatically,
     load_manual_labels,
     normalize_publications,
-    RULE_V5_COLUMNS,
+    RULE_COLUMNS,
     write_labeling_packet,
 )
 from .splits import split_publications
@@ -52,6 +52,9 @@ def _check_pairing_manifest(path, source, checksums, *, allow_unverified_snapsho
     fraction = manifest.get("mask_fraction")
     if not isinstance(fraction, (int, float)) or isinstance(fraction, bool) or fraction != 0:
         raise ValueError(f"[pairing manifest] expected mask_fraction=0, got {fraction!r}")
+    if manifest.get("rule") != AUTO_RULE_VERSION:
+        raise ValueError(f"[pairing manifest] expected rule={AUTO_RULE_VERSION}; rerun pairing "
+                         "and review labels because older or unknown rule features cannot be reused")
     for name, section in (("pairs.parquet", "output_sha256"),
                           ("queries.parquet", "catalog_sha256"),
                           ("crawl_status.parquet", "catalog_sha256")):
@@ -134,7 +137,7 @@ def run_labeling(*, input_dir, manual_csvs, output_dir, seed=2026, bibtex=None, 
     schema = pq.ParquetFile(source / "pairs.parquet").schema_arrow
     if "auto_id_match" not in schema.names or not pa.types.is_boolean(schema.field("auto_id_match").type):
         raise ValueError("[pairs] missing or invalid auto_id_match; rerun pairing with --mask-fraction 0")
-    missing_rule_columns = RULE_V5_COLUMNS - set(schema.names)
+    missing_rule_columns = RULE_COLUMNS - set(schema.names)
     if missing_rule_columns:
         raise ValueError(f"[pairs] missing {AUTO_RULE_VERSION} columns {sorted(missing_rule_columns)}; rerun TV1 pairing")
     summary_path = manifest_path.parent / "pairing_report.csv"

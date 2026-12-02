@@ -31,7 +31,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .contracts import validate_table
+from .contracts import normalize_arxiv_id, validate_table
 from .evaluate import evaluate_mrr_at_5
 from .experiments import _Context, _versions, run_experiments
 from .model import fit_ranker, predict_top5
@@ -109,6 +109,29 @@ def _dump(path: Path, obj) -> None:
     path.write_text(json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
 
 
+def _read_label_meta(path: Path, labels: pa.Table) -> dict:
+    """Read difficulty only for confirmed manual labels from this run."""
+    manual = {(r["arxiv_id"], r["citation_key"]): r["member_id"] for r in labels.to_pylist()
+              if r["label_source"] == "manual"}
+    difficulty = {}
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        required = {"arxiv_id", "citation_key", "difficulty"}
+        if not required <= set(reader.fieldnames or []):
+            raise ValueError(f"[label_meta] missing columns: {sorted(required - set(reader.fieldnames or []))}")
+        for row in reader:
+            key = normalize_arxiv_id(row["arxiv_id"]), row["citation_key"]
+            if key not in manual:
+                raise ValueError(f"[label_meta] {key}: not a labeled manual entry in this run")
+            level = (row["difficulty"] or "").strip()
+            if level not in ("", "easy", "hard") or key in difficulty:
+                raise ValueError(f"[label_meta] invalid difficulty or duplicate key {key}")
+            if "member_id" in row and (row["member_id"] or "").strip() != manual[key]:
+                raise ValueError(f"[label_meta] {key}: member_id differs from manual label owner")
+            difficulty[key] = level
+    return difficulty
+
+
 # ---------------------------------------------------------------------------------------------
 # Chọn model
 # ---------------------------------------------------------------------------------------------
@@ -144,11 +167,14 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
     # Hash before reading any model inputs and again before publishing.
     input_hashes = {n: bibtex_checksums(p) for n, p in input_paths.items()}
     mask_hashes = {str(f): bibtex_checksums(p) for f, p in (masked or {}).items()}
-    meta_hash = _sha256(Path(label_meta)) if label_meta is not None else None
     prepared_path = input_dir / "manifest.json"
     prepared_bytes = prepared_path.read_bytes() if prepared_path.exists() else None
     prepared = json.loads(prepared_bytes) if prepared_bytes is not None else None
     prepared_hash = hashlib.sha256(prepared_bytes).hexdigest() if prepared_bytes is not None else None
+    if label_meta is None and ((input_dir / "label_meta.csv").is_file()
+                               or (prepared or {}).get("output_sha256", {}).get("label_meta.csv")):
+        label_meta = input_dir / "label_meta.csv"
+    meta_hash = _sha256(Path(label_meta)) if label_meta is not None else None
     if prepared is not None:
         if prepared.get("stage") != "prepare_model_input" or prepared.get("version") != 1:
             raise ValueError("[model input manifest] invalid stage or version")
@@ -156,6 +182,11 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
             expected = prepared.get("output_sha256", {}).get(f"{n}.parquet")
             if not expected or input_hashes[n] != {f"{n}.parquet": expected}:
                 raise ValueError(f"[model input manifest] {n} checksum differs from prepared input")
+        if label_meta is not None:
+            expected = prepared.get("output_sha256", {}).get("label_meta.csv")
+            if not expected or meta_hash != expected:
+                raise ValueError("[model input manifest] label_meta.csv checksum differs from prepared input; "
+                                 "rerun prepare_model_input from the completed labeling run")
     tables = {}
     for n, p in input_paths.items():
         tables[n] = pq.read_table(p)
@@ -165,15 +196,7 @@ def run(*, input_dir, output_dir, seed: int, masked_pairs_dir=None, scope: str =
     ctx = _Context(labels, splits, **registries)
     references = tables.get("references")
 
-    difficulty = None
-    if label_meta is not None:
-        difficulty = {}
-        with Path(label_meta).open(encoding="utf-8-sig", newline="") as stream:
-            for row in csv.DictReader(stream):
-                key = row["arxiv_id"], row["citation_key"]
-                if row["difficulty"] not in ("", "easy", "hard") or key in difficulty:
-                    raise ValueError(f"[label_meta] invalid difficulty or duplicate key {key}")
-                difficulty[key] = row["difficulty"]
+    difficulty = _read_label_meta(Path(label_meta), labels) if label_meta is not None else None
 
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(dir=out_dir.parent, prefix=".run_tv3_"))   # ghi vào thư mục tạm, xong mới đổi tên

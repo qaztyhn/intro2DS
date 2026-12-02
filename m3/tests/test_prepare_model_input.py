@@ -7,6 +7,7 @@ import pytest
 from m3.src.contracts import MaskConfig, make_table
 from m3.src.features import PAIR_SCHEMA, prepare_pairs
 from m3.src.labeling import run_labeling
+from m3.src.labels import AUTO_RULE_VERSION
 from m3.src.pairing import sha256
 from m3.src.run_tv3 import run
 from m3.src.masking import mask_validator
@@ -38,9 +39,10 @@ def test_labeling_to_masked_model_run(tmp_path):
     pairs.replace(catalog / "pairs.parquet")
     pairs = catalog / "pairs.parquet"
     (catalog / "manifest.json").write_text(json.dumps(
-        {"mask_fraction": 0, "snapshot_verified_against_tv2": True,
+        {"mask_fraction": 0, "snapshot_verified_against_tv2": True, "rule": AUTO_RULE_VERSION,
         **m2_pairing_fields(tmp_path / "m2-snapshot", bibtex_path=bib_path),
-        "catalog_sha256": {name: sha256(catalog / name) for name in ("queries.parquet", "crawl_status.parquet")},
+        "catalog_sha256": {name: sha256(catalog / name) for name in
+                           ("queries.parquet", "crawl_status.parquet", "papers.parquet", "references.parquet")},
         "output_sha256": {"pairs.parquet": sha256(pairs)}}))
     labels = tmp_path / "labeled"
     assert run_labeling(input_dir=catalog, manual_csvs=[gold], output_dir=labels,
@@ -51,7 +53,7 @@ def test_labeling_to_masked_model_run(tmp_path):
     prepared = json.loads((model_input / "manifest.json").read_bytes())
     assert prepared["labeling_manifest_sha256"] == sha256(labels / "manifest.json")
     assert all(sha256(model_input / name) == digest for name, digest in prepared["output_sha256"].items())
-    for name in ("manual_publications.parquet", "auto_publications.parquet"):
+    for name in ("manual_publications.parquet", "auto_publications.parquet", "label_meta.csv"):
         assert prepared["source_sha256"][name] == prepared["output_sha256"][name] == sha256(labels / name)
         assert (labels / name).read_bytes() == (model_input / name).read_bytes()
     selected = set(pq.read_table(labels / "splits.parquet")["arxiv_id"].to_pylist())
@@ -69,11 +71,22 @@ def test_labeling_to_masked_model_run(tmp_path):
     assert model_manifest["prepared_input_manifest_sha256"] == sha256(model_input / "manifest.json")
     assert model_manifest["prepared_input_manifest_json"].encode("utf-8") == (model_input / "manifest.json").read_bytes()
 
+    # Bibliography fields unused by features still belong to the original
+    # snapshot. They must not be silently replaced for supplementary masks.
+    original_bibtex = bib_path.read_bytes()
+    changed_bibtex = bib.to_pylist()
+    changed_bibtex[0]["journal"] = "Edited after labeling"
+    pq.write_table(make_table("bibtex", changed_bibtex), bib_path)
+    with pytest.raises(ValueError, match="bibtex checksum differs"):
+        prepare_model_input(**args, output_dir=tmp_path / "nonfeature-drift")
+    assert not (tmp_path / "nonfeature-drift").exists()
+    bib_path.write_bytes(original_bibtex)
+
     # A catalog can keep all candidate keys while changing the actual experiment.
     for row in refs[::2]:
         row["ref_title"] = "Changed after labeling"
     pq.write_table(make_table("references", refs), catalog / "references.parquet")
-    with pytest.raises(ValueError, match=r"Mask 1.*title_similarity"):
+    with pytest.raises(ValueError, match="references checksum differs"):
         prepare_model_input(**{**args, "mask_fractions": [1]}, output_dir=tmp_path / "drift")
     assert not (tmp_path / "drift").exists()
 
@@ -81,7 +94,7 @@ def test_labeling_to_masked_model_run(tmp_path):
     for row in refs[1::2]:
         row["ref_arxiv_id"] = "2301.99998"
     pq.write_table(make_table("references", refs), catalog / "references.parquet")
-    with pytest.raises(ValueError, match="pair key mismatch"):
+    with pytest.raises(ValueError, match="references checksum differs"):
         prepare_model_input(**args, output_dir=tmp_path / "mismatch")
     assert not (tmp_path / "mismatch").exists()
 
@@ -181,6 +194,32 @@ def test_model_input_requires_checksum_linked_registry(tmp_path, name, change):
         pq.write_table(make_table(path.stem, rows), path)
     output = tmp_path / "model-input"
     with pytest.raises(ValueError, match=name):
+        prepare_model_input(labeling_dir=labeled, pairs_path=source / "pairs.parquet",
+                            queries_path=source / "queries.parquet", output_dir=output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("phase", ["before", "source_during", "copy_during"])
+def test_model_input_verifies_original_difficulty_metadata(tmp_path, monkeypatch, phase):
+    from m3.src.tools import prepare_model_input as preparation
+
+    source, gold = write_runner_inputs(tmp_path)
+    labeled = tmp_path / "labeled"
+    run_labeling(input_dir=source, manual_csvs=[gold], output_dir=labeled)
+    output = tmp_path / "model-input"
+    metadata = labeled / "label_meta.csv"
+    if phase == "before":
+        metadata.write_text(metadata.read_text() + "\n")
+    else:
+        original = preparation._filter_papers
+
+        def mutate_metadata(*args, **kwargs):
+            original(*args, **kwargs)
+            path = metadata if phase == "source_during" else output / "label_meta.csv"
+            path.write_text(path.read_text() + "\n")
+
+        monkeypatch.setattr(preparation, "_filter_papers", mutate_metadata)
+    with pytest.raises(ValueError, match="label_meta.csv checksum"):
         prepare_model_input(labeling_dir=labeled, pairs_path=source / "pairs.parquet",
                             queries_path=source / "queries.parquet", output_dir=output)
     assert not output.exists()

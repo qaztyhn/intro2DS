@@ -159,28 +159,28 @@ M3 không có một CLI điều phối cả 7 stage: catalog dùng `inputs.prepa
    python -m m3.src.labeling run --input-dir /data/label-input --pairing-manifest /data/pairing/manifest.json --bibtex /data/m2/bibtex.parquet --manual-csv /data/reviewed.csv --output-dir /data/label-run
    ```
 
-   Sau cập nhật cách đọc năm và ID arXiv (HTML, ar5iv, CoRR), chạy lại `m3.src.pairing` rồi `m3.src.labeling run` để cập nhật pairs và nhãn auto trước khi dựng đầu vào model.
+   Luật hiện tại là `auto_rule_v7`: chỉ dùng năm arXiv dự phòng khi ngày reference thiếu/không đọc được, giữ ngày S2 hợp lệ theo Q&A M1. Manifest pairing/labeling khai báo luật cũ bị từ chối. Chạy lại `m3.src.pairing` rồi `m3.src.labeling run` trước khi dựng đầu vào model. Labeling kiểm tra đủ ứng viên và query của paper được chọn theo catalog độc lập, tránh nhận match giả do thiếu dòng pairs.
 
-4. Dựng thư mục đầu vào model mới từ lượt labeling hoàn tất. Công cụ yêu cầu manifest labeling có `complete=true`, kiểm tra SHA-256 của pairs, queries, labels, splits và hai registry manual/auto, rồi lọc pairs và queries theo paper trong splits. Huấn luyện và xuất với cấu hình đường dẫn của nhóm.
+4. Dựng thư mục đầu vào model mới từ lượt labeling hoàn tất. Công cụ yêu cầu manifest labeling có `complete=true`, kiểm tra SHA-256 của pairs, queries, labels, splits và hai registry manual/auto, rồi lọc pairs và queries theo paper trong splits. `label_meta.csv` được sao chép/xác minh khi có trong manifest và model tự nạp; không cần chỉ CSV bên ngoài. Huấn luyện và xuất với cấu hình đường dẫn của nhóm.
 
    ```bash
    python -m m3.src.tools.prepare_model_input --labeling-dir /data/label-run --pairs-path /data/pairing/pairs.parquet --queries-path /data/catalog/queries.parquet --output-dir /data/model-input
-   python -m m3.src.run_tv3 --input /data/model-input --output /data/model-run --label-meta /data/label-run/label_meta.csv --seed 2026
+   python -m m3.src.run_tv3 --input /data/model-input --output /data/model-run --seed 2026
    python -m m3.src.pipeline --stage export --member 24120058 --run-id final-r1 --config m3/configs/members.yaml --labeling-dir /data/label-run --model-dir /data/model-run
    ```
 
    Nếu trong splits có paper có query nhưng không có dòng pairs nào (0 ứng viên), `run_tv3` cần thêm bản `references.parquet` nguyên gốc của catalog (cùng snapshot) trong thư mục đầu vào để kiểm tra ma trận ứng viên. Lượt chạy hoàn chỉnh thường không gặp, vì quota đã loại paper manual không đủ cặp và paper auto phải có ứng viên.
 
-### Những điểm đề chưa rõ và cách nhóm diễn giải (tham khảo Q&A của thầy)
+### Đối chiếu đề và Q&A đã xác minh
 
-Q&A là giải đáp cho câu hỏi của các nhóm, dùng để tham khảo chứ không phải yêu cầu bắt buộc bổ sung. Nhóm tham khảo khi đề chưa rõ và ghi rõ những lựa chọn riêng; các căn cứ STT dưới đây là cách nhóm ghi nhận nội dung Q&A, không phải trích dẫn nguyên văn.
+Đã đọc trực tiếp `matching.md` và bản CSV `[IntroDS] QA Replies - 2627-1 - Milestone 3.csv` được cung cấp, gồm STT 1–7. [Bảng đối chiếu yêu cầu](m3/docs/REQUIREMENTS.md) ghi nguồn, checksum và phân biệt phản hồi của thầy với lựa chọn triển khai của nhóm.
 
-- **STT 1.** Đề ghi “at least 5 publications” nhưng không nói rõ tính theo nhóm hay theo thành viên → Nhóm gán tay 5 paper cho mỗi thành viên (code cho phép nhiều hơn) → Tham khảo STT 1.
-- **STT 4, câu 1–2.** Đề vừa ghi “Unlabeled entries simply carry no rows”, vừa ghi “an entirely no-valued row” cho entry không có reference đúng → Nhóm chọn không tạo hàng nhãn cho entry không có reference đúng và không đưa entry đó vào |Q| → Tham khảo STT 4, câu 1–2; đây là cách diễn giải của nhóm, không phải cách biểu diễn all-negative row trong đề.
-- **STT 4, câu 3.** Đề ghi mỗi tập test/valid gồm “1 publication from the manually labeled set and 1 from the automatically matched set” → Nhóm chọn mỗi thành viên góp một paper mỗi pool vào mỗi tập, rồi gộp thành split chung → Tham khảo STT 4, câu 3.
-- **STT 8.** Đề ghi “one row per BibTeX entry” → Nhóm mặc định xuất mọi entry thuộc split (`all_entries`), dù có thể chạy với `labeled_only` để chỉ giữ entry có nhãn → Tham khảo STT 8 về hai phạm vi predictions.
-- **STT 2, 5, 9, 6.** Đề yêu cầu công bố dataset trên Hugging Face và nộp link → Nhóm chọn mỗi thành viên một dataset riêng, cột partition lấy từ split chung; nộp link đúng hạn và cập nhật nội dung đến hạn poster → Tham khảo STT 2, 5, 9 về dataset thành viên và STT 6 về hạn cập nhật.
-- **STT 7.** Đề yêu cầu phân tích kết quả nhưng không quy định cách che tín hiệu ID → Nhóm tự thiết kế thí nghiệm che ID như kết quả phụ → Tham khảo STT 7.
+- **M3 Q&A STT 1 và 4.1.** Ít nhất 5 publication manual cho mỗi thành viên; quota 20 nhãn mỗi paper trong đề được tính trên các cặp entry–reference match được.
+- **M3 Q&A STT 4.1–2.** Thầy xác nhận entry không có reference tương ứng không phải sample hợp lệ trong Q. Pipeline giữ nhãn positive-only; đây là làm theo phản hồi đã đọc, dù bản đề mô tả cả all-negative rows. Paper đã dùng cho manual không được chuyển sang auto.
+- **M3 Q&A STT 4.3–4.** Chia tập chung toàn nhóm; tỷ lệ auto tính theo publication ngoài pool manual. Nhóm giữ cách chia mỗi thành viên góp một paper mỗi pool vào valid và test, và dùng ngưỡng auto valid/test 10 match như một kiểm soát chất lượng riêng.
+- **Đề, phần predictions.** Final export dùng `all_entries`: mỗi entry của publication thuộc splits có một hàng dự đoán; entry không có nhãn có ground truth null và không thuộc Q. `labeled_only` dành cho thử nghiệm/preview. Bản Q&A được cung cấp không có STT 8 hoặc 9.
+- **M3 Q&A STT 2, 5, 6.** Dùng pipeline chung, trích dữ liệu theo ID range để mỗi thành viên host và nộp link riêng; được cập nhật nội dung tới hạn poster. Xác minh hạn cụ thể trên Moodle, không suy ra ngày nộp từ ngày chạy code.
+- **M3 Q&A STT 7.** Thí nghiệm che ID là kết quả phụ; kết quả chính vẫn từ pairs không mask.
 
 ### Nguồn gốc nhãn và trạng thái kết quả
 
@@ -197,19 +197,21 @@ Thông tin cần đối chiếu khi chốt báo cáo:
 | Tiêu chí và phân bố easy/hard | Quy ước của đợt rà, `difficulty` cùng `reason`; code chỉ chấp nhận `easy`, `hard` hoặc để trống, không tự suy ra độ khó |
 | Bằng chứng đối chiếu arXiv | `evidence_url` cùng `reason`, ghi rõ tiêu đề, tác giả, năm hoặc ID đã đối chiếu |
 | Quota, coverage, số paper và số entry | `quota_report.json`, `coverage_by_paper.csv` của labeling và `data_summary` trong `experiments.json` |
-| Model, MRR@5 và độ bất định | `metrics.json`, `experiments.json`, `predictions.parquet` và manifest model; truyền `--label-meta` để có `by_difficulty` |
+| Model, MRR@5 và độ bất định | `metrics.json`, `experiments.json`, `predictions.parquet` và manifest model; metadata độ khó được sao chép/xác minh từ labeling và tự nạp khi chạy model |
 
 Hoàn thiện README, [FEATURES.md](m3/docs/FEATURES.md) và poster bằng các artifact trên sau khi chạy lại trên corpus đã chốt. Ghi kèm commit, run ID, seed, checksum manifest và phạm vi train/valid/test của từng số liệu. Không chuyển số liệu minh họa trong test thành kết quả thực nghiệm của nhóm.
 
 ### Hạn chế
 
-Luật `auto_rule_v6` dùng tín hiệu giống model nên MRR trên nhãn auto có tính vòng tròn. Chọn theo match_rate và yêu cầu tối thiểu 10 nhãn ở valid/test còn gây thiên lệch về paper dễ; không coi MRR auto là độ chính xác độc lập. Ưu tiên báo `test.manual`. Các entry trong cùng paper có thể tương quan; đọc CI bootstrap theo paper cùng `papers_total`, `papers_with_labels` và `evaluated_entries` của từng pool. Chưa có số lượng thực tế được xác minh cho corpus chính thức trong repo này.
+Luật `auto_rule_v7` dùng tín hiệu giống model nên MRR trên nhãn auto có tính vòng tròn. Chọn theo match_rate và yêu cầu tối thiểu 10 nhãn ở valid/test còn gây thiên lệch về paper dễ; không coi MRR auto là độ chính xác độc lập. Ưu tiên báo `test.manual`. Các entry trong cùng paper có thể tương quan; đọc CI bootstrap theo paper cùng `papers_total`, `papers_with_labels` và `evaluated_entries` của từng pool. Chưa có số lượng thực tế được xác minh cho corpus chính thức trong repo này.
 
 Khi dùng `match_rate`, dựng pairs cho toàn bộ dải ID được giao với `--mask-fraction 0`. Đặt `pairing_report.csv` cạnh manifest gốc. Labeling kiểm tra checksum của báo cáo, chọn paper dựa trên `rule_matched_entries` rồi chỉ nạp pairs của các paper đã chọn. Thứ tự ưu tiên là đạt ngưỡng valid/test, cận dưới Wilson của tỷ lệ match, số match giảm dần, rồi ID tăng dần.
 
 **Provenance khi export chính thức:** Labeling lưu hai registry manual/auto cùng checksum đầu ra. `prepare_model_input` sao chép registry, labels và splits đã xác minh, lọc pairs/queries theo split, rồi ghi manifest liên kết với labeling. `run_tv3` kiểm tra checksum của cả sáu bảng đầu vào, băm lại trước khi publish và ghi checksum predictions, metrics, experiments và handoff. Phân loại publication trong coverage, `per_paper`, MRR manual/auto và CV lấy từ registry; publication manual không có nhãn vẫn là manual với 0 entry đánh giá. Publication thiếu registry hoặc thuộc cả hai pool làm chương trình dừng.
 
 Export cuối yêu cầu `snapshot_verified_against_tv2=true`, checksum của cả ba bảng M2 và nguồn checksum bàn giao, papers/references đúng snapshot pairing, cùng chuỗi manifest labeling → chuẩn bị đầu vào → model. `elements` và `hierarchy` được đọc qua cùng bước kiểm tra checksum như `bibtex`. Bước này bảo vệ tính nhất quán của dataset công bố, không khẳng định mọi thay đổi hierarchy đều làm thay đổi dự đoán. Manifest chuẩn bị đầu vào được kiểm tra theo chính nội dung UTF-8 đã ghi; model manifest đời cũ chỉ được đọc khi SHA-256 khớp serialization LF/CRLF của writer gốc và đủ bằng chứng cần thiết.
+
+Assignment dùng trích dữ liệu theo thành viên phải khớp checksum toàn bảng từ labeling. Metadata easy/hard, nếu model dùng, phải có chuỗi checksum từ labeling qua model input; manual chưa ghi độ khó được báo `unspecified`. Khi sinh mask, dữ liệu BibTeX/catalog gốc cũng phải khớp snapshot trước và sau xử lý, kể cả thay đổi không làm đổi feature. Final checker kiểm tra schema/nullability và hierarchy theo từng publication/version; node dedup có nhiều parent vẫn hợp lệ.
 
 `--preview` là đường xuất kiểm tra không xác nhận provenance. Nếu snapshot cũ thiếu checksum M2, phải xác minh lại nguồn với TV2, tạo lượt pairing mới rồi chạy lại labeling, chuẩn bị đầu vào và model. `--pairing-manifest` chỉ khôi phục thông tin từ manifest gốc có checksum đã liên kết với lượt labeling; không thể biến một manifest cũ thiếu bằng chứng thành snapshot đã xác minh.
 

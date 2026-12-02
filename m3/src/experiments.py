@@ -224,8 +224,12 @@ class _Context:
         if self.difficulty is not None:
             levels = np.array([self.difficulty.get((x, y)) for x, y in zip(a, k)], dtype=object)
             out["by_difficulty"] = {}
-            for level in ("easy", "hard", "auto"):
-                subset = s[is_auto if level == "auto" else is_manual & (levels == level)]
+            selections = {"easy": is_manual & (levels == "easy"),
+                          "hard": is_manual & (levels == "hard"),
+                          "unspecified": is_manual & ~np.isin(levels, ["easy", "hard"]),
+                          "auto": is_auto}
+            for level, selected in selections.items():
+                subset = s[selected]
                 out["by_difficulty"][level] = {"entries": int(subset.size),
                                                "mrr_at_5": float(subset.mean()) if subset.size else None}
         out["per_paper"] = {

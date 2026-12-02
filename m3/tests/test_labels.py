@@ -28,6 +28,7 @@ def make_table(name, rows):
 def expand_auto(rows):
     return [{**r, "citation_key": f"k{i}"} for r in rows if r["label_source"] == "auto" for i in range(10)]
 from m3.src.labels import (
+    AUTO_RULE_VERSION,
     write_labeling_packet,
     load_manual_labels,
     check_manual_quota,
@@ -166,6 +167,7 @@ def test_rule_id_ambiguity(matches, expected):
             for r in [R, S][:matches]
         ],
     )
+    args["crawl_status"] = make_table("crawl_status", [dict(arxiv_id=P, status="ok", candidate_count=matches)])
     assert len(label_automatically(**args)) == expected
 
 
@@ -192,7 +194,7 @@ def test_rule_fallback_and_manual_guard():
         label_automatically(**args)
 
 
-def test_auto_rule_v6_title_author_year_and_id_guard():
+def test_auto_rule_v7_title_author_year_and_id_guard():
     from m3.src.features import build_pair_batch, normalize_auto_title
 
     assert normalize_auto_title(r'KIC: \ensuremath\delta Sct') == normalize_auto_title('KIC: \u03b4 Sct')
@@ -208,6 +210,7 @@ def test_auto_rule_v6_title_author_year_and_id_guard():
         batch = build_pair_batch(arxiv_id=P, bibtex=bib, references=refs)
         args = auto_args()
         args['queries'], args['pairs'] = batch.queries, batch.pairs
+        args['crawl_status'] = make_table('crawl_status', [dict(arxiv_id=P, status='ok', candidate_count=len(refs))])
         return [r['groundtruth_arxiv_id'] for r in label_automatically(**args).to_pylist()]
 
     title = 'A distinct paper title'
@@ -393,7 +396,8 @@ def write_runner_inputs(tmp_path):
     from m3.src.pairing import sha256
     from m3.tests.provenance_helpers import m2_pairing_fields
     import json
-    (inputs / "manifest.json").write_text(json.dumps({"mask_fraction": 0.0, "snapshot_verified_against_tv2": True,
+    (inputs / "manifest.json").write_text(json.dumps({"rule": AUTO_RULE_VERSION,
+        "mask_fraction": 0.0, "snapshot_verified_against_tv2": True,
         **m2_pairing_fields(tmp_path / "m2-snapshot"),
         "catalog_sha256": {name: sha256(inputs / name) for name in ("queries.parquet", "crawl_status.parquet")},
         "output_sha256": {
@@ -690,7 +694,7 @@ def test_configurable_auto_evaluation_floor(tmp_path):
 @pytest.mark.parametrize("case,error", [
     ("verified", None), ("failed_paper", None), ("tampered", "mismatched pairing_report.csv checksum"),
     ("wrong_hits", "rule count mismatch"), ("missing", "missing .* assigned publications"),
-    ("old_rule", None),
+    ("old_rule", "expected rule=.*rerun pairing"),
 ])
 def test_match_rate_pairing_report(tmp_path, case, error):
     import json

@@ -18,6 +18,7 @@ import yaml
 
 from m3.src.contracts import SCHEMAS, validate_table
 from m3.src.export import DatasetInputs, check_dataset, export_dataset
+from m3.src.labels import AUTO_RULE_VERSION
 from m3.src.provenance import (bibtex_checksums, git_commit, git_dirty, matching_snapshot, sha256,
                                verify_m2_snapshot, verify_prepared_manifest)
 
@@ -36,7 +37,7 @@ def load_config(path) -> dict:
 def read_table(path, ids=None) -> pa.Table:
     """Đọc một file .parquet hoặc một thư mục shard."""
     p = Path(path)
-    if p.is_dir() and not any(p.glob("*.parquet")):
+    if p.is_dir() and not any(p.rglob("*.parquet")):
         raise FileNotFoundError(f"Thư mục không có shard parquet: {p}")
     if not p.exists():
         raise FileNotFoundError(f"Thiếu file đầu vào: {p}")
@@ -81,6 +82,8 @@ def _export_snapshot(labeling_dir, pairing_path):
     manifest = json.loads(label_raw)
     if manifest.get("complete") is not True or manifest.get("pairing_manifest_verified") is not True:
         raise ValueError("[export] cần manifest labeling hoàn tất và đã kiểm tra manifest pairing")
+    if manifest.get("rule") != AUTO_RULE_VERSION:
+        raise ValueError(f"[export] labeling rule must be {AUTO_RULE_VERSION}; rerun pairing, labeling and modeling")
     if manifest.get("snapshot_verified_against_tv2") is not True:
         raise ValueError("[export] snapshot_verified_against_tv2 must be true for final export; use --preview for provisional data")
     snapshot = manifest.get("matching_snapshot")
@@ -90,6 +93,8 @@ def _export_snapshot(labeling_dir, pairing_path):
         if digest not in manifest.get("input_sha256", {}).values():
             raise ValueError("[export] pairing manifest checksum differs from labeling")
         pairing = json.loads(raw)
+        if pairing.get("rule") != AUTO_RULE_VERSION:
+            raise ValueError(f"[export] pairing rule must be {AUTO_RULE_VERSION}; rerun pairing and downstream stages")
         if pairing.get("snapshot_verified_against_tv2") is not True:
             raise ValueError("[export] pairing snapshot_verified_against_tv2 must be true")
         original = matching_snapshot(pairing, digest)
@@ -122,8 +127,8 @@ def _read_verified_table(base, name, ids, expected):
     if not matches:
         raise ValueError(f"[export] {name} checksum differs from matching snapshot")
     files = [path] if path.is_file() else [path / shard for shard in hashes]
-    table = ds.dataset(files, format="parquet").to_table(
-        filter=ds.field("arxiv_id").isin(pa.array(ids, type=pa.string())))
+    selection = ds.field("arxiv_id").isin(pa.array(ids, type=pa.string())) if ids is not None else None
+    table = ds.dataset(files, format="parquet").to_table(filter=selection)
     if hashes != bibtex_checksums(path):
         raise ValueError(f"[export] {name} checksum changed during export")
     return table
@@ -161,6 +166,12 @@ def _verify_model_run(model_dir, labeling_manifest, labeling_digest, snapshot):
     if "references" in actual_inputs:
         if actual_inputs["references"] != {"references.parquet": snapshot.get("references_sha256")}:
             raise ValueError("[export] model references checksum differs from matching snapshot")
+    if manifest.get("label_meta_sha256") is not None:
+        expected = labeling_manifest.get("output_sha256", {}).get("label_meta.csv")
+        if (not expected or manifest["label_meta_sha256"] != expected
+                or source.get("label_meta.csv") != expected
+                or prepared_outputs.get("label_meta.csv") != expected):
+            raise ValueError("[export] model label_meta.csv checksum differs from labeling/prepared input")
     outputs = manifest.get("output_sha256", {})
     # Check all run artifacts, not just the rankings, against this run's manifest.
     for name in ("predictions.parquet", "metrics.json", "experiments.json", "handoff_G4.md"):
@@ -176,13 +187,13 @@ def stage_export(cfg: dict, args) -> Path:
     if args.member not in cfg["members"]:
         raise ValueError(f"[config] thành viên {args.member} không có trong danh sách members")
     m2, work = Path(cfg["paths"]["m2_dir"]), Path(cfg["paths"]["work_dir"])
-    ids = member_publication_ids(read_table(find_table(work, "assignments")), args.member)
-
     labeling_dir = args.labeling_dir or work
     model_dir = args.model_dir or work
     snapshot = None
     model_digest = labeling_digest = None
+    assignments_digest = None
     if args.preview:
+        ids = member_publication_ids(read_table(find_table(work, "assignments")), args.member)
         try:
             predictions = read_table(find_table(model_dir, "predictions"), ids)
         except FileNotFoundError:
@@ -203,6 +214,10 @@ def stage_export(cfg: dict, args) -> Path:
         # Preserve the missing-predictions diagnostic for an unfinished model run.
         find_table(model_dir, "predictions")
         snapshot, label_manifest, labeling_digest = _export_snapshot(labeling_dir, args.pairing_manifest)
+        from m3.src.tools.prepare_model_input import _input_digest
+        assignments_digest = _input_digest(label_manifest, "assignments.parquet")
+        assignments = _read_verified_table(work, "assignments", None, assignments_digest)
+        ids = member_publication_ids(assignments, args.member)
         model_manifest, model_digest = _verify_model_run(model_dir, label_manifest, labeling_digest, snapshot)
         predictions = _read_verified_table(model_dir, "predictions", ids, model_manifest["output_sha256"]["predictions.parquet"])
         outputs = label_manifest.get("output_sha256", {})
@@ -248,6 +263,7 @@ def stage_export(cfg: dict, args) -> Path:
                               "prepared_input_manifest_sha256": model_manifest["prepared_input_manifest_sha256"] if not args.preview else None,
                               "model_predictions_sha256": model_manifest["output_sha256"]["predictions.parquet"] if not args.preview else None,
                               "member": args.member, "n_publications": len(ids), "preview": args.preview,
+                              "assignments_sha256": assignments_digest,
                               "predictions_scope": args.predictions_scope, "row_counts": result.row_counts})
         staging.rename(stage_dir)
     dataset_dir = stage_dir / "dataset"

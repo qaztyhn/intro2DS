@@ -13,6 +13,7 @@ from m3.src.features import PAIR_SCHEMA, prepare_pairs
 from m3.src.labels import canonical_table, selected_publication_batches
 from m3.src.masking import mask_fraction_name, mask_validator
 from m3.src.pairing import sha256
+from m3.src.provenance import bibtex_checksums, checksums_match
 
 LABELING_TABLES = ("labels.parquet", "splits.parquet", "manual_publications.parquet", "auto_publications.parquet")
 
@@ -40,6 +41,24 @@ def _verify(path, name, expected):
         raise ValueError(f"[labeling manifest] mismatched {name} checksum")
 
 
+def _mask_source_hashes(manifest, bibtex_path, catalog_dir):
+    """Verify the original raw snapshot, even if a change leaves features equal."""
+    snapshot = manifest.get("matching_snapshot") or {}
+    bibtex_path, catalog_dir = Path(bibtex_path), Path(catalog_dir)
+    actual = {"bibtex": bibtex_checksums(bibtex_path)}
+    if not checksums_match(actual["bibtex"], snapshot.get("bibtex_sha256"), single_file=bibtex_path.is_file()):
+        raise ValueError("[mask snapshot] bibtex checksum differs from labeling snapshot")
+    for name in ("papers", "references", "queries", "crawl_status"):
+        filename = f"{name}.parquet"
+        expected = (snapshot.get(f"{name}_sha256") if name in ("papers", "references")
+                    else _input_digest(manifest, filename))
+        digest = sha256(catalog_dir / filename)
+        if not expected or digest != expected:
+            raise ValueError(f"[mask snapshot] {name} checksum differs from labeling snapshot")
+        actual[name] = {filename: digest}
+    return actual
+
+
 def prepare_model_input(*, labeling_dir, pairs_path, queries_path, output_dir,
                         mask_fractions=(), bibtex_path=None, catalog_dir=None, seed=2026):
     output, labeling = Path(output_dir), Path(labeling_dir)
@@ -55,13 +74,17 @@ def prepare_model_input(*, labeling_dir, pairs_path, queries_path, output_dir,
     manifest = json.loads(manifest_bytes)
     if manifest.get("complete") is not True:
         raise ValueError("[labeling manifest] expected complete=true")
+    mask_sources = _mask_source_hashes(manifest, bibtex_path, catalog_dir) if fractions else None
+    copied_names = [*LABELING_TABLES]
+    if manifest.get("output_sha256", {}).get("label_meta.csv"):
+        copied_names.append("label_meta.csv")
     inputs = [(path, name, _input_digest(manifest, name)) for path, name in
               ((pairs_path, "pairs.parquet"), (queries_path, "queries.parquet"))]
     for path, name, expected in inputs:
         _verify(path, name, expected)
     output.mkdir(parents=True, exist_ok=False)
     try:
-        for name in LABELING_TABLES:
+        for name in copied_names:
             if not manifest.get("output_sha256", {}).get(name):
                 raise ValueError(f"[labeling manifest] missing {name} checksum; rerun labeling with verified registries")
             shutil.copyfile(labeling / name, output / name)
@@ -86,15 +109,19 @@ def prepare_model_input(*, labeling_dir, pairs_path, queries_path, output_dir,
             raise ValueError("[labeling manifest] changed during model input preparation")
         for path, name, expected in inputs:
             _verify(path, name, expected)
-        for name in LABELING_TABLES:
+        for name in copied_names:
             _verify(labeling / name, name, manifest.get("output_sha256", {}).get(name))
+            _verify(output / name, name, manifest.get("output_sha256", {}).get(name))
+        if fractions and _mask_source_hashes(manifest, bibtex_path, catalog_dir) != mask_sources:
+            raise ValueError("[mask snapshot] input checksums changed during model input preparation")
         prepared = {
             "stage": "prepare_model_input", "version": 1,
             "labeling_manifest_sha256": label_manifest_sha256,
             "source_sha256": {name: expected for _, name, expected in inputs} |
-                             {name: manifest["output_sha256"][name] for name in LABELING_TABLES},
+                             {name: manifest["output_sha256"][name] for name in copied_names},
             "output_sha256": {name: sha256(output / name) for name in
-                              ("pairs.parquet", "queries.parquet", *LABELING_TABLES)},
+                              ("pairs.parquet", "queries.parquet", *copied_names)},
+            "mask_source_sha256": mask_sources,
         }
         (output / "manifest.json").write_text(json.dumps(prepared, indent=2, sort_keys=True) + "\n",
                                               encoding="utf-8")

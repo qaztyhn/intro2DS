@@ -171,20 +171,23 @@ def export_run(tmp_path):
         pq.write_table(fixture()[name], work / f"{name}.parquet")
     for name in ("manual_publications", "auto_publications"):
         pq.write_table(fixture()[name], labeling / f"{name}.parquet")
+    (labeling / "label_meta.csv").write_text(
+        f"arxiv_id,citation_key,difficulty\n{P},q1,easy\n{P},q2,hard\n", encoding="utf-8")
     m2_checksums = {name: bibtex_checksums(m2 / f"{name}.parquet") for name in M2_TABLES}
     m2_manifest = tmp_path / "tv2_checksums.json"
     m2_manifest.write_text(json.dumps(m2_checksums))
     pairing = tmp_path / "pairing.json"
-    pairing.write_text(json.dumps({"snapshot_verified_against_tv2": True,
+    pairing.write_text(json.dumps({"snapshot_verified_against_tv2": True, "rule": AUTO_RULE_VERSION,
                                    **{f"{name}_sha256": hashes for name, hashes in m2_checksums.items()},
                                    "m2_manifest_sha256": sha256(m2_manifest),
                                    "catalog_sha256": {name: sha256(work / name) for name in ("papers.parquet", "references.parquet")}}))
     (labeling / "manifest.json").write_text(json.dumps({
         "complete": True, "pairing_manifest_verified": True, "snapshot_verified_against_tv2": True,
-        "input_table_sha256": {name: sha256(work / name) for name in ("pairs.parquet", "queries.parquet")},
+        "rule": AUTO_RULE_VERSION,
+        "input_table_sha256": {name: sha256(work / name) for name in ("pairs.parquet", "queries.parquet", "assignments.parquet")},
         "input_sha256": {str(pairing): sha256(pairing)},
         "output_sha256": {name: sha256(labeling / name) for name in
-                          ("labels.parquet", "splits.parquet", "manual_publications.parquet", "auto_publications.parquet")},
+                          ("labels.parquet", "splits.parquet", "manual_publications.parquet", "auto_publications.parquet", "label_meta.csv")},
     }))
     args += ["--pairing-manifest", str(pairing)]
     return args, output / "demo" / "export_24120058", inputs
@@ -196,7 +199,7 @@ def write_model_fixture(tmp_path, predictions):
     for name in ("metrics.json", "experiments.json", "handoff_G4.md"):
         (model / name).write_text("synthetic test fixture", encoding="utf-8")
     label_manifest = json.loads((labeling / "manifest.json").read_bytes())
-    source = label_manifest["input_table_sha256"] | label_manifest["output_sha256"]
+    source = {name: label_manifest["input_table_sha256"][name] for name in ("pairs.parquet", "queries.parquet")} | label_manifest["output_sha256"]
     prepared = {"stage": "prepare_model_input", "version": 1,
                 "labeling_manifest_sha256": sha256(labeling / "manifest.json"),
                 "source_sha256": source, "output_sha256": dict(source)}
@@ -204,7 +207,9 @@ def write_model_fixture(tmp_path, predictions):
                 "prepared_input": prepared,
                 "prepared_input_manifest_json": json.dumps(prepared, indent=2, sort_keys=True) + "\n",
                 "prepared_input_manifest_sha256": hashlib.sha256((json.dumps(prepared, indent=2, sort_keys=True) + "\n").encode("utf-8")).hexdigest(),
-                "input_sha256": {name.removesuffix(".parquet"): {name: digest} for name, digest in source.items()},
+                "input_sha256": {name.removesuffix(".parquet"): {name: digest} for name, digest in source.items()
+                                 if name.endswith(".parquet")},
+                "label_meta_sha256": source.get("label_meta.csv"),
                 "output_sha256": {name: sha256(model / name) for name in
                                   ("predictions.parquet", "metrics.json", "experiments.json", "handoff_G4.md")}}
     (model / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -225,6 +230,7 @@ def test_export_cli_connects_labeling_and_model_outputs(tmp_path, export_run):
     for name in ("elements", "hierarchy"):
         assert exported["matching_snapshot"][f"{name}_sha256"] == bibtex_checksums(tmp_path / f"m2/{name}.parquet")
     assert exported["matching_snapshot"]["m2_manifest_sha256"] == sha256(tmp_path / "tv2_checksums.json")
+    assert exported["assignments_sha256"] == sha256(tmp_path / "work/assignments.parquet")
     assert exported["prepared_input_manifest_sha256"] == json.loads((model / "manifest.json").read_bytes())["prepared_input_manifest_sha256"]
 
 
@@ -282,7 +288,7 @@ def test_export_rejects_conflicting_owners_before_member_filter(tmp_path, export
     rows[-1]["member_id"] = first_owner
     rows.append(dict(rows[-1], member_id="third-member"))
     pq.write_table(make_table("assignments", rows), tmp_path / "work/assignments.parquet")
-    with pytest.raises(ValueError, match=r"\[assignments\].*2507\.00003"):
+    with pytest.raises(ValueError, match="assignments.*checksum"):
         main(args)
     assert not target.exists()
 
@@ -313,12 +319,15 @@ def test_no_internal_tables_and_output_dir_must_be_new(tmp_path):
         export_dataset(make_inputs(), output_dir=tmp_path / "ds", publication_ids=ALL)
 
 
-def test_read_table_filters_papers_in_parquet_shards(tmp_path):
+@pytest.mark.parametrize("nested", [False, True])
+def test_read_table_filters_papers_in_parquet_shards(tmp_path, nested):
     import pyarrow.compute as pc
     from m3.src.pipeline import read_table
     table = make_inputs().bibtex
+    folder = tmp_path / "shards" if nested else tmp_path
+    folder.mkdir(exist_ok=True)
     for i, batch in enumerate(table.to_batches(max_chunksize=2)):
-        pq.write_table(pa.Table.from_batches([batch]), tmp_path / f"{i}.parquet")
+        pq.write_table(pa.Table.from_batches([batch]), folder / f"{i}.parquet")
     full = read_table(tmp_path)
     assert read_table(tmp_path, [P2]).equals(full.filter(pc.equal(full["arxiv_id"], P2)))
     assert read_table(tmp_path, []).num_rows == 0
@@ -482,3 +491,150 @@ def test_final_export_requires_registry_model_provenance(tmp_path, export_run, n
     with pytest.raises(ValueError, match=f"{name}.*checksum"):
         main(args)
     assert not target.exists()
+
+
+@pytest.mark.parametrize("change", ["owner", "missing_publication", "extra_publication"])
+def test_final_export_uses_original_member_assignments(tmp_path, export_run, change):
+    args, target, inputs = export_run
+    write_model_fixture(tmp_path, inputs.predictions)
+    path = tmp_path / "work/assignments.parquet"
+    rows = pq.read_table(path).to_pylist()
+    if change == "owner":
+        rows[-1]["member_id"] = "another-member"
+    elif change == "missing_publication":
+        rows.pop()
+    else:
+        rows.append(dict(arxiv_id="2507.99999", member_id="24120058"))
+    pq.write_table(make_table("assignments", rows), path)
+    with pytest.raises(ValueError, match="assignments.*checksum"):
+        main(args)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("source", ["labeling", "pairing"])
+@pytest.mark.parametrize("old_rule", [None, "auto_rule_v1", "auto_rule_v6"])
+def test_final_export_rejects_old_or_unknown_label_rule(tmp_path, export_run, source, old_rule):
+    args, target, inputs = export_run
+    path = tmp_path / ("labeling/manifest.json" if source == "labeling" else "pairing.json")
+    data = json.loads(path.read_bytes())
+    if old_rule is None:
+        data.pop("rule")
+    else:
+        data["rule"] = old_rule
+    path.write_text(json.dumps(data))
+    if source == "pairing":
+        label_path = tmp_path / "labeling/manifest.json"
+        label_data = json.loads(label_path.read_bytes())
+        label_data["input_sha256"][str(path)] = sha256(path)
+        label_path.write_text(json.dumps(label_data))
+    write_model_fixture(tmp_path, inputs.predictions)
+    with pytest.raises(ValueError, match=f"{source} rule must be"):
+        main(args)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("change", ["model_digest", "prepared_source", "prepared_output"])
+def test_final_export_rejects_unlinked_label_difficulty_metadata(tmp_path, export_run, change):
+    args, target, inputs = export_run
+    manifest = write_model_fixture(tmp_path, inputs.predictions)
+    if change == "model_digest":
+        manifest["label_meta_sha256"] = "0" * 64
+    else:
+        section = "source_sha256" if change == "prepared_source" else "output_sha256"
+        manifest["prepared_input"][section].pop("label_meta.csv")
+        raw = json.dumps(manifest["prepared_input"], indent=2, sort_keys=True) + "\n"
+        manifest["prepared_input_manifest_json"] = raw
+        manifest["prepared_input_manifest_sha256"] = hashlib.sha256(raw.encode()).hexdigest()
+    (tmp_path / "model/manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="label_meta.csv checksum"):
+        main(args)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("version", [None, 0, -1])
+def test_checker_rejects_invalid_hierarchy_versions(tmp_path, version):
+    inputs = make_inputs()
+    rows = [dict(row, version=version) for row in inputs.hierarchy.to_pylist()]
+    inputs.hierarchy = pa.Table.from_pylist(rows, schema=inputs.hierarchy.schema)
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL)
+    report = check_dataset(root, publication_ids=ALL)
+    assert not report["ok"]
+    assert any("version must be a positive integer" in error for error in report["errors"])
+
+
+@pytest.mark.parametrize("case", ["self_loop", "cycle", "non_document_root", "multiple_roots"])
+def test_checker_rejects_broken_hierarchy_graph(tmp_path, case):
+    inputs = make_inputs()
+    rows = inputs.hierarchy.to_pylist()
+    elements = inputs.elements.to_pylist()
+    edge = rows[0]
+    if case == "self_loop":
+        edge["parent_id"] = edge["element_id"]
+        diagnostic = "self-loop"
+    elif case == "cycle":
+        rows.append(dict(edge, element_id=edge["parent_id"], parent_id=edge["element_id"]))
+        diagnostic = "cycle"
+    elif case == "non_document_root":
+        elements[0]["kind"] = "section"
+        diagnostic = "not a document"
+    else:
+        elements.append(dict(elements[0], element_id="2507-00001#other-root"))
+        rows.append(dict(edge, parent_id="2507-00001#other-root"))
+        diagnostic = "expected one document root"
+    inputs.elements = pa.Table.from_pylist(elements, schema=inputs.elements.schema)
+    inputs.hierarchy = pa.Table.from_pylist(rows, schema=inputs.hierarchy.schema)
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=1)
+    report = check_dataset(root, publication_ids=ALL)
+    assert not report["ok"]
+    assert any(diagnostic in error for error in report["errors"])
+
+
+def test_checker_allows_shared_node_under_multiple_parents(tmp_path):
+    inputs = make_inputs()
+    elements = inputs.elements.to_pylist()
+    elements.extend(dict(elements[1], element_id=f"2507-00001#section{i}", kind="section") for i in (1, 2))
+    rows = [dict(arxiv_id=P, version=1, element_id=f"2507-00001#section{i}", parent_id="2507-00001#root1")
+            for i in (1, 2)]
+    rows.extend(dict(arxiv_id=P, version=1, element_id="2507-00001#s1", parent_id=f"2507-00001#section{i}")
+                for i in (1, 2))
+    inputs.elements = pa.Table.from_pylist(elements, schema=inputs.elements.schema)
+    inputs.hierarchy = pa.Table.from_pylist(rows, schema=inputs.hierarchy.schema)
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL)
+    assert check_dataset(root, publication_ids=ALL)["ok"]
+
+
+def test_checker_requires_exact_declared_nullability(tmp_path):
+    root = tmp_path / "dataset"
+    export_dataset(make_inputs(), output_dir=root, publication_ids=ALL)
+    path = next((root / "data/papers").glob("*.parquet"))
+    table = pq.read_table(path)
+    changed_schema = pa.schema([field.with_nullable(True) for field in table.schema])
+    pq.write_table(table.cast(changed_schema), path)
+    report = check_dataset(root, publication_ids=ALL)
+    assert not report["ok"] and any("[papers] sai schema" in error for error in report["errors"])
+
+
+def test_checker_validates_legacy_publication_element_prefix(tmp_path):
+    legacy = "hep-th/9901001"
+    inputs = make_inputs()
+    inputs.papers = make_table("papers", inputs.papers.to_pylist() + [dict(arxiv_id=legacy)])
+    inputs.elements = pa.Table.from_pylist(inputs.elements.to_pylist() + [
+        dict(arxiv_id=legacy, element_id="unrelated#root1", kind="document", content="Document")],
+        schema=inputs.elements.schema)
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=[*ALL, legacy])
+    report = check_dataset(root, publication_ids=[*ALL, legacy])
+    assert not report["ok"] and any("unrelated#root1" in error for error in report["errors"])
+
+
+def test_checker_requires_assigned_papers_but_allows_no_tex_outputs(tmp_path):
+    root = tmp_path / "dataset"
+    # P3 has a papers row but legitimately no elements, hierarchy or bibliography.
+    export_dataset(make_inputs(), output_dir=root, publication_ids=ALL)
+    assert check_dataset(root, publication_ids=ALL)["ok"]
+    missing = check_dataset(root, publication_ids=[*ALL, "2507.99999"])
+    assert not missing["ok"]
+    assert any("[papers] thiếu 1 bài được giao" in error for error in missing["errors"])

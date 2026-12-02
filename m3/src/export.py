@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
+from itertools import groupby
 
 import re
 import sqlite3
@@ -14,6 +15,8 @@ import pyarrow.parquet as pq
 
 from m3.src.labels import AUTO_RULE_VERSION
 from m3.src.contracts import HF_TABLES, SCHEMAS, validate_table
+from m1.src.utils.common import paper_key
+from m2.src.parsing.hierarchy_graph import find_cycle
 
 STR = pa.string()
 
@@ -245,8 +248,7 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
                 errors.append(f"[{name}] invalid Parquet {path.name}: {exc}")
                 continue
             schema = shard.schema_arrow
-            if schema.names != expected.names or any(
-                    schema.field(n).type != expected.field(n).type for n in schema.names):
+            if not schema.equals(expected, check_metadata=False):
                 errors.append(f"[{name}] sai schema: {path}: {schema}")
                 continue
             actual = 0
@@ -344,20 +346,20 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
     with tempfile.TemporaryDirectory(prefix="m3-check-") as temp:
         db = sqlite3.connect(str(Path(temp) / "elements.sqlite"))
         try:
-            db.execute("CREATE TABLE elements (paper TEXT NOT NULL, element TEXT NOT NULL, "
+            db.execute("CREATE TABLE elements (paper TEXT NOT NULL, element TEXT NOT NULL, kind TEXT, "
                        "PRIMARY KEY (paper, element)) WITHOUT ROWID")
             for path in _shards(root, "elements"):
                 for batch in pq.ParquetFile(path).iter_batches(
-                        batch_size=8192, columns=["arxiv_id", "element_id"]):
+                        batch_size=8192, columns=["arxiv_id", "element_id", "kind"]):
                     for r in batch.to_pylist():
                         a, e = r["arxiv_id"], r["element_id"]
-                        if a is None or e is None:
+                        if a is None or e is None or not a.strip() or not e.strip():
                             errors.append("[elements] null publication or element key")
                             continue
-                        if "/" not in a and not e.startswith(a.replace(".", "-") + "#"):
-                            errors.append(f"[elements] element_id '{e}' không bắt đầu bằng '{a.replace('.', '-')}#'")
+                        if not e.startswith(paper_key(a) + "#") or not e.partition("#")[2]:
+                            errors.append(f"[elements] element_id '{e}' không bắt đầu bằng '{paper_key(a)}#' kèm discriminant")
                         try:
-                            db.execute("INSERT INTO elements VALUES (?, ?)", (a, e))
+                            db.execute("INSERT INTO elements VALUES (?, ?, ?)", (a, e, r["kind"]))
                         except sqlite3.IntegrityError:
                             errors.append(f"[elements] duplicate (arxiv_id, element_id): {(a, e)}")
             db.commit()
@@ -366,6 +368,10 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
             for r in _rows(root, "hierarchy", ["arxiv_id", "version", "element_id", "parent_id"]):
                 a, version = r["arxiv_id"], r["version"]
                 edge = (a, version, r["element_id"], r["parent_id"])
+                if version is None or version < 1:
+                    errors.append(f"[hierarchy] {a}: version must be a positive integer, got {version}")
+                if edge[2] == edge[3]:
+                    errors.append(f"[hierarchy] {a} v{version}: self-loop at {edge[2]}")
                 # Arrow versions are int32 or null. A text sentinel keeps null-version edges unique in SQLite.
                 if None not in (edge[0], edge[2], edge[3]):
                     try:
@@ -376,6 +382,24 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
                 for c in ("element_id", "parent_id"):
                     if db.execute("SELECT 1 FROM elements WHERE paper=? AND element=?", (a, r[c])).fetchone() is None:
                         errors.append(f"[hierarchy] {a} v{r['version']}: {c}='{r[c]}' không có trong elements")
+            # One publication/version graph at a time: allow shared deduplicated
+            # nodes with multiple parents, but never cycles or non-document roots.
+            rows = db.execute("SELECT paper, version, child, parent FROM edges ORDER BY paper, version, child, parent")
+            for (a, version), group in groupby(rows, key=lambda row: row[:2]):
+                parents = {}
+                for _, _, child, parent in group:
+                    parents.setdefault(child, set()).add(parent)
+                kinds = dict(db.execute("SELECT element, kind FROM elements WHERE paper=?", (a,)))
+                roots = set().union(*parents.values()) - parents.keys()
+                if len(roots) != 1:
+                    errors.append(f"[hierarchy] {a} v{version}: expected one document root, found {len(roots)}")
+                for root in roots:
+                    if root in kinds and kinds[root] != "document":
+                        errors.append(f"[hierarchy] {a} v{version}: root {root} is not a document")
+                if any(kinds.get(child) == "document" for child in parents):
+                    errors.append(f"[hierarchy] {a} v{version}: document root cannot be a child")
+                if (cycle := find_cycle(parents)) is not None:
+                    errors.append(f"[hierarchy] {a} v{version}: cycle through {cycle}")
         finally:
             db.close()
 

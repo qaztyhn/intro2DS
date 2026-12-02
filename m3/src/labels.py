@@ -27,7 +27,7 @@ from .contracts import (
     validate_table,
 )
 
-RULE_V5_COLUMNS = frozenset({
+RULE_COLUMNS = frozenset({
     'auto_author_signal', 'auto_title_exact_match',
     'auto_id_conflict', 'auto_multiple_ids',
     'auto_id_match', 'auto_id_metadata_conflict',
@@ -39,7 +39,7 @@ RULE_V5_COLUMNS = frozenset({
 
 
 META_FIELDS = ("difficulty", "reason", "evidence_url", "assisted_by")
-AUTO_RULE_VERSION = "auto_rule_v6"
+AUTO_RULE_VERSION = "auto_rule_v7"
 
 
 def fingerprint_index(table):
@@ -115,6 +115,36 @@ def _context(queries, pairs, crawl_status):
         r["arxiv_id"] for r in crawl_status.to_pylist() if r["status"] in USABLE_CRAWL
     }
     return keys, pairs, usable
+
+
+def _check_candidate_matrix(keys, pairs, crawl_status, selected):
+    """Require the complete query x candidate matrix for the selected papers.
+
+    A missing rival can turn an ambiguous rule match into a false positive.
+    The catalog's candidate_count is independent of the supplied pairs, so an
+    omitted query or whole candidate cannot masquerade as an abstention. Other
+    papers may be absent when match-rate selection loaded only its chosen pool.
+    """
+    selected = set(selected)
+    if not selected:
+        return
+    status = {row["arxiv_id"]: row for row in canonical_table("crawl_status", crawl_status).to_pylist()}
+    counts, refs = Counter(), defaultdict(set)
+    for paper, key, ref in column_rows(pairs, KEYS["pairs"]):
+        if paper in selected:
+            counts[paper, key] += 1
+            refs[paper].add(ref)
+    for paper in sorted(selected):
+        row = status.get(paper)
+        expected = row["candidate_count"] if row is not None else None
+        if (expected is None or expected < 0 or len(refs[paper]) != expected
+                or row["status"] == "empty" and expected != 0):
+            raise ValueError(f"[pairs] {paper}: incomplete candidate matrix; "
+                             f"{len(refs[paper])} distinct references, crawl candidate_count={expected}")
+    for paper, key in sorted(keys):
+        if paper in selected and counts[paper, key] != status[paper]["candidate_count"]:
+            raise ValueError(f"[pairs] {(paper, key)}: incomplete candidate matrix; "
+                             f"{counts[paper, key]} rows, expected {status[paper]['candidate_count']}")
 
 
 @dataclass(frozen=True)
@@ -245,6 +275,7 @@ def load_manual_labels(
                 raise ValueError(
                     f"[labels] unregistered manual owner: {row['arxiv_id']}"
                 )
+    _check_candidate_matrix(keys, pairs, crawl_status, result["arxiv_id"].to_pylist())
     if metadata is not None:
         metadata.update(meta_rows)
     return result
@@ -318,6 +349,7 @@ def choose_auto_publications(
     eligible = sorted(
         (assigned - registered) & {a for a, _ in keys} & usable & candidates
     )
+    _check_candidate_matrix(keys, pairs, crawl_status, eligible)
     count = max(min_papers, auto_quota(len(assigned), len(assigned & registered), fraction))
     if len(eligible) < count:
         raise ValueError(
@@ -341,6 +373,7 @@ def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_thresho
         raise ValueError(f"[labels] unusable crawl: {sorted(set(selected)-usable)}")
     if set(selected) - owners.keys():
         raise ValueError("[assignments] selected publication has no owner")
+    _check_candidate_matrix(keys, pairs, crawl_status, selected)
     result = [dict(arxiv_id=paper, citation_key=key, groundtruth_arxiv_id=target,
                    label_source="auto", member_id=owners[paper])
               for paper, key, target in _rule_matches(pairs, selected, title_threshold)]
@@ -349,7 +382,7 @@ def _apply_rule(*, queries, pairs, crawl_status, selected, owners, title_thresho
 
 def _rule_matches(pairs, selected, title_threshold):
     """Yield the same unique matches for labeling and match-rate selection."""
-    required = RULE_V5_COLUMNS | {"title_similarity", "year_diff"}
+    required = RULE_COLUMNS | {"title_similarity", "year_diff"}
     if not required <= set(pairs.column_names):
         raise ValueError(f"[pairs] missing auto rule features {sorted(required - set(pairs.column_names))}; rerun unmasked pairing")
     if not pa.types.is_boolean(pairs.schema.field("auto_id_match").type):

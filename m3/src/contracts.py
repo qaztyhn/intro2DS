@@ -142,6 +142,10 @@ def validate_table(name: str, table: pa.Table) -> None:
     for f in schema:
         if f.name in table.schema.names and not f.nullable and table.column(f.name).null_count:
             raise ValueError(f"[{name}] cột bắt buộc '{f.name}' có {table.column(f.name).null_count} giá trị null")
+        if (f.name not in keys and f.name in table.schema.names and not f.nullable
+                and pa.types.is_string(f.type)
+                and pc.any(pc.equal(pc.utf8_trim_whitespace(table.column(f.name)), "")).as_py()):
+            raise ValueError(f"[{name}] empty {f.name}: required strings must contain a value")
     seen: set[tuple] = set()
     for k in column_rows(table, keys):
         if any(v is None or str(v).strip() == "" for v in k):
@@ -362,8 +366,13 @@ def evaluate_mrr_at_5(*, predictions: pa.Table, labels: pa.Table, splits: pa.Tab
                       manual: pa.Table | None = None) -> MrrResult:
     validate_table("labels", labels)
     validate_table("splits", splits)
+    validate_table("predictions", predictions)
+    if manual is not None:
+        validate_table("manual_publications", manual)
     pred = {(r["arxiv_id"], r["citation_key"]): r for r in predictions.to_pylist()}
     part = {r["arxiv_id"]: r["partition"] for r in splits.to_pylist()}
+    if missing := set(labels["arxiv_id"].to_pylist()) - part.keys():
+        raise ValueError(f"[splits] missing partition for labeled publications: {sorted(missing)}")
     man = {r["arxiv_id"] for r in manual.to_pylist()} if manual is not None else None
     tot: dict[str, float] = defaultdict(float)
     cnt: dict[str, int] = defaultdict(int)

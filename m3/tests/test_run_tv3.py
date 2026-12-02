@@ -257,6 +257,7 @@ def test_label_meta_reports_manual_difficulty(design, tmp_path):
     info = run(input_dir=inp, output_dir=tmp_path / "out", seed=7, label_meta=meta)
     test = json.loads(Path(info["experiments"]).read_text())[info["selected_model"]]["test"]
     assert test["by_difficulty"]["hard"] == {"entries": 0, "mrr_at_5": None}
+    assert test["by_difficulty"]["unspecified"] == {"entries": 0, "mrr_at_5": None}
     for level, pool in (("easy", "manual"), ("auto", "auto")):
         for key in ("entries", "mrr_at_5"):
             assert test["by_difficulty"][level][key] == test[pool][key]
@@ -369,3 +370,63 @@ def test_model_reports_manual_publication_without_positive_labels(design, tmp_pa
     assert metrics["manual"]["mrr_at_5"] is None
     for paper in empty:
         assert metrics["per_paper"][paper] == {"entries": 0, "mrr_at_5": None, "pool": "manual"}
+
+
+@pytest.mark.parametrize("invalid", ["unknown_entry", "auto_entry", "owner", "duplicate", "missing_header"])
+def test_label_meta_rejects_stale_or_inconsistent_rows(design, tmp_path, invalid):
+    manual = next(r for r in design["labels"].to_pylist() if r["label_source"] == "manual")
+    row = dict(manual, difficulty="hard")
+    if invalid == "unknown_entry":
+        row["citation_key"] = "removed-key"
+    elif invalid == "auto_entry":
+        row = dict(next(r for r in design["labels"].to_pylist() if r["label_source"] == "auto"), difficulty="hard")
+    elif invalid == "owner":
+        row["member_id"] = "different-owner"
+    headers = "arxiv_id,citation_key,member_id,difficulty\n"
+    line = f"{row['arxiv_id']},{row['citation_key']},{row['member_id']},{row['difficulty']}\n"
+    if invalid == "missing_header":
+        headers = headers.replace("difficulty", "level")
+    metadata = tmp_path / "label_meta.csv"
+    metadata.write_text(headers + line + (line if invalid == "duplicate" else ""))
+    with pytest.raises(ValueError, match=r"\[label_meta\]"):
+        run_tv3._read_label_meta(metadata, design["labels"])
+
+
+def test_prepared_label_meta_is_loaded_automatically_and_reports_unspecified(design, tmp_path):
+    inp = write_inputs(tmp_path / "in", design)
+    test = {r["arxiv_id"] for r in design["splits"].to_pylist() if r["partition"] == "test"}
+    row = next(r for r in design["labels"].to_pylist() if r["label_source"] == "manual" and r["arxiv_id"] in test)
+    metadata = inp / "label_meta.csv"
+    metadata.write_text(f"arxiv_id,citation_key,difficulty\n{row['arxiv_id']},{row['citation_key']},hard\n")
+    prepared = {"stage": "prepare_model_input", "version": 1,
+                "output_sha256": {name + ".parquet": sha(inp / (name + ".parquet"))
+                                  for name in run_tv3.INPUT_TABLES}}
+    prepared["output_sha256"]["label_meta.csv"] = sha(metadata)
+    (inp / "manifest.json").write_text(json.dumps(prepared))
+    info = run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED)
+    report = info["metrics_content"]["test"]
+    assert report["by_difficulty"]["hard"]["entries"] == 1
+    assert report["by_difficulty"]["easy"]["entries"] == 0
+    assert report["by_difficulty"]["unspecified"]["entries"] == report["manual"]["entries"] - 1
+    assert json.loads(Path(info["manifest"]).read_bytes())["label_meta_sha256"] == sha(metadata)
+
+
+@pytest.mark.parametrize("change", ["modified", "missing_provenance"])
+def test_model_rejects_label_meta_not_linked_to_prepared_input(design, tmp_path, change, monkeypatch):
+    inp = write_inputs(tmp_path / "in", design)
+    row = next(r for r in design["labels"].to_pylist() if r["label_source"] == "manual")
+    metadata = inp / "label_meta.csv"
+    metadata.write_text(f"arxiv_id,citation_key,difficulty\n{row['arxiv_id']},{row['citation_key']},easy\n")
+    prepared = {"stage": "prepare_model_input", "version": 1,
+                "output_sha256": {name + ".parquet": sha(inp / (name + ".parquet"))
+                                  for name in run_tv3.INPUT_TABLES}}
+    if change == "modified":
+        prepared["output_sha256"]["label_meta.csv"] = sha(metadata)
+        metadata.write_text(metadata.read_text().replace(",easy", ",hard"))
+    (inp / "manifest.json").write_text(json.dumps(prepared))
+    def must_not_run(**kwargs):
+        pytest.fail("unverified difficulty metadata must fail before modeling")
+    monkeypatch.setattr(run_tv3, "run_experiments", must_not_run)
+    with pytest.raises(ValueError, match=r"label_meta.csv checksum"):
+        run(input_dir=inp, output_dir=tmp_path / "out", seed=SEED)
+    assert not (tmp_path / "out").exists()

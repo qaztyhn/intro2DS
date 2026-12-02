@@ -1,0 +1,66 @@
+# Đối chiếu yêu cầu M3 và Q&A
+
+Rà soát ngày 2026-12-02 trên đề và các bản Q&A do nhóm cung cấp. Tài liệu này ghi cách áp dụng yêu cầu vào code và nơi kiểm thử; không công bố kết quả thực nghiệm trên corpus của nhóm.
+
+## Nguồn đã đọc
+
+Đề gồm `crawling.md`, `parsing.md`, `matching.md`; Q&A gồm ba CSV `[IntroDS] QA Replies - 2627-1 - Milestone N.csv` với N = 1, 2, 3. Các checksum dưới đây nhận diện đúng bản đã rà, không chứng minh một bản Q&A tải sau đó có cùng nội dung. Repo không sao chép toàn bộ CSV vào source.
+
+| Bản nguồn | SHA-256 |
+|---|---|
+| `crawling.md` | `ec3b549cc76193cb4f06ca5bb2047c0b84d6eefaa744fff9b6ca21eb5a8d326a` |
+| `parsing.md` | `90af16066ba02af45a81676efe778db715062122a7ee359afd98040428073edf` |
+| `matching.md` | `36c44fd514b43908b9dbcf90f8fa9a0931ffb7ceb0fa68951c5abc2c86ab819e` |
+| Q&A Milestone 1 | `a312bb13acf8ffae554f18d109632f85f8fc46a1a1de8a6260c782784eedbe8c` |
+| Q&A Milestone 2 | `f71f03806db6566fd49b717ac1e66efdd2b45f8083de7860399ac315040797ed` |
+| Q&A Milestone 3 | `62aaeecf0571a9fd4dc2d64ba989577a97032a4333fe9b2d7c99c9be702ca1e5` |
+
+Đề công khai: [M1](https://hcmus-cs-ta.github.io/lab-book/intro-ds/statement/crawling/), [M2](https://hcmus-cs-ta.github.io/lab-book/intro-ds/statement/parsing/), [M3](https://hcmus-cs-ta.github.io/lab-book/intro-ds/statement/matching/). Bản CSV M3 được cung cấp chỉ có STT 1–7. Các mục 4.1–4.6 dưới đây chỉ các phần trong câu trả lời ở STT 4; không phải STT riêng. Không viện dẫn “Q&A 8.2” hoặc “Q&A 9.1”.
+
+## Quyết định theo đề và phản hồi của thầy
+
+| Yêu cầu/điểm cần phân biệt | Nguồn | Cách áp dụng và vị trí kiểm tra |
+|---|---|---|
+| Mỗi thành viên chọn ít nhất 5 publication manual; mỗi paper ít nhất 20 cặp match, tổng ít nhất 100 | Đề M3; Q&A M3 STT 1, 4.1 | `contracts.check_manual_quota`, `labeling.run_labeling`; quota tính theo owner, không gộp đủ 5 paper cho cả nhóm |
+| Entry không tìm được reference tương ứng không thuộc Q; paper manual không được dùng cho auto | Q&A M3 STT 4.1–2 | `labels` chỉ chứa các cặp match dương. Registry manual/auto độc lập với số nhãn; `contracts`, `labels`, `experiments` kiểm tra giao nhau và owner |
+| Auto ít nhất 10% số publication ngoài manual; chia tập chung toàn nhóm | Đề M3; Q&A M3 STT 4.3–4 | `contracts.auto_quota` dùng `ceil(0.10 × (assigned − manual))` theo thành viên. `split_publications` chia ở publication level, không chia entry của cùng paper sang nhiều tập |
+| Gán nhãn auto bằng quy tắc xác định trước khi train | Q&A M3 STT 4.4 | `auto_rule_v7` trong `labels` dùng metadata từ pairing; không lấy predictions của model làm nhãn. Model loại các cột `auto_*` khỏi features |
+| Ứng viên chỉ từ references của chính publication; dưới 5 ứng viên thì điền null | Đề M3; Q&A M3 STT 4.5 | `features.validate_pairs`, kiểm tra ma trận trong `labels`/`model`, `predict_top5`, final checker |
+| Phân biệt external knowledge với mô hình fit trên corpus của nhóm | Đề M3, phần đánh giá; Q&A M3 STT 4.6 | Gọi API ngoài hoặc tải corpus/pretrained model ngoài được xem là external knowledge và các phương pháp này được chấm riêng. Nhóm chọn pairing, labeling và model trên CPU với dữ liệu M1/M2 cục bộ, không gọi API ngoài trong matching |
+| Predictions bao phủ mọi entry của publication có split | Đề M3, phần predictions | `scope=all_entries` cho bản chính thức; entry chưa có nhãn có ground truth null. Q vẫn chỉ gồm entry có nhãn theo phản hồi ở STT 4.1–2 |
+| Pipeline chung nhưng mỗi thành viên host dữ liệu và nộp link riêng | Q&A M3 STT 2, 5; đề phần nộp bài | `pipeline --member` trích theo assignments đã xác minh từ lượt labeling; không tự thay chủ ID khi export |
+| Được cập nhật nội dung tới hạn poster | Q&A M3 STT 6 | Không hardcode hạn suy đoán trong code/tài liệu; đối chiếu lịch chính thức khi nộp |
+| Thí nghiệm che ID là kết quả phụ, kết quả chính không mask | Q&A M3 STT 7 | `experiments.mask` báo riêng; `run_tv3` chọn model/dự đoán chính thức từ pairs gốc |
+| `ref_submission_date` được phép dùng ngày xuất bản S2 | Q&A M1 STT 19 | `features` giữ năm hợp lệ đã cung cấp. Luật v7 chỉ dự phòng bằng năm arXiv khi ngày thiếu/không đọc được; không ghi đè chỉ vì khác năm arXiv |
+| Hợp nhất field bổ sung khi dedup references; export đúng schema M1/M2/M3 | Đề M2 và M3 | `reference_dedup.merge_reference_rows`, checksum snapshot trong pairing/labeling/export; `check_dataset` kiểm tra schema, khóa, FK và hierarchy |
+
+Phản hồi ở STT 4.3 có chỗ lặp tên pool trong phần mô tả; cách triển khai được đối chiếu với đề và STT 4.4, không suy ra rằng manual được phép xuất hiện trong auto. Đề gốc có mô tả all-negative rows nhưng STT 4.1–2 trả lời trực tiếp về sample hợp lệ trong Q; pipeline áp dụng lời làm rõ này và không coi heuristic abstention là nhãn âm đã xác minh.
+
+## Lựa chọn của nhóm
+
+- Mỗi thành viên góp một paper mỗi pool vào valid và một paper mỗi pool vào test; paper còn lại vào train. Đây là cách cụ thể hóa split chung.
+- `--min-auto-eval-labels=10` là ngưỡng chất lượng do nhóm chọn cho auto valid/test. Đề và bản Q&A này không đặt quota mới là 10 match. Manifest ghi ngưỡng đã dùng.
+- `--auto-strategy match_rate`, cận dưới Wilson và thứ tự phá hòa là chiến lược chọn paper của nhóm. Phải báo thiên lệch chọn paper dễ; MRR trên nhãn auto không phải đánh giá độc lập của luật tạo nhãn.
+- Group CV trên train chọn siêu tham số/model; valid và test dùng để báo cáo. Bootstrap theo paper là cách nhóm ước lượng độ bất định. Không điều chỉnh features bằng kết quả test.
+- Core matching hiện dùng RapidFuzz, scikit-learn và LightGBM trên CPU với corpus của nhóm. Không sử dụng external knowledge là lựa chọn của nhóm; đề không cấm các phương pháp đó mà quy định chấm riêng.
+- `difficulty` là metadata do người rà cung cấp. Không có quy tắc từ thầy trong bản Q&A này để tự suy ra easy/hard; thiếu giá trị được báo là `unspecified`.
+
+## Các lỗi xác nhận được và regression tests
+
+| Lỗi trước rà soát | Hành vi đã sửa | Kiểm thử |
+|---|---|---|
+| Bỏ bớt ứng viên/query có thể tạo false positive hoặc che thiếu dữ liệu khi labeling | Kiểm tra đầy đủ ma trận ứng viên của paper được chọn bằng query keys và số ứng viên catalog độc lập | `test_labeling_requirements.py` |
+| Ngày S2 hợp lệ khác năm arXiv bị thay bằng năm arXiv | Giữ ngày được cung cấp, thu hẹp fallback; tăng phiên bản luật lên v7 và từ chối manifest cũ | `test_features.py`, `test_labels.py`, `test_labeling_requirements.py` |
+| Publication có nhãn thiếu split bị loại âm thầm khỏi mẫu số MRR | Cả evaluator tham chiếu và evaluator production báo lỗi; nhãn ground truth rỗng cũng bị từ chối | `test_evaluate.py`, `test_contract_requirements.py` |
+| CSV độ khó từ lượt khác có thể làm sai báo cáo easy/hard | Liên kết checksum từ labeling qua model/export; kiểm tra key/owner; giữ nhóm `unspecified` | `test_run_tv3.py`, `test_prepare_model_input.py`, `test_export.py` |
+| Assignment thay sau labeling làm thay đổi dữ liệu xuất theo thành viên | Xác minh toàn bộ assignments trước khi chọn ID và ghi digest vào export manifest | `test_export.py` |
+| Dữ liệu gốc dùng tạo mask đổi nhưng các feature vẫn bằng nhau | Xác minh raw snapshot trước/sau sinh mask, ngoài kiểm tra các feature | `test_prepare_model_input.py` |
+| Final checker nhận hierarchy sai version, self-loop/cycle; bỏ sót nullability/prefix legacy | Kiểm tra schema đầy đủ, ID prefix, graph mỗi publication/version; vẫn cho phép shared nodes và paper không có TeX | `test_export.py` |
+
+Các file test nằm trong [`m3/tests`](../tests). `test_snapshot_pipeline.py` kiểm tra luồng writer thực từ catalog đến export bằng dữ liệu tổng hợp; các test export còn kiểm tra streaming Hugging Face khi cài phụ thuộc tương ứng. Chạy `python -m pytest -q m3/tests` và `python -I m3/src/contracts.py` từ root repo.
+
+## Tạo lại artifact và chốt kết quả thật
+
+Thay đổi v7 ảnh hưởng nhãn auto, nên không tái sử dụng pairs/model/metrics từ v5 hoặc v6. Luật v7 giữ thay đổi fallback exact-title của v6 và bổ sung cách dùng ngày S2 đã xác minh trong Q&A. Từ snapshot đã xác minh, tạo lại pairing không mask, labeling, model input và các mức mask, training/evaluation rồi export vào các thư mục mới. Nếu catalog được tạo trước bản sửa deduplication, tạo lại catalog trước pairing. CSV manual chỉ được tái dùng sau khi kiểm tra fingerprint và đối chiếu các reference bị thay đổi.
+
+Repo chưa kèm corpus chính thức và nhãn manual đã rà để đo lại coverage, MRR hay phân bố easy/hard. Test đạt xác nhận các hành vi được kiểm tra; không xác nhận chất lượng nhãn hay kết quả thực nghiệm của cả corpus. Dùng các artifact thật có checksum để hoàn thiện README, FEATURES và poster theo [hướng dẫn thí nghiệm](EXPERIMENTS.md).

@@ -18,7 +18,7 @@ Mỗi dòng ứng với một entry BibTeX và một reference của cùng paper
 | Author | `author_overlap` | Jaccard hai tập họ để nhận diện đồng tác giả | {Li, Wu}/{Li} → 0,5 | Một tập rỗng |
 | Author | `author_count_diff` | Trị tuyệt đối hiệu số tác giả, đo khác biệt quy mô nhóm | 3/1 → 2 | Thiếu danh sách hoặc có tên không xác định được họ |
 | Author | `author_missing` | Một phía không có họ dùng được | []/[Li] → true | Không |
-| Year | `year_diff` | Trị tuyệt đối hiệu năm entry và năm nộp reference, đo độ gần thời gian | 2024/2023 → 1 | Thiếu năm hợp lệ |
+| Year | `year_diff` | Trị tuyệt đối hiệu năm entry và năm từ `ref_submission_date`, đo độ gần thời gian; ngày reference có thể là ngày xuất bản S2 theo M1 Q&A STT 19 | 2024/2023 → 1 | Thiếu năm hợp lệ |
 | Year | `year_missing` | Một phía không có năm hợp lệ | null/2023 → true | Không |
 | ID | `arxiv_id_match` | ID ứng viên thuộc tập ID trích được từ URL, DOI arXiv hoặc journal của entry sau che | URL đúng ID → true | Tập ID trích được rỗng |
 | Relative | `title_similarity_rank` | 1 + số điểm cao hơn trong entry, đo thứ hạng | [1; 0,5; 0,5] → [1; 2; 2] | Điểm dòng null |
@@ -29,6 +29,8 @@ Mỗi dòng ứng với một entry BibTeX và một reference của cùng paper
 | Other | `candidate_count` | Số reference ứng viên của paper sau khử trùng ID, thể hiện kích thước tập xếp hạng | 3 reference → 3 trên mỗi dòng | Không trên dòng đã sinh |
 
 Trong ablation, các đặc trưng tương đối của tiêu đề thuộc nhóm `title_relative`. Các cột `auto_*` dành cho chẩn đoán luật gán nhãn. Một số được tính từ ID trước khi che nên có thể tiết lộ đáp án. Ranker loại toàn bộ tiền tố này.
+
+Riêng luật `auto_rule_v7`, `auto_year_diff` chỉ dùng năm trong arXiv ID khi ngày reference thiếu hoặc không đọc được, và ghi `auto_ref_year_from_id=true`. Ngày hợp lệ được giữ ngay cả khi khác năm arXiv nhiều năm; không tự coi ngày xuất bản S2 là metadata sai. Quy tắc dự phòng này không thay đổi định nghĩa `year_diff` của model. Xem [đối chiếu nguồn](REQUIREMENTS.md).
 
 ## Thống kê cho poster
 
@@ -48,7 +50,7 @@ Công cụ kiểm tra mỗi paper chỉ thuộc một partition, rồi chỉ xé
 | Số publication, số entry có nhãn theo partition/pool | `experiments.json` → `data_summary`, membership từ registry manual/auto |
 | Phân bố số ứng viên | `experiments.json` → `candidate_distribution`; ghi rõ phạm vi partition trong báo cáo |
 | So sánh model và ablation | Các khối model/`ablation` trong `experiments.json`, kèm Q và CI |
-| MRR riêng cho easy/hard | `by_difficulty` của model khi chạy với `--label-meta`; thiếu nhãn độ khó không được tự phân loại |
+| MRR riêng cho easy/hard | `by_difficulty` của model tự nạp `label_meta.csv` đã xác minh từ model input; manual thiếu độ khó nằm trong `unspecified` |
 
 Lưu file phân tích cùng commit, run ID và checksum manifest của model input đã dùng. `feature_analysis` in thống kê ra stdout, không tự xác minh chuỗi manifest; dùng đúng ba bảng đã được `prepare_model_input` và `run_tv3` kiểm tra. Không trình bày thống kê train như thống kê toàn corpus hoặc dùng test để lựa chọn feature.
 

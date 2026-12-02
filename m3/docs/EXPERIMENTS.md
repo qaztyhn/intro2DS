@@ -18,7 +18,7 @@ python -m pip install -r m3/src/requirements.txt
 
 Trên macOS, LightGBM cần thư viện hệ thống `libomp` (`brew install libomp` nếu chưa có).
 
-Sau cập nhật cách đọc năm và ID arXiv (HTML, ar5iv, CoRR), chạy lại `m3.src.pairing` rồi `m3.src.labeling run` để cập nhật pairs và nhãn auto trước khi dựng đầu vào model.
+Luật hiện tại là `auto_rule_v7`: giữ ngày reference hợp lệ, chỉ dự phòng bằng năm arXiv khi ngày thiếu hoặc không đọc được. Chạy lại `m3.src.pairing` rồi `m3.src.labeling run` để cập nhật pairs và nhãn auto trước khi dựng đầu vào model. Manifest khai báo luật cũ không đủ điều kiện labeling/export chính thức. Xem [đối chiếu đề và Q&A](REQUIREMENTS.md).
 
 Từ lượt labeling đã có splits, dựng đầu vào theo đúng tập paper. Để chạy thí nghiệm che ID trên cùng tập khóa, thêm các tùy chọn như ví dụ sau:
 
@@ -27,6 +27,8 @@ python -m m3.src.tools.prepare_model_input --labeling-dir /data/label-run --pair
 ```
 
 Cả công cụ chuẩn bị đầu vào và `run_tv3 --masked-pairs-dir` đều thực hiện kiểm tra này. Khi tạo mask bằng seed riêng, truyền cùng giá trị qua `--mask-seed` cho model (mặc định 2026). Ở mỗi mức mask, chương trình đối chiếu từng cặp theo `(arxiv_id, citation_key, ref_arxiv_id)`. Chỉ `arxiv_id_match` của entry được chọn che mới chuyển thành null. Các feature còn lại, kể cả các cột chẩn đoán `auto_*`, phải khớp với pairs gốc của lượt labeling. Khi phát hiện sai khác, công cụ báo mức mask, khóa và tên cột rồi hủy thư mục đầu ra.
+
+Trước và sau khi tạo mask, `prepare_model_input` còn đối chiếu checksum BibTeX, papers, references, queries và crawl_status với snapshot gốc của lượt labeling. Thay đổi một field không dùng tính feature vẫn làm lệnh dừng. Các checksum nguồn mask được lưu trong `mask_source_sha256` của manifest chuẩn bị đầu vào.
 
 Trước khi huấn luyện, model kiểm tra mỗi entry có đủ tập ứng viên của paper theo `candidate_count` do pairing ghi. Với pairs cũ thiếu cột này, hoặc paper trong split có query nhưng không có cặp nào, đặt thêm bảng `references.parquet` của catalog cùng snapshot trong thư mục đầu vào để xác minh tích Descartes.
 
@@ -59,6 +61,7 @@ input_dir/
   queries.parquet
   manual_publications.parquet  # registry gốc của lượt labeling
   auto_publications.parquet    # registry đã chọn của lượt labeling
+  label_meta.csv               # nếu labeling ghi nhận; sao chép và xác minh checksum
   manifest.json                # prepare_model_input; bắt buộc cho export chính thức
 masked_pairs_dir/    # tùy chọn
   mask_0/pairs.parquet   mask_0.25/pairs.parquet   mask_0.5/pairs.parquet   mask_1/pairs.parquet
@@ -81,11 +84,13 @@ Ghi vào một thư mục tạm cạnh `output_dir` rồi đổi tên, nên lỗ
 `masked_pairs_dir` cần TV1 tính lại đặc trưng với `MaskConfig` (che url/DOI/arXiv ID ở cả train và đánh giá). TV3 không tự che
 (xem `CONTRACT_PROPOSALS_TV3.md`, mục 1). Không truyền thì mục `mask` trong `experiments.json` là `skipped` kèm lý do.
 
+Model tự nạp `label_meta.csv` trong đầu vào đã chuẩn bị. Nếu dùng `--label-meta` để chỉ đường dẫn khác, nội dung phải có đúng checksum được manifest chuẩn bị đầu vào ghi nhận. CSV chỉ được chứa khóa entry manual có nhãn của lượt này, không trùng khóa, đúng owner nếu có cột `member_id`, và difficulty thuộc `easy`, `hard` hoặc để trống. Một input cũ thiếu checksum metadata phải được chuẩn bị lại trước khi gắn CSV vào báo cáo chính thức.
+
 ### Nối kết quả giữa các bước
 
 1. Dùng `m3.src.inputs.prepare_catalog` với các M1 run đã hợp nhất, toàn bộ ID được giao và đầu vào BibTeX để lấy `papers`, `references`, `crawl_status`, `queries`.
 2. Chạy `python -m m3.src.pairing` cho các ID được chọn vào matching. Đưa `pairs.parquet` vào thư mục đầu vào của bước gán nhãn, cùng bảng catalog và các bảng đăng ký. Xem [hướng dẫn gán nhãn](LABELS.md) để chuẩn bị CSV đã rà và chạy `m3.src.labeling run`.
-3. Chạy `m3.src.tools.prepare_model_input` từ lượt labeling hoàn tất. Công cụ sao chép `labels.parquet`, `splits.parquet`, `manual_publications.parquet`, `auto_publications.parquet` có checksum đã xác minh và lọc pairs/queries theo split. Truyền thư mục tạo được vào `--input` của `m3.src.run_tv3`. Cả hai registry đều bắt buộc; không dựng lại registry từ các dòng labels. Dùng scope mặc định `all_entries` để xuất bản nộp.
+3. Chạy `m3.src.tools.prepare_model_input` từ lượt labeling hoàn tất. Công cụ sao chép `labels.parquet`, `splits.parquet`, `manual_publications.parquet`, `auto_publications.parquet` và `label_meta.csv` nếu được ghi nhận, với checksum đã xác minh, rồi lọc pairs/queries theo split. Truyền thư mục tạo được vào `--input` của `m3.src.run_tv3`. Cả hai registry đều bắt buộc; không dựng lại registry từ các dòng labels. Dùng scope mặc định `all_entries` để xuất bản nộp.
 4. Cấu hình `paths.m2_dir` chứa ba bảng M2, `paths.work_dir` chứa `assignments`, `papers`, `references`, và `paths.output_dir` trỏ đến nơi ghi kết quả của nhóm. Xuất từng thành viên từ cùng một lượt modeling:
 
 ```bash
@@ -95,6 +100,8 @@ python -m m3.src.pipeline --stage export \
 ```
 
 Bản cuối đối chiếu SHA-256 của `bibtex`, `elements`, `hierarchy`, papers và references với snapshot pairing ghi trong manifest labeling, cùng checksum của labels, splits và hai registry trong chuỗi đầu vào model. Pairing chính thức phải dùng `--m2-dir` và `--expected-m2-checksums` để xác minh ba bảng M2 với file checksum bàn giao của TV2 **trước** khi tạo pairs; manifest lưu checksum file bàn giao và kiểm tra dữ liệu không thay đổi trong lúc chạy. Với bảng dạng shard, giữ nguyên tên tương đối và nội dung từng shard.
+
+Trước khi chọn dải ID của thành viên, export xác minh toàn bộ `assignments.parquet` theo checksum đầu vào labeling; không dùng assignment đã đổi owner hoặc membership. Khi model dùng metadata độ khó, export đối chiếu tiếp chuỗi checksum labeling → bản chuẩn bị → model. Bộ kiểm tra dataset xác minh cả nullability của schema, prefix khóa element (kể cả arXiv ID cũ), version dương và cấu trúc hierarchy: không self-loop/cycle, một root document mỗi version có cạnh. Node dùng chung có nhiều parent vẫn hợp lệ sau deduplication; paper không có TeX được phép không có dòng M2.
 
 `--pairing-manifest` chỉ được dùng để đọc lại manifest gốc đã liên kết checksum với labeling. Nếu manifest gốc thiếu checksum elements/hierarchy hoặc bằng chứng xác minh toàn snapshot, bản xuất chính thức bị chặn. Xác minh lại nguồn với TV2 rồi chạy pairing và các bước phụ thuộc trong thư mục mới; không tính checksum ở bước export rồi bổ sung ngược vào lượt chạy cũ. Chỉ xác minh BibTeX bằng các cờ cũ tạo lượt provisional, không đủ điều kiện nộp.
 
@@ -107,6 +114,7 @@ nhãn tự động. Nhãn gán tay được giữ nguyên.
 ## 2. Quy tắc chung
 
 - **Q (mẫu đánh giá)** = entry **có nhãn** của bài thuộc partition đánh giá. Entry chưa gán nhãn không nằm trong mẫu số.
+- Theo M3 Q&A STT 4.1–2, nhãn ở đây là các cặp match dương. Ground truth của một nhãn không được rỗng; giá trị null ở prediction chưa có nhãn vẫn hợp lệ. Mọi publication có nhãn phải có split, nếu thiếu thì evaluator báo lỗi để tránh âm thầm giảm Q. Khi chủ ý đánh giá một tập con, lọc labels theo cùng tập trước khi gọi evaluator.
 - **MRR@5** của một entry = 1/rank nếu `groundtruth_arxiv_id` nằm trong `cand_1..cand_5`, ngược lại 0; MRR = trung bình trên Q.
   Ứng viên chỉ lấy trong references của chính bài đó (D8).
 - GroupKFold chia các paper train có nhãn thành tối đa 5 fold (cần ít nhất 2 paper).
@@ -153,8 +161,11 @@ nhãn tự động. Nhãn gán tay được giữ nguyên.
   Tỉ lệ cao nghĩa là phần lớn entry có sẵn đáp án qua ID, nên baseline tiêu đề và model đều dễ gần 1.0; che sẽ lấy đi đúng tín hiệu
   này, nên MRR giảm theo mức che. Nếu `pairs` không có cột `arxiv_id_match` thì ghi `status: skipped`.
 - `data_summary` đếm bài và entry có nhãn theo partition và pool, để biết mẫu đánh giá lớn cỡ nào.
+- Khi có metadata, `by_difficulty` tách `easy`, `hard`, `unspecified` của manual và `auto`. Entry manual thiếu độ khó vẫn nằm trong `unspecified`; tổng số entry của ba nhóm manual bằng Q manual, không tự gán nhãn dễ/khó.
 
 ## 4. Thí nghiệm che và kiểm tra che có tác dụng
+
+M3 Q&A STT 7 xác định đây là thí nghiệm bổ sung. Model và dự đoán chính thức vẫn được chọn từ bảng pairs không mask; không thay kết quả chính bằng kết quả che ID.
 
 Với mỗi mức che có trong `masked_pairs`, **cả LR và LightGBM** được chọn bằng CV trên train (cùng lưới như trên) và chấm test một lần;
 kết quả nằm ở `mask.levels["<mức>"].logistic_regression` và `.lightgbm_ranker`. Việc che áp dụng cho cả train lẫn đánh giá

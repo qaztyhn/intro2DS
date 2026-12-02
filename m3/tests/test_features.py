@@ -55,7 +55,7 @@ def test_arxiv_id_year_is_submission_year():
     assert arxiv_submission_year('0703.0001') is None
 
 
-def test_rule_year_uses_arxiv_id_when_reference_date_conflicts():
+def test_rule_year_preserves_valid_reference_date_despite_different_arxiv_year():
     bib = make_table('bibtex', [dict(arxiv_id=P, citation_key='k',
                                     title='GASOL: Gas Analysis and Optimization',
                                     authors=['Elvira Albert'], year=2020)])
@@ -65,9 +65,9 @@ def test_rule_year_uses_arxiv_id_when_reference_date_conflicts():
                                           ref_submission_date='2014-12-15')])
     row = build_pair_batch(arxiv_id=P, bibtex=bib, references=refs).pairs.to_pylist()[0]
     assert row['year_diff'] == 6  # The baseline model feature is unchanged.
-    assert row['auto_year_diff'] == 1
-    assert row['auto_ref_year_from_id'] is True
-    assert row['auto_author_signal'] == 'first'
+    assert row['auto_year_diff'] == 6
+    assert row['auto_ref_year_from_id'] is False
+    assert row['auto_author_signal'] is None
 
 
 def test_rule_id_survives_model_feature_mask():
@@ -206,7 +206,7 @@ def test_prepare_pairs(tmp_path, capsys):
                      "--expected-bibtex-sha256", ""])
     assert not (tmp_path / "unverified").exists()
     manifest = json.loads((cli_out / 'manifest.json').read_text())
-    assert manifest['rule'] == 'auto_rule_v6'
+    assert manifest['rule'] == 'auto_rule_v7'
     assert manifest['features'] == FEATURE_NAMES
     assert 'title_compact_similarity' in manifest['features']
     assert pq.read_table(out/'pairs.parquet').num_rows == 4

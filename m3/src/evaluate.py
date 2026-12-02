@@ -3,6 +3,7 @@
 Quy ước (khớp `contracts.evaluate_mrr_at_5`, nguồn chân lý):
 - Q = các entry CÓ NHÃN thuộc bài có partition `test`. Entry chưa gán nhãn không nằm trong Q.
 - Bộ lọc test được áp dụng TRƯỚC khi tra dòng dự đoán; `predictions` có thể chứa mọi partition.
+- Mọi publication có nhãn phải có partition; thiếu split là lỗi, không được âm thầm giảm Q.
 - Entry test có nhãn mà thiếu dòng dự đoán -> ValueError kèm khóa. Entry train/valid thiếu dòng -> bỏ qua.
 - Điểm entry = 1/rank nếu groundtruth nằm trong cand_1..cand_5, ngược lại 0.
 - `manual=None` -> các trường manual/auto của MrrResult là None và 0 (không suy ra từ label_source).
@@ -37,6 +38,8 @@ def per_entry_reciprocal_rank(*, predictions: pa.Table, labels: pa.Table, splits
     validate_table("predictions", predictions)
     pred = {(r["arxiv_id"], r["citation_key"]): r for r in predictions.to_pylist()}
     part = {r["arxiv_id"]: r["partition"] for r in splits.to_pylist()}
+    if missing := set(labels["arxiv_id"].to_pylist()) - part.keys():
+        raise ValueError(f"[splits] missing partition for labeled publications: {sorted(missing)}")
     rows = []
     for lab in labels.to_pylist():
         a, k = lab["arxiv_id"], lab["citation_key"]

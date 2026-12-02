@@ -435,7 +435,9 @@ def _features(e, r, ids, ref_id, rule_ids=None):
     a, b = e['title'], r['title']
     ya, yb = e['year'], r['year']
     id_year = arxiv_submission_year(ref_id)
-    use_id_year = id_year is not None and (yb is None or abs(yb-id_year) > 1)
+    # M1 Q&A STT 19 explicitly permits S2 publication_date here. It can differ
+    # from the arXiv submission year; use the ID only when no valid date exists.
+    use_id_year = id_year is not None and yb is None
     rule_year = id_year if use_id_year else yb
     ca, cb = e['count'], r['count']
     return {
