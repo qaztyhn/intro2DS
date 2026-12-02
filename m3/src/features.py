@@ -133,6 +133,12 @@ def _words(s: str) -> str:
 def _title_words(title: str | None) -> str:
     """Normalized title before publisher placeholders are treated as missing."""
     s = MARKUP_TAG.sub('', html.unescape(title or ''))
+    # Some BibTeX exporters concatenate a TeX control word with the next
+    # title word (or the possessive 's'), leaving bogus words after cleanup.
+    s = (s.replace(r'\textendash', '-')
+           .replace(r'\textquoterights', "'s")
+           .replace(r'\textquoteright', "'")
+           .replace(r'\rangle', '>'))
     s = _PREAMBLE.sub('', s)
     s = _TEX_COMMAND.sub(_greek_command, s)
     s = re.sub(r'\\ensuremath\b', '', s)
@@ -316,7 +322,7 @@ def _id_metadata_conflict(e, r):
 
 
 def _id_full_author_conflict(e, r):
-    """Veto a direct ID only when both sides give incompatible full personal names."""
+    """Veto a direct ID when full names conflict without strong initial evidence."""
     organization = re.compile(r'\b(?:collaboration|consortium|team|working group|institute|university|research|laboratory|lab)\b|\-AI$', re.I)
 
     def full_names(authors):
@@ -331,9 +337,16 @@ def _id_full_author_conflict(e, r):
 
     left = full_names(e['raw_authors'])
     right = full_names(r['raw_authors'])
-    return bool(left and right and not any(
-        _person_compatible(a, b) for a in left for b in right
-    ))
+    if not left or not right or any(_person_compatible(a, b) for a in left for b in right):
+        return False
+    # A reference may abbreviate its first author while listing unrelated
+    # coauthors in full. Do not let those coauthors veto a compatible first
+    # author when the title itself agrees. Two independent compatible names
+    # also outweigh a conflict among other full-name pairs.
+    if (e['auto_title'] and e['auto_title'] == r['auto_title']
+            and _strong_first_author_match(e['raw_authors'], r['raw_authors'])):
+        return False
+    return _auto_author_pair_count(e['raw_authors'], r['raw_authors']) < 2
 
 
 def _surname(name: str | None) -> str | None:
