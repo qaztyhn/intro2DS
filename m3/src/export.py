@@ -321,6 +321,9 @@ def check_dataset(output_dir, *, publication_ids, splits: pa.Table | None = None
         elif key in bib_keys:
             errors.append(f"[bibtex] duplicate key {key}")
         bib_keys.add(key)
+    # A split paper cannot disappear by losing both its bibliography and predictions.
+    if not preview and (without_entries := expected_partitions.keys() - {a for a, _ in bib_keys}):
+        errors.append(f"[splits] {len(without_entries)} bài thiếu BibTeX: {min(without_entries)}")
     refs: dict[str, set[str]] = {}
     for r in _rows(root, "references", ["arxiv_id", "ref_arxiv_id"]):
         candidates = refs.setdefault(r["arxiv_id"], set())

@@ -699,6 +699,32 @@ def test_checker_detects_entire_missing_split_publication(tmp_path, shard_size):
     assert any("thiếu 1 entry" in error and P2 in error and "q4" in error for error in report["errors"])
 
 
+@pytest.mark.parametrize("shard_size", [1, 100])
+def test_checker_rejects_split_publication_missing_bibtex_and_predictions(tmp_path, shard_size):
+    inputs = make_two_split_inputs()
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=shard_size)
+    original = check_dataset(root, publication_ids=ALL, splits=inputs.splits)
+    assert original["ok"]
+    # Remove both sources of entry keys for P2, keeping papers/references and
+    # P1's complete matching output. The original split must still require P2.
+    for name in ("bibtex", "predictions"):
+        for path in (root / "data" / name).glob("*.parquet"):
+            table = pq.read_table(path)
+            remaining = [r for r in table.to_pylist() if r["arxiv_id"] != P2]
+            if remaining:
+                pq.write_table(pa.Table.from_pylist(remaining, schema=table.schema), path)
+            else:
+                path.unlink()
+    report = check_dataset(root, publication_ids=ALL, splits=inputs.splits)
+    assert not report["ok"]
+    assert any("[splits]" in error and "thiếu BibTeX" in error and P2 in error for error in report["errors"])
+    assert report["row_counts"]["bibtex"] == report["row_counts"]["predictions"] == 3
+    for name in ("papers", "references"):
+        assert report["row_counts"][name] == original["row_counts"][name]
+    assert check_dataset(root, publication_ids=ALL, splits=inputs.splits, preview=True)["ok"]
+
+
 def test_official_checker_requires_independent_splits(tmp_path):
     inputs = make_inputs()
     root = tmp_path / "dataset"
