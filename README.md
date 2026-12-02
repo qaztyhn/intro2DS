@@ -165,16 +165,18 @@ M3 không có một CLI điều phối cả 7 stage: catalog dùng `inputs.prepa
    python -m m3.src.pipeline --stage export --member 24120058 --run-id final-r1 --config m3/configs/members.yaml --labeling-dir /data/label-run --model-dir /data/model-run
    ```
 
-### Quyết định theo Q&A của thầy
+   Nếu trong splits có paper có query nhưng không có dòng pairs nào (0 ứng viên), `run_tv3` cần thêm bản `references.parquet` nguyên gốc của catalog (cùng snapshot) trong thư mục đầu vào để kiểm tra ma trận ứng viên. Lượt chạy hoàn chỉnh thường không gặp, vì quota đã loại paper manual không đủ cặp và paper auto phải có ứng viên.
 
-- **STT 1.** Mỗi thành viên gán nhãn manual cho 5 paper trong dải được giao.
-- **STT 4, câu 1–2.** Entry không có reference đúng không có hàng nhãn và không vào mẫu số |Q| của MRR. Áp dụng giải đáp này cho câu “all-negative row” còn trên đề web.
-- **STT 4, câu 3.** Mỗi thành viên đóng góp một paper manual và một paper auto cho test, và một paper mỗi pool cho valid. Gộp các paper của cả nhóm trong từng partition.
-- **STT 2, 5, 9.** Mỗi thành viên nộp dataset Hugging Face riêng trong dải ID được giao. Cột partition lấy từ split chung.
-- **STT 6.** Hạn Hugging Face là hạn nộp link dataset. Nhóm được cập nhật nội dung dataset đến hạn nộp poster.
-- **STT 7.** Thí nghiệm che ID là kết quả phụ.
-- **STT 8.** Bảng `predictions` được phép chứa mọi entry hoặc chỉ các entry có nhãn. Ưu tiên chọn paper có nhiều entry match. Thầy không yêu cầu số entry match tối thiểu cho mỗi paper auto.
-- **STT 11.** Được phép mở rộng tập ứng viên. Trạng thái hiện tại: **CHƯA triển khai**. Pipeline chỉ xếp hạng trong danh sách references của từng paper.
+### Những điểm đề chưa rõ và cách nhóm diễn giải (tham khảo Q&A của thầy)
+
+Q&A là giải đáp cho câu hỏi của các nhóm, dùng để tham khảo chứ không phải yêu cầu bắt buộc bổ sung. Nhóm tham khảo khi đề chưa rõ và ghi rõ những lựa chọn riêng; các căn cứ STT dưới đây là cách nhóm ghi nhận nội dung Q&A, không phải trích dẫn nguyên văn.
+
+- **STT 1.** Đề ghi “at least 5 publications” và quy định số publication theo từng thành viên → Nhóm chọn gán tay 5 paper cho mỗi thành viên (code cho phép nhiều hơn) → Tham khảo STT 1.
+- **STT 4, câu 1–2.** Đề vừa ghi “Unlabeled entries simply carry no rows”, vừa ghi “an entirely no-valued row” cho entry không có reference đúng → Nhóm chọn không tạo hàng nhãn cho entry không có reference đúng và không đưa entry đó vào |Q| → Tham khảo STT 4, câu 1–2; đây là cách diễn giải của nhóm, không phải cách biểu diễn all-negative row trong đề.
+- **STT 4, câu 3.** Đề ghi mỗi tập test/valid gồm “1 publication from the manually labeled set and 1 from the automatically matched set” → Nhóm chọn mỗi thành viên góp một paper mỗi pool vào mỗi tập, rồi gộp thành split chung → Tham khảo STT 4, câu 3.
+- **STT 8.** Đề ghi “one row per BibTeX entry” → Nhóm mặc định xuất mọi entry thuộc split (`all_entries`), dù có thể chạy với `labeled_only` để chỉ giữ entry có nhãn → Tham khảo STT 8 về hai phạm vi predictions.
+- **STT 2, 5, 9, 6.** Đề yêu cầu công bố dataset trên Hugging Face và nộp link → Nhóm chọn mỗi thành viên một dataset riêng, cột partition lấy từ split chung; nộp link đúng hạn và cập nhật nội dung đến hạn poster → Tham khảo STT 2, 5, 9 về dataset thành viên và STT 6 về hạn cập nhật.
+- **STT 7.** Đề yêu cầu phân tích kết quả nhưng không quy định cách che tín hiệu ID → Nhóm tự thiết kế thí nghiệm che ID như kết quả phụ → Tham khảo STT 7.
 
 ### Nguồn gốc nhãn
 

@@ -113,7 +113,7 @@ nhãn tự động. Nhãn gán tay được giữ nguyên.
 - Cột bool ép sang float; null giữ là NaN (SimpleImputer median với LR, LightGBM xử lý NaN sẵn). Cột **toàn null trên tập
   train** bị bỏ và ghi vào `features_dropped_all_null`.
 - **Khoảng tin cậy 95%**: `ci95` bootstrap **theo paper**, lấy trung bình theo entry sau khi lấy mẫu. Dưới hai paper thì trả null kèm lý do. `ci95_entry` lấy mẫu theo entry (1000 lần, `numpy.random.default_rng(seed)`, percentile 2.5/97.5).
-- Sổ manual dựng từ `labels` (bài có `label_source == "manual"`).
+- Sổ manual dựng từ `labels` (bài có `label_source == "manual"`). Vì vậy, các tỷ lệ theo pool (manual/auto) trong `experiments.json` được suy ra từ bảng nhãn; paper đã đăng ký manual nhưng chưa có nhãn nào bị tính vào nhóm auto ở phần thống kê theo pool. Điều này chỉ ảnh hưởng thống kê, không ảnh hưởng MRR vì paper đó không có entry trong Q.
 
 ## 3. Các thí nghiệm trong `experiments.json`
 
@@ -132,7 +132,7 @@ nhãn tự động. Nhãn gán tay được giữ nguyên.
   khoảng trắng. Cột này giúp model so khớp từ bị tách bởi xuống dòng quanh MathML và nhận giá trị null
   khi một phía thiếu tiêu đề. Baseline tiêu đề vẫn dùng `title_similarity`.
 - **Nhóm đặc trưng (ablation, kiểm tra che).** Suy từ tên cột, ánh xạ cột → nhóm ghi trong `ablation.feature_groups`:
-  chứa `title` → `title`; `author` → `author`; `year` → `year`; `arxiv_id`/`doi`/`url` → `id`; còn lại → `other`. Cột mới do TV1
+  các cột tiêu đề cơ bản → `title_base`, các cột tương đối theo ứng viên → `title_relative`, các cột title còn lại → `title_fuzzy`; `author` → `author`; `year` → `year`; `arxiv_id`/`doi`/`url` → `id`; còn lại → `other`. Cột mới do TV1
   thêm tự rơi vào một nhóm. Chỉ nhóm có cột được dùng mới được ablate; nếu bỏ nhóm mà không còn đặc trưng nào thì ghi `skipped`
   kèm lý do.
 - **Mốc ngẫu nhiên.** Mỗi entry: `(1/n)·Σ_{k=1..min(5,n)} 1/k`, với n = số ứng viên của entry (entry 0 ứng viên = 0), rồi lấy

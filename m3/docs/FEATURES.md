@@ -28,7 +28,7 @@ Mỗi dòng ứng với một entry BibTeX và một reference của cùng paper
 | Relative | `title_compact_gap_best` | Max compact − compact dòng, đo khoảng cách sau khi bỏ khoảng trắng | 0,9 − 0,8 → 0,1 | Compact dòng null |
 | Other | `candidate_count` | Số reference ứng viên của paper sau khử trùng ID, thể hiện kích thước tập xếp hạng | 3 reference → 3 trên mỗi dòng | Không trên dòng đã sinh |
 
-Trong ablation, mọi đặc trưng tương đối có tên chứa `title` thuộc nhóm title. Các cột `auto_*` dành cho chẩn đoán luật gán nhãn. Một số được tính từ ID trước khi che nên có thể tiết lộ đáp án. Ranker loại toàn bộ tiền tố này.
+Trong ablation, các đặc trưng tương đối của tiêu đề thuộc nhóm `title_relative`. Các cột `auto_*` dành cho chẩn đoán luật gán nhãn. Một số được tính từ ID trước khi che nên có thể tiết lộ đáp án. Ranker loại toàn bộ tiền tố này.
 
 ## Thống kê cho poster
 
