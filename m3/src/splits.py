@@ -1,12 +1,15 @@
 """Deterministic publication-level splits, balanced by member and registry pool."""
 
 import random
+from collections import Counter
 
 import pyarrow as pa
 
 from .contracts import (
     make_table,
+    MIN_AUTO_EVAL_LABELS,
     validate_registry,
+    validate_min_auto_labels,
     validate_splits,
     validate_split_design,
 )
@@ -21,9 +24,11 @@ def split_publications(
     valid_per_pool_per_member=1,
     test_per_pool_per_member=1,
     seed=2026,
+    min_auto_labels=MIN_AUTO_EVAL_LABELS,
     manual_publications,
     auto_publications,
 ):
+    validate_min_auto_labels(min_auto_labels)
     assignments = canonical_table("assignments", owners)
     manual = canonical_table("manual_publications", manual_publications)
     auto = canonical_table("auto_publications", auto_publications)
@@ -45,7 +50,7 @@ def split_publications(
                 )
         tables.append(table)
     labels = pa.concat_tables(tables)
-    labeled = set(labels["arxiv_id"].to_pylist())
+    label_counts = Counter(labels["arxiv_id"].to_pylist())
     quotas = (test_per_pool_per_member, valid_per_pool_per_member)
     if any(type(q) is not int or q < 0 for q in quotas):
         raise ValueError("[splits] quotas must be nonnegative integers")
@@ -57,12 +62,14 @@ def split_publications(
             papers = sorted(
                 r["arxiv_id"] for r in registry.to_pylist() if r["member_id"] == member
             )
-            eligible = sorted(set(papers) & labeled)
+            minimum = min_auto_labels if source == "auto" else 1
+            eligible = [a for a in papers if label_counts[a] >= minimum]
             required = sum(quotas)
             if len(eligible) < required:
-                raise ValueError(
-                    f"[splits] {member}/{source}: need {required} labeled papers, got {len(eligible)}"
-                )
+                raise ValueError(f"[splits] {member}/{source}: need {required} labeled papers "
+                                 f"with >= {minimum} labels each, got {len(eligible)}, "
+                                 f"missing {required - len(eligible)}; "
+                                 f"label_counts={[(a, label_counts[a]) for a in papers]}")
             rng.shuffle(eligible)
             partitions.update({a: "train" for a in papers})
             stop = test_per_pool_per_member
@@ -71,7 +78,7 @@ def split_publications(
     result = make_table(
         "splits", [dict(arxiv_id=a, partition=p) for a, p in sorted(partitions.items())]
     )
-    validate_splits(result, labels, manual, auto)
+    validate_splits(result, labels, manual, auto, min_auto_labels=min_auto_labels)
     validate_split_design(
         result,
         manual,

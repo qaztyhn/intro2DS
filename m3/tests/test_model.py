@@ -8,7 +8,18 @@ import pytest
 
 from m3.src.contracts import SCHEMAS, make_table, validate_pairs, validate_table
 from m3.src.evaluate import evaluate_mrr_at_5
-from m3.src.model import FORBIDDEN_FEATURES, fit_ranker, predict_top5
+from m3.src.model import FORBIDDEN_FEATURES, _candidate_features, fit_ranker, predict_top5
+
+
+def test_auto_rule_diagnostics_are_not_model_features():
+    pairs = make_table('pairs', [dict(arxiv_id='2507.00001', citation_key='k',
+                                     ref_arxiv_id='2301.00001', title_similarity=1.0)])
+    pairs = pairs.append_column('auto_id_match', pa.array([True]))
+    selected, _, excluded = _candidate_features(pairs, None)
+    assert 'auto_id_match' not in selected
+    assert 'auto_id_match' in excluded
+    with pytest.raises(ValueError, match='auto_id_match'):
+        _candidate_features(pairs, ['auto_id_match'])
 
 M = "24120058"
 
@@ -290,6 +301,19 @@ def test_explicit_features_subset_used_in_given_order():
     model = fit(d, features=["year_diff", "title_similarity"])
     assert model.features_used_ == ["year_diff", "title_similarity"]
     assert model.named_steps["clf"].coef_.shape == (1, 2)
+
+
+def test_rule_diagnostics_excluded_by_default_and_rejected_if_explicit():
+    d = make_synth()
+    diagnostics = ["auto_id_conflict", "auto_multiple_ids", "auto_title_exact_match"]
+    for column in diagnostics:
+        d["pairs"] = d["pairs"].append_column(column, pa.array([False] * d["pairs"].num_rows))
+    model = fit(d, features=None)
+    assert not any(c.startswith("auto_") for c in model.features_used_)
+    assert model.features_excluded_rule_ == diagnostics
+    assert set(diagnostics).isdisjoint(model.features_skipped_nonnumeric_)
+    with pytest.raises(ValueError, match="rò rỉ tín hiệu ID chưa che.*auto_id_conflict"):
+        fit(d, features=["title_similarity", "auto_id_conflict"])
 
 
 @pytest.mark.parametrize("bad", sorted(FORBIDDEN_FEATURES))

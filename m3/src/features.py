@@ -2,16 +2,16 @@
 from __future__ import annotations
 
 import csv
-import hashlib
-import json
+import html
 import logging
 import math
 import re
 import tempfile
 import unicodedata
 from functools import lru_cache
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import pyarrow as pa
@@ -22,8 +22,20 @@ from rapidfuzz import fuzz
 from .contracts import (MaskConfig, SCHEMAS, make_table, normalize_arxiv_id,
                         validate_pairs, validate_table)
 
+from .masking import is_masked, validate_mask_config
+from .reference_dedup import merge_reference_rows
+
 LOG = logging.getLogger(__name__)
 EXTRA_FEATURES = [
+    pa.field('title_token_set_similarity', pa.float64()),
+    pa.field('title_partial_similarity', pa.float64()),
+    pa.field('title_similarity_rank', pa.int32()),
+    pa.field('title_similarity_gap_best', pa.float64()),
+    pa.field('title_similarity_margin', pa.float64()),
+    pa.field('title_similarity_z', pa.float64()),
+    pa.field('title_compact_gap_best', pa.float64()),
+    pa.field('candidate_count', pa.int32()),
+    pa.field('title_compact_similarity', pa.float64()),
     pa.field('title_exact_match', pa.bool_()),
     pa.field('title_token_jaccard', pa.float64()),
     pa.field('title_char_ngram_similarity', pa.float64()),
@@ -38,9 +50,17 @@ EXTRA_FEATURES = [
 RULE_FEATURES = [pa.field('auto_author_signal', pa.string()),
                  pa.field('auto_title_exact_match', pa.bool_()),
                  pa.field('auto_id_conflict', pa.bool_()),
-                 pa.field('auto_multiple_ids', pa.bool_())]
+                 pa.field('auto_multiple_ids', pa.bool_()),
+                 pa.field('auto_id_match', pa.bool_()),
+                 pa.field('auto_id_metadata_conflict', pa.bool_()),
+                 pa.field('auto_id_full_author_conflict', pa.bool_()),
+                 pa.field('auto_year_diff', pa.int32()),
+                 pa.field('auto_ref_year_from_id', pa.bool_()),
+                 pa.field('auto_entry_year_missing', pa.bool_()),
+                 pa.field('auto_author_pair_count', pa.int32()),
+                 pa.field('auto_first_author_compatible', pa.bool_())]
 PAIR_SCHEMA = pa.schema(list(SCHEMAS['pairs']) + EXTRA_FEATURES + RULE_FEATURES)
-# Rule diagnostics are categorical and must not enter the numeric ranker.
+# Rule diagnostics are for labeling only and must not enter the ranker.
 FEATURE_NAMES = [field.name for field in list(SCHEMAS['pairs'])[3:] + EXTRA_FEATURES]
 
 
@@ -58,9 +78,39 @@ _ACCENTS = {'\'': '\u0301', '`': '\u0300', '"': '\u0308', '^': '\u0302',
 _ACCENT_RE = re.compile(r"\\(['`\"^~=.]|[cvuHrkbd](?![A-Za-z]))\s*\{?([A-Za-z])\}?")
 _LATEX_LETTERS = {'ae': 'ae', 'AE': 'AE', 'oe': 'oe', 'OE': 'OE', 'ss': 'ss',
                   'o': 'o', 'O': 'O', 'l': 'l', 'L': 'L', 'i': 'i', 'j': 'j'}
-_FORMAT_RE = re.compile(r'\\(?:textbf|textit|texttt|textsc|emph|mathrm|mathbf|mathit|operatorname|protect|bfseries|itshape)\b')
-_GREEK = {'delta': 'delta', 'lambda': 'lambda', 'alpha': 'alpha',
-          'beta': 'beta', 'gamma': 'gamma', 'theta': 'theta', 'mu': 'mu'}
+_FORMAT_RE = re.compile(r'\\(?:textbf|textit|texttt|textsc|emph|mathrm|mathbf|mathit|operatorname|protect|bfseries|itshape|mathcal|mathbb|mathsf|mathfrak|mathscr|boldsymbol|textrm|textsf|textnormal|text|rm|bf|it|cal)\b')
+MARKUP_TAG = re.compile(r'</?(?:mml:[\w.-]+|math|i|b|em|strong|sub|sup|sc|scp|span|inf|italic|bold|tex-math)(?:\s[^>]*)?/?>', re.I)
+PREAMBLE_COMMAND = re.compile(r'\\(?:documentclass|usepackage)\b')
+_PREAMBLE = re.compile(PREAMBLE_COMMAND.pattern + r'\s*(?:\[[^\]]*\]\s*)?\{[^{}]*\}'
+                       r'|\\(?:begin|end)\s*\{document\}')
+_MATH = re.compile(r'(?<!\\)\$((?:\\.|[^$\\])*)(?<!\\)\$', re.DOTALL)
+# Extend with verified publisher placeholders in normalized form.
+PLACEHOLDER_TITLES = frozenset({'oup accepted manuscript'})
+
+# Unicode forms and TeX control words share a canonical spelling.
+_GREEK = {}
+for _forms, _name, *_aliases in (
+    ('α', 'alpha'), ('β', 'beta'), ('γ', 'gamma'), ('δ', 'delta'),
+    ('εϵ', 'epsilon', 'varepsilon'), ('ζ', 'zeta'), ('η', 'eta'),
+    ('θϑ', 'theta', 'vartheta'), ('ι', 'iota'), ('κϰ', 'kappa', 'varkappa'),
+    ('λ', 'lambda'), ('μ', 'mu'), ('ν', 'nu'), ('ξ', 'xi'), ('ο', 'omicron'),
+    ('πϖ', 'pi', 'varpi'), ('ρϱ', 'rho', 'varrho'), ('σς', 'sigma', 'varsigma'),
+    ('τ', 'tau'), ('υ', 'upsilon'), ('φϕ', 'phi', 'varphi'), ('χ', 'chi'),
+    ('ψ', 'psi'), ('ω', 'omega'),
+):
+    _GREEK.update(dict.fromkeys((*_forms, _name, *_aliases), _name))
+
+_TEX_COMMAND = re.compile(r'(\\ensuremath\s*)?\\([A-Za-z]+)(\s*)')
+
+
+def _greek_command(match):
+    name = _GREEK.get(match[2].lower())
+    if name is None:
+        return match[0]
+    # A bare control word consumes its delimiter. For an unbraced
+    # \ensuremath argument the following space belongs to the outer title.
+    return name + (match[3] if match[1] else '')
+
 
 
 def _plain(value: str | None) -> str:
@@ -75,35 +125,55 @@ def _plain(value: str | None) -> str:
     return ''.join(c for c in s if not unicodedata.combining(c))
 
 
-def normalize_title(title: str | None) -> str:
-    s = _plain(title)
-    # Braces group text; removing them preserves a word split by TeX grouping.
+def _words(s: str) -> str:
     s = s.replace('{', '').replace('}', '')
     return ' '.join(''.join(c if c.isalnum() else ' ' for c in s).split())
 
 
+def _title_words(title: str | None) -> str:
+    """Normalized title before publisher placeholders are treated as missing."""
+    s = MARKUP_TAG.sub('', html.unescape(title or ''))
+    s = _PREAMBLE.sub('', s)
+    s = _TEX_COMMAND.sub(_greek_command, s)
+    s = re.sub(r'\\ensuremath\b', '', s)
+    s = _MATH.sub(lambda m: re.sub(r'[_^{}\s]', '', _plain(m[1])), s)
+    # Fold again after compatibility decomposition (e.g. mathematical capitals).
+    s = _plain(s).casefold()
+    return _words(''.join(_GREEK.get(c, c) for c in s))
+
+
+def normalize_title(title: str | None) -> str:
+    """Normalize model and labeling titles, treating placeholders as missing."""
+    words = _title_words(title)
+    return '' if words in PLACEHOLDER_TITLES else words
+
+
 def normalize_auto_title(title: str | None) -> str:
-    """Additional math normalization for the automatic rule only."""
-    s = title or ''
-    s = re.sub(r'\\ensuremath\s*\{?\s*\\([A-Za-z]+)\}?',
-               lambda m: _GREEK.get(m[1].lower(), m[0]), s)
-    s = re.sub(r'\\([A-Za-z]+)\b',
-               lambda m: _GREEK.get(m[1].lower(), m[0]), s)
-    s = s.translate(str.maketrans({'δ': 'delta', 'Δ': 'delta',
-                                   'λ': 'lambda', 'Λ': 'lambda',
-                                   'α': 'alpha', 'β': 'beta', 'γ': 'gamma',
-                                   'θ': 'theta', 'μ': 'mu'}))
-    return normalize_title(s)
+    """Compatibility alias for the shared title normalizer."""
+    return normalize_title(title)
 
 
 def normalize_author(name: str | None) -> str:
-    return normalize_title(name)
+    return _words(_plain(name))
+
+
+def _rule_authors(authors):
+    """Repair a narrow M2 citation fragment without changing model features."""
+    names = list(authors or [])
+    if len(names) == 2 and re.fullmatch(r"[A-Za-z][A-Za-z'-]+", names[0].strip()):
+        initials = re.fullmatch(r'\s*((?:[A-Za-z]\.\s*){1,4})\(\s*(?:19|20)\d{2}\s*\)\s*', names[1])
+        if initials:
+            return [f'{initials[1].strip()} {names[0].strip()}']
+    return names
 
 
 @lru_cache(maxsize=16384)
 def _person_parts(name):
     """Return surname and available given-name tokens; never infer a full name from a surname."""
     raw = re.sub(r'\bet\s*al\.?\b|\betal\.?\b', '', name or '', flags=re.I).strip(' ,.')
+    # Some reference lists attach a collaboration name before a personal author.
+    raw = re.sub(r'^(?:the\s+)?(?:[A-Za-z][\w-]*\s+){1,5}collaboration\s+(?=[A-Za-z]\.)',
+                 '', raw, flags=re.I)
     shortened = bool(re.search(r'\bet\s*al\b|\betal\b', name or '', re.I))
     if ',' in raw:
         family, given = raw.split(',', 1)
@@ -133,8 +203,15 @@ def _person_compatible(left, right):
             return a[2]  # surname alone is evidence only with explicit et al.
         if not b[1]:
             return b[2]
-        if given[0] == b[1][0] or (given[0][0] == b[1][0][0]
-                                    and (len(given[0]) == 1 or len(b[1][0]) == 1)):
+        joined_compound = (
+            ((len(given) == 1 and len(b[1]) > 1)
+             or (len(b[1]) == 1 and len(given) > 1))
+            and all(len(token) > 1 for token in (*given, *b[1]))
+            and ''.join(given) == ''.join(b[1])
+        )
+        if (given[0] == b[1][0] or joined_compound
+                or (given[0][0] == b[1][0][0]
+                    and (len(given[0]) == 1 or len(b[1][0]) == 1))):
             return True
     return False
 
@@ -151,13 +228,112 @@ def _auto_author_signal(left, right):
     if any(re.search(r'\bet\s*al\b', name, re.I) for name in left):
         if any(_person_compatible(name, ref) for name in left for ref in right):
             return 'etal'
-    matched = set()
-    for name in left:
-        for i, ref in enumerate(right):
-            if i not in matched and _person_compatible(name, ref):
-                matched.add(i)
-                break
-    return 'coauthors' if len(matched) >= 2 else None
+    return 'coauthors' if _compatible_pair_count(left, right, limit=2) >= 2 else None
+
+
+def _compatible_pair_count(left, right, *, limit=None):
+    """Maximum one-to-one matching, optionally stopping once a threshold is met."""
+    left_match, right_match = {}, {}
+    for start in range(len(left)):
+        queue = deque([start])
+        parent = {}
+        free = None
+        while queue and free is None:
+            i = queue.popleft()
+            for j, ref in enumerate(right):
+                if j in parent or not _person_compatible(left[i], ref):
+                    continue
+                parent[j] = i
+                if j not in right_match:
+                    free = j
+                    break
+                queue.append(right_match[j])
+
+        # Flip the alternating path backwards from the free reference.
+        while free is not None:
+            i = parent[free]
+            previous = left_match.get(i)
+            left_match[i] = free
+            right_match[free] = i
+            free = previous
+        if len(left_match) == limit or len(left_match) == len(right):
+            break
+    return len(left_match)
+
+
+def _auto_author_pair_count(left, right):
+    """Count compatible personal names with given names on both sides."""
+    def personal_names(authors):
+        names = []
+        for name in authors or []:
+            parts = _person_parts(name)
+            if (parts and parts[1] and not parts[2]
+                    and not re.search(r'\b(?:collaboration|consortium|team|working group)\b', name, re.I)):
+                names.append(name)
+        return names
+
+    return _compatible_pair_count(personal_names(left), personal_names(right))
+
+
+def _strong_first_author_match(left, right):
+    if not left or not right:
+        return False
+    a, b = left[0], right[0]
+    if (re.search(r'\b(?:collaboration|consortium|team|working group)\b', a, re.I)
+            or re.search(r'\b(?:collaboration|consortium|team|working group)\b', b, re.I)):
+        return False
+    pa, pb = _person_parts(a), _person_parts(b)
+    return bool(pa and pb and pa[1] and pb[1] and not pa[2] and not pb[2]
+                and _person_compatible(a, b))
+
+
+def arxiv_submission_year(ref_id: str) -> int | None:
+    """Year encoded in an arXiv ID; this is not necessarily publication year."""
+    modern = re.fullmatch(r'(\d{2})(0[1-9]|1[0-2])\.\d{4,5}', ref_id)
+    if modern:
+        yy = int(modern[1])
+        return 2000 + yy if yy > 7 or (yy == 7 and int(modern[2]) >= 4) else None
+    legacy = re.fullmatch(r'[^/]+/(\d{2})(0[1-9]|1[0-2])\d{3,4}', ref_id)
+    if legacy:
+        yy = int(legacy[1])
+        return 1900 + yy if yy >= 91 else 2000 + yy
+    return None
+
+
+def _id_metadata_conflict(e, r):
+    """Flag only an unrelated title together with incompatible full personal names."""
+    title_a, title_b = e['auto_title'], r['auto_title']
+    if not title_a or not title_b or fuzz.ratio(title_a, title_b) >= 50:
+        return False
+    organization = re.compile(r'\b(?:collaboration|consortium|team|working group)\b', re.I)
+    left = [name for name in e['raw_authors']
+            if not organization.search(name) and (_person_parts(name) or (None, ()))[1]]
+    right = [name for name in r['raw_authors']
+             if not organization.search(name) and (_person_parts(name) or (None, ()))[1]]
+    return bool(left and right and not any(
+        _person_compatible(a, b) for a in left for b in right
+    ))
+
+
+def _id_full_author_conflict(e, r):
+    """Veto a direct ID only when both sides give incompatible full personal names."""
+    organization = re.compile(r'\b(?:collaboration|consortium|team|working group|institute|university|research|laboratory|lab)\b|\-AI$', re.I)
+
+    def full_names(authors):
+        result = []
+        for name in authors:
+            person = _person_parts(name)
+            if (person and not person[2] and person[1]
+                    and len(person[1][0]) > 1 and len(person[0]) > 1
+                    and not organization.search(name)):
+                result.append(name)
+        return result
+
+    left = full_names(e['raw_authors'])
+    right = full_names(r['raw_authors'])
+    return bool(left and right and not any(
+        _person_compatible(a, b) for a in left for b in right
+    ))
 
 
 def _surname(name: str | None) -> str | None:
@@ -183,8 +359,17 @@ def get_first_author_surname(authors: list[str] | None) -> str | None:
 def extract_year(date: str | None) -> int | None:
     if not date:
         return None
-    m = re.fullmatch(r'\s*(\d{4})(?:-\d{2}-\d{2}(?:[T ].*)?)?\s*', date)
-    return _valid_year(int(m[1])) if m else None
+    value = date.strip()
+    if re.fullmatch(r'\d{4}', value):
+        return _valid_year(int(value))
+    if re.fullmatch(r'\d{4}-\d{2}', value):
+        value += '-01'
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}(?:[T ].+)?', value):
+        return None
+    try:
+        return _valid_year(datetime.fromisoformat(value).year)
+    except ValueError:
+        return None
 
 
 def _valid_year(year):
@@ -193,7 +378,12 @@ def _valid_year(year):
 
 # Only explicit arXiv contexts are accepted; no guessing from arbitrary numbers.
 _ID = r'(?:\d{4}\.\d{4,5}|[a-z]+(?:-[a-z]+)*(?:\.[A-Za-z]{2})?/\d{7})(?:v\d+)?'
-_ID_RE = re.compile(r'(?:arxiv\s*:\s*|arxiv\.org/(?:abs|pdf)/|10\.48550/arxiv\.)(' + _ID + r')(?![\w/])', re.I)
+_ID_RE = re.compile(
+    r'(?:(?<![\w-])arxiv\s*:\s*|(?<![\w./-])(?:https?://)?(?:(?:[\w-]+\.)*arxiv\.org/(?:abs|pdf|html)|ar5iv\.org/(?:abs|html))/'
+    r'|(?<![\w.])10\.48550/arxiv\.)(' + _ID + r')(?![\w/])', re.I)
+
+
+_CORR_RE = re.compile(r'\bCoRR\s+abs/(' + _ID + r')(?![\w/])', re.I)
 
 
 def extract_entry_arxiv_ids(entry: dict, *, masked_fields=()) -> set[str]:
@@ -210,33 +400,13 @@ def extract_entry_arxiv_ids(entry: dict, *, masked_fields=()) -> set[str]:
         direct = normalize_arxiv_id(text) if field == 'url' else None
         if direct:
             result.add(direct)
-        for match in _ID_RE.finditer(text):
-            candidate = normalize_arxiv_id(match[1])
-            if candidate:
-                result.add(candidate)
+        patterns = (_ID_RE, _CORR_RE) if field == 'journal' else (_ID_RE,)
+        for pattern in patterns:
+            for match in pattern.finditer(text):
+                candidate = normalize_arxiv_id(match[1])
+                if candidate:
+                    result.add(candidate)
     return result
-
-
-def _check_mask(mask):
-    if mask is None:
-        return
-    if not isinstance(mask, MaskConfig):
-        raise TypeError('mask must be contracts.MaskConfig or None')
-    if not math.isfinite(mask.fraction) or not 0 <= mask.fraction <= 1:
-        raise ValueError('mask.fraction must be within [0, 1]')
-    if set(mask.fields) - {'url', 'doi', 'arxiv_id'}:
-        raise ValueError('unsupported mask fields')
-
-
-def is_masked(arxiv_id: str, citation_key: str, mask: MaskConfig | None) -> bool:
-    if mask is None:
-        return False
-    _check_mask(mask)
-    # JSON encoding avoids ambiguous concatenations of key components.
-    payload = json.dumps([arxiv_id, citation_key, mask.seed], ensure_ascii=False,
-                         separators=(',', ':')).encode('utf-8')
-    value = int.from_bytes(hashlib.sha256(payload).digest()[:8], 'big')
-    return value < int(mask.fraction * (1 << 64))
 
 
 def _trigrams(text):
@@ -254,7 +424,8 @@ def _same(a, b):
 def _prepared(title, authors, year):
     t = normalize_title(title)
     names = [_surname(a) for a in (authors or [])]
-    return {'title': t, 'auto_title': normalize_auto_title(title), 'raw_authors': authors or [], 'tokens': frozenset(t.split()), 'grams': _trigrams(t),
+    return {'title': t, 'compact': t.replace(' ', ''), 'auto_title': normalize_auto_title(title),
+            'raw_authors': _rule_authors(authors), 'tokens': frozenset(t.split()), 'grams': _trigrams(t),
             'first': names[0] if names else None, 'last': names[-1] if names else None,
             'authors': frozenset(n for n in names if n),
             'count': len(names) if names and all(names) else None, 'year': year}
@@ -263,8 +434,16 @@ def _prepared(title, authors, year):
 def _features(e, r, ids, ref_id, rule_ids=None):
     a, b = e['title'], r['title']
     ya, yb = e['year'], r['year']
+    id_year = arxiv_submission_year(ref_id)
+    # M1 Q&A STT 19 explicitly permits S2 publication_date here. It can differ
+    # from the arXiv submission year; use the ID only when no valid date exists.
+    use_id_year = id_year is not None and yb is None
+    rule_year = id_year if use_id_year else yb
     ca, cb = e['count'], r['count']
     return {
+        'title_token_set_similarity': fuzz.token_set_ratio(a, b) / 100 if a and b else None,
+        'title_partial_similarity': fuzz.partial_ratio(a, b) / 100 if a and b else None,
+        'title_compact_similarity': fuzz.ratio(e['compact'], r['compact']) / 100 if a and b else None,
         'title_similarity': fuzz.ratio(a, b) / 100 if a and b else None,
         'first_author_match': _same(e['first'], r['first']),
         'year_diff': abs(ya-yb) if ya is not None and yb is not None else None,
@@ -281,13 +460,45 @@ def _features(e, r, ids, ref_id, rule_ids=None):
         'year_missing': ya is None or yb is None,
         'auto_author_signal': _auto_author_signal(e['raw_authors'], r['raw_authors'])
                               if e['auto_title'] and e['auto_title'] == r['auto_title']
-                              and (ya is None or yb is None or abs(ya-yb) <= 2)
+                              and (ya is None or rule_year is None or abs(ya-rule_year) <= 2)
                               else None,
-        'auto_title_exact_match': (e['auto_title'] == r['auto_title'])
-                                  if e['auto_title'] and r['auto_title'] else None,
+        'auto_title_exact_match': a == b if a and b else None,
         'auto_id_conflict': bool(rule_ids and ref_id not in rule_ids),
         'auto_multiple_ids': len(rule_ids or ()) > 1,
+        'auto_id_match': ref_id in (rule_ids or ()),
+        'auto_id_metadata_conflict': _id_metadata_conflict(e, r),
+        'auto_id_full_author_conflict': (_id_full_author_conflict(e, r)
+                                         if ref_id in (rule_ids or ()) else False),
+        'auto_year_diff': abs(ya-rule_year) if ya is not None and rule_year is not None else None,
+        'auto_ref_year_from_id': use_id_year,
+        'auto_entry_year_missing': ya is None,
+        'auto_author_pair_count': _auto_author_pair_count(e['raw_authors'], r['raw_authors']),
+        'auto_first_author_compatible': _strong_first_author_match(
+            e['raw_authors'], r['raw_authors']),
     }
+
+
+def _relative_titles(rows):
+    scores = sorted((r['title_similarity'] for r in rows if r['title_similarity'] is not None), reverse=True)
+    ranks = {}
+    for index, score in enumerate(scores, 1):
+        ranks.setdefault(score, index)
+    compact_best = max((r['title_compact_similarity'] for r in rows
+                        if r['title_compact_similarity'] is not None), default=None)
+    if len(ranks) > 1:
+        mean = math.fsum(scores) / len(scores)
+        std = math.sqrt(math.fsum((v - mean) ** 2 for v in scores) / len(scores))
+    for row in rows:
+        score, compact = row['title_similarity'], row['title_compact_similarity']
+        row['candidate_count'] = len(rows)
+        row['title_similarity_rank'] = ranks.get(score)
+        row['title_similarity_gap_best'] = scores[0] - score if score is not None else None
+        row['title_compact_gap_best'] = compact_best - compact if compact is not None else None
+        row['title_similarity_margin'] = None
+        if score is not None and len(scores) > 1:
+            # Only the leader margin adds information beyond gap_best.
+            row['title_similarity_margin'] = max(0.0, score - scores[1]) if score == scores[0] else 0.0
+        row['title_similarity_z'] = (score - mean) / std if score is not None and len(ranks) > 1 else None
 
 
 def _id(raw, where):
@@ -320,30 +531,13 @@ def _canonical_rows(table, name, paper):
 
 
 def _dedup_refs(rows):
-    def present(v):
-        if isinstance(v, str):
-            return bool(v.strip())
-        if isinstance(v, list):
-            return any(present(x) for x in v)
-        return v is not None
-    fields = SCHEMAS['references'].names[2:]
-    kept = {}
-    for row in rows:
-        key = row['ref_arxiv_id']
-        old = kept.get(key)
-        if old is not None:
-            if any(present(old[f]) and present(row[f]) and old[f] != row[f] for f in fields):
-                LOG.warning('[references] conflicting metadata: %s/%s', row['arxiv_id'], key)
-            if sum(present(row[f]) for f in fields) <= sum(present(old[f]) for f in fields):
-                continue
-        kept[key] = row
-    return [kept[k] for k in sorted(kept)]
+    return merge_reference_rows(rows, logger=LOG)
 
 
 def build_pair_batch(*, arxiv_id, bibtex, references, mask: MaskConfig | None = None) -> PairBatch:
     """For one publication: all m*n candidates, no labels, no mutation."""
     paper = _id(arxiv_id, '[arxiv_id]')
-    _check_mask(mask)
+    validate_mask_config(mask)
     entries = _canonical_rows(bibtex, 'bibtex', paper)
     refs = _dedup_refs(_canonical_rows(references, 'references', paper))
     entries_table = make_table('bibtex', entries)
@@ -359,9 +553,12 @@ def build_pair_batch(*, arxiv_id, bibtex, references, mask: MaskConfig | None = 
         ids = extract_entry_arxiv_ids(e, masked_fields=blocked)
         rule_ids = extract_entry_arxiv_ids(e)
         prepared = _prepared(e['title'], e['authors'], _valid_year(e['year']))
+        entry_rows = []
         for ref_id, r in prepared_refs:
-            rows.append({'arxiv_id': paper, 'citation_key': e['citation_key'], 'ref_arxiv_id': ref_id,
+            entry_rows.append({'arxiv_id': paper, 'citation_key': e['citation_key'], 'ref_arxiv_id': ref_id,
                          **_features(prepared, r, ids, ref_id, rule_ids)})
+        _relative_titles(entry_rows)
+        rows.extend(entry_rows)
     pairs = pa.Table.from_pylist(rows, schema=PAIR_SCHEMA) if rows else PAIR_SCHEMA.empty_table()
     validate_pairs(queries, refs_table, pairs)
     return PairBatch(queries, pairs)
@@ -409,13 +606,34 @@ def _group(table, wanted, name):
     return grouped
 
 
+def _prepare_paper(a, bib, grouped, status, mask):
+    from .labels import _rule_matches
+
+    entries = make_table('bibtex', bib[a])
+    refs = make_table('references', grouped['references'][a])
+    validate_table('references', refs)
+    if any(_id(r['ref_arxiv_id'], '[references]') != r['ref_arxiv_id'] for r in grouped['references'][a]):
+        raise ValueError(f'[references] {a}: noncanonical candidate ID in catalog')
+    if status['candidate_count'] != refs.num_rows:
+        raise ValueError(f'[crawl_status] {a}: candidate_count differs from references')
+    batch = build_pair_batch(arxiv_id=a, bibtex=entries, references=refs, mask=mask)
+    keys = {r['citation_key'] for r in grouped['queries'][a]}
+    actual = set(batch.queries['citation_key'].to_pylist())
+    if keys != actual:
+        raise ValueError(f'[queries] {a}: catalog/BibTeX mismatch; check M2 snapshot')
+    if batch.pairs.num_rows != entries.num_rows * refs.num_rows:
+        raise ValueError(f'[pairs] {a}: incorrect m*n')
+    matched = sum(1 for _ in _rule_matches(batch.pairs, {a}, 0.95))
+    return batch.pairs, matched
+
+
 def prepare_pairs(*, catalog_dir, bibtex_path, publication_ids, output_dir, mask=None) -> Path:
     """Write pairs.parquet + pairing_report.csv to a new directory.
 
     Per-paper validation enforces the complete m*n product. Failed/empty papers
     remain visible in the report; only eligible rows may be used for labeling.
     """
-    _check_mask(mask)
+    validate_mask_config(mask)
     if isinstance(publication_ids, (str, bytes, Path)):
         raise TypeError('publication_ids must be an iterable of IDs, not a filename')
     ids = [_id(a, '[publication_ids]') for a in publication_ids]
@@ -447,35 +665,27 @@ def prepare_pairs(*, catalog_dir, bibtex_path, publication_ids, output_dir, mask
         stage.mkdir()
         with pq.ParquetWriter(stage / 'pairs.parquet', PAIR_SCHEMA, compression='zstd') as writer:
             for a in ids:
-                entries = make_table('bibtex', bib[a])
-                refs = make_table('references', grouped['references'][a])
                 status = grouped['crawl_status'][a][0]
-                validate_table('references', refs)
-                if any(_id(r['ref_arxiv_id'], '[references]') != r['ref_arxiv_id'] for r in grouped['references'][a]):
-                    raise ValueError(f'[references] {a}: noncanonical candidate ID in catalog')
-                if status['candidate_count'] != refs.num_rows:
-                    raise ValueError(f'[crawl_status] {a}: candidate_count differs from references')
-                batch = build_pair_batch(arxiv_id=a, bibtex=entries, references=refs, mask=mask)
-                keys = {r['citation_key'] for r in grouped['queries'][a]}
-                actual = set(batch.queries['citation_key'].to_pylist())
-                if keys != actual:
-                    raise ValueError(f'[queries] {a}: catalog/BibTeX mismatch; check M2 snapshot')
-                if batch.pairs.num_rows != entries.num_rows * refs.num_rows:
-                    raise ValueError(f'[pairs] {a}: incorrect m*n')
-                if batch.pairs.num_rows:
-                    writer.write_table(batch.pairs)
+                row = dict(arxiv_id=a, crawl_status=status['status'], bibtex_count=len(bib[a]),
+                           candidate_count=len(grouped['references'][a]), pair_count=0,
+                           rule_matched_entries=0, eligible=False)
+                try:
+                    pairs, matched = _prepare_paper(a, bib, grouped, status, mask)
+                except (ValueError, KeyError, TypeError) as exc:
+                    report.append(dict(row, reason=f"error:{str(exc)[:200]}"))
+                    continue
+                if len(pairs):
+                    writer.write_table(pairs)
                 reasons = []
                 if status['status'] not in {'ok', 'empty'}:
                     reasons.append('unusable_crawl')
-                if not entries.num_rows:
+                if not row['bibtex_count']:
                     reasons.append('no_bibtex')
-                if not refs.num_rows:
+                if not row['candidate_count']:
                     reasons.append('no_candidates')
-                report.append({'arxiv_id': a, 'crawl_status': status['status'],
-                               'bibtex_count': entries.num_rows, 'candidate_count': refs.num_rows,
-                               'pair_count': batch.pairs.num_rows, 'eligible': not reasons,
-                               'reason': ';'.join(reasons)})
-        columns = ['arxiv_id', 'crawl_status', 'bibtex_count', 'candidate_count', 'pair_count', 'eligible', 'reason']
+                report.append(dict(row, pair_count=len(pairs), rule_matched_entries=matched,
+                                   eligible=not reasons, reason=';'.join(reasons)))
+        columns = ['arxiv_id', 'crawl_status', 'bibtex_count', 'candidate_count', 'pair_count', 'rule_matched_entries', 'eligible', 'reason']
         with (stage / 'pairing_report.csv').open('w', encoding='utf-8', newline='') as f:
             w = csv.DictWriter(f, fieldnames=columns)
             w.writeheader()

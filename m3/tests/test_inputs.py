@@ -44,6 +44,21 @@ def test_newest_validated_and_dedup(tmp_path, caplog):
     assert "conflicting metadata" in caplog.text
 
 
+def test_catalog_merges_complementary_metadata_from_normalized_id_aliases(tmp_path):
+    refs = [_ref("arXiv:2301.00001v2", ref_title="Paper A", ref_authors=["Alice"], ref_s2_id="S2-123"),
+            _ref("https://arxiv.org/abs/2301.00001", ref_title="Paper A",
+                 ref_submission_date="2023-01-15", ref_s2_id="S2-123")]
+    results = []
+    for i, ordering in enumerate((refs, list(reversed(refs)))):
+        run = tmp_path / str(i)
+        _paper(run, refs=ordering)
+        result = load_m1_tables([run], [P])
+        results.append(result.references.to_pylist())
+        assert result.crawl_status.to_pylist()[0]["candidate_count"] == 1
+    assert results[0] == results[1] == [_ref(ref_title="Paper A", ref_authors=["Alice"],
+                                            ref_submission_date="2023-01-15", ref_s2_id="S2-123")]
+
+
 def test_old_id_and_crawl_states(tmp_path):
     run = tmp_path / "run"
     _paper(run, OLD, status="empty")
@@ -104,3 +119,12 @@ def test_duplicate_query_rejected_without_output(tmp_path):
         prepare_catalog(m1_runs=[run], consolidation_plan=None, bibtex_path=bibtex,
                         publication_ids=[P], output_dir=tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("metadata, expected", [("failed", "failed"), ("running", "incomplete"),
+                                               ("skipped", "incomplete")])
+def test_catalog_respects_metadata_status_after_validation(tmp_path, metadata, expected):
+    folder = _paper(tmp_path, refs=[_ref()])
+    (folder / "metadata.json").write_text(json.dumps(dict(arxiv_id=P, status=metadata)))
+    result = load_m1_tables([tmp_path], [P])
+    assert result.crawl_status["status"].to_pylist() == [expected]

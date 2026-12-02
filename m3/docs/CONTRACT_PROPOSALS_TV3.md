@@ -1,7 +1,7 @@
 # Đề xuất thay đổi contract (TV3)
 
-Ghi chú của TV3 về chỗ contract bản 6 thiếu hoặc chưa quy định. Chưa có thay đổi nào được áp dụng vào
-`m3/src/contracts.py`; đây chỉ là đề xuất để nhóm quyết định.
+Ghi chú của TV3 về chỗ contract bản 6 thiếu hoặc chưa quy định, kèm trạng thái tích hợp hiện tại.
+Các kiểm tra đầu vào đã được đồng bộ trong `m3/src/contracts.py`; schema bảng không đổi.
 
 ## 1. Thí nghiệm che url/DOI/arXiv ID cần pairs tính lại (quan trọng)
 
@@ -9,10 +9,10 @@ Ghi chú của TV3 về chỗ contract bản 6 thiếu hoặc chưa quy định.
 (`MaskConfig`) phải tính lại đặc trưng từ bibtex và references (`build_pair_batch(..., mask=MaskConfig)` của TV1), nên TV3
 không thể tự che từ bảng `pairs` đã có.
 
-**Cách TV3 đã làm (không đổi contract).** Thêm tham số tùy chọn:
+**Cách TV3 đã làm (không đổi schema contract).** Thêm tham số tùy chọn cho mask. Chữ ký hiện tại còn yêu cầu hai registry chính thức để phân loại publication độc lập với số nhãn:
 
 ```python
-run_experiments(*, pairs, labels, splits, seed, output_dir,
+run_experiments(*, pairs, labels, splits, manual_publications, auto_publications, seed, output_dir,
                 masked_pairs: dict[float, pa.Table] | None = None) -> Path
 ```
 
@@ -21,8 +21,8 @@ run_experiments(*, pairs, labels, splits, seed, output_dir,
   lẫn đánh giá vì model được fit và dự đoán trên cùng bảng đã che.
 - Không truyền `masked_pairs` thì `experiments.json` ghi `"mask": {"status": "skipped", "reason": "..."}`.
 
-**Đề xuất.** Người sở hữu `pipeline.py` (hoặc TV1) sinh `masked_pairs` bằng `MaskConfig(fraction=f, seed=...)` cho
-f ∈ {0, 0.25, 0.5, 1} rồi truyền vào `run_experiments`. Nếu muốn ghi vào contract: thêm chữ ký trên vào mô tả
+**Đã tích hợp.** `m3.src.tools.prepare_model_input` sinh `masked_pairs` bằng `MaskConfig(fraction=f, seed=...)` cho
+f ∈ {0, 0.25, 0.5, 1}; `run_tv3 --masked-pairs-dir` đọc và truyền vào `run_experiments`. Nếu muốn ghi vào contract: thêm chữ ký trên vào mô tả
 `run_experiments` ở tài liệu phân công. Mặc định cột `title_similarity` không bị che, nên baseline chỉ tiêu đề không đổi theo
 mức che.
 
@@ -38,7 +38,7 @@ ném lỗi sẽ làm hỏng chuỗi fixture chính thức.
 
 ## 3. Phụ thuộc cần thêm vào `m3/src/requirements.txt`
 
-TV3 không sửa file này (không thuộc phạm vi). Cần thêm:
+Các phụ thuộc đã được thêm và pin phiên bản trong `m3/src/requirements.txt`:
 
 ```
 numpy
@@ -47,8 +47,7 @@ scikit-learn
 lightgbm
 ```
 
-Đã kiểm thử với scikit-learn 1.9.1, lightgbm 4.7.0, numpy 2.5.4, pandas 3.1.1, pyarrow 26.0.1, Python 3.12.
-Các gói này có sẵn trên Colab.
+Cài bằng `python -m pip install -r m3/src/requirements.txt`, kể cả trên Colab, để dùng đúng các phiên bản của pipeline.
 
 ## 4. Quy ước cột đặc trưng trong `pairs`
 
@@ -66,9 +65,9 @@ ablation suy từ tên cột (title / author / year / arxiv_id, doi, url / other
 ## 5. Hai bản cài đặt `evaluate_mrr_at_5`
 
 `contracts.evaluate_mrr_at_5` và `m3/src/evaluate.py` cùng tồn tại. Hai bản được đối chiếu tuyệt đối (so bằng `==`)
-trên fixture và 300 bộ dữ liệu ngẫu nhiên có seed (có và không có `manual`), gồm cả thông báo lỗi. `evaluate.py` chặt hơn một
-điểm: validate cả `predictions` (khóa trùng, partition ngoài `train/valid/test`) và `manual`. Với dữ liệu hợp lệ, kết quả
-giống hệt.
+trên fixture và 300 bộ dữ liệu ngẫu nhiên có seed (có và không có `manual`), gồm cả thông báo lỗi. Cả hai bản validate
+`predictions` (khóa trùng, partition ngoài `train/valid/test`) và `manual`, đồng thời báo lỗi khi publication có nhãn
+thiếu split. Với dữ liệu hợp lệ, kết quả giống hệt.
 
 **Đề xuất.** Giữ bản trong contract làm tham chiếu và để `evaluate.py` là bản dùng trong pipeline; giữ test đối chiếu.
 
@@ -77,7 +76,8 @@ giống hệt.
 Cột `partition` của `predictions` chỉ được kiểm tra thuộc `{train, valid, test}`, không đối chiếu với `splits`. TV3 luôn
 sinh `partition` từ `splits`, và `evaluate_mrr_at_5` lọc theo `splits` chứ không theo cột `partition` của `predictions`.
 
-**Đề xuất.** Thêm kiểm tra này vào `validate_table`/hàm riêng, hoặc ghi vào contract rằng `splits` là nguồn chân lý.
+**Quy ước hiện tại.** `splits` là nguồn chân lý khi chấm; báo cáo valid chủ ý ánh xạ valid thành test để dùng chung evaluator.
+Final export kiểm tra partition của predictions khớp splits gốc trước khi xuất dataset.
 
 ## 7. Fixture chung không đủ cho chuỗi fit → predict → evaluate
 

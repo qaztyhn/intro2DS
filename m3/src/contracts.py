@@ -1,6 +1,6 @@
 """Contract dùng chung của Milestone 3, bản 6 (nguồn chân lý; thay v4 và bản 2).
 
-Chạy `python m3_contracts.py` để tự kiểm thử: schema, khóa, sổ đăng ký manual/auto, nhãn, quota,
+Chạy `python -m m3.src.contracts` để tự kiểm thử: schema, khóa, sổ đăng ký manual/auto, nhãn, quota,
 thiết kế chia tập, MRR@5 (có tách manual/auto) và chuẩn hóa ID.
 Quyết định bám theo phản hồi của thầy (QA Replies) và M3 Contract v6 (tài liệu đi kèm).
 """
@@ -129,6 +129,12 @@ def _enum(name: str, table: pa.Table, col: str, allowed: set[str]) -> None:
             raise ValueError(f"[{name}] giá trị '{v}' của cột {col} không thuộc {sorted(allowed)}")
 
 
+def column_rows(table, names):
+    """Iterate projected columns in bounded batches without row dictionaries."""
+    for batch in table.select(names).to_batches(max_chunksize=8192):
+        yield from zip(*(col.to_pylist() for col in batch.columns))
+
+
 def validate_table(name: str, table: pa.Table) -> None:
     """Schema, cột bắt buộc không null, khóa không rỗng/không trùng, giá trị enum hợp lệ."""
     _schema_ok(name, table)
@@ -136,9 +142,12 @@ def validate_table(name: str, table: pa.Table) -> None:
     for f in schema:
         if f.name in table.schema.names and not f.nullable and table.column(f.name).null_count:
             raise ValueError(f"[{name}] cột bắt buộc '{f.name}' có {table.column(f.name).null_count} giá trị null")
+        if (f.name not in keys and f.name in table.schema.names and not f.nullable
+                and pa.types.is_string(f.type)
+                and pc.any(pc.equal(pc.utf8_trim_whitespace(table.column(f.name)), "")).as_py()):
+            raise ValueError(f"[{name}] empty {f.name}: required strings must contain a value")
     seen: set[tuple] = set()
-    for r in table.select(list(keys)).to_pylist():
-        k = tuple(r[c] for c in keys)
+    for k in column_rows(table, keys):
         if any(v is None or str(v).strip() == "" for v in k):
             raise ValueError(f"[{name}] khóa rỗng: {k}")
         if k in seen:
@@ -170,6 +179,13 @@ def validate_registry(assignments: pa.Table, manual: pa.Table, auto: pa.Table) -
         raise ValueError(f"[auto_publications] bài gán tay không được qua gán tự động: {sorted(both)}")
 
 
+def validate_ground_truth_candidates(labels: pa.Table, pairs: pa.Table) -> None:
+    unmatched = set(column_rows(labels, ("arxiv_id", "citation_key", "groundtruth_arxiv_id")))
+    unmatched.difference_update(column_rows(pairs, KEYS["pairs"]))
+    if unmatched:
+        raise ValueError(f"[labels] ground truth không thuộc ứng viên của entry: {min(unmatched)}")
+
+
 def validate_pairs(queries: pa.Table, references: pa.Table, pairs: pa.Table) -> None:
     """Mỗi bài có m entry và n ứng viên thì có đúng m*n dòng pairs; mọi cặp thuộc đúng bài của nó."""
     for n, t in (("queries", queries), ("references", references), ("pairs", pairs)):
@@ -180,12 +196,11 @@ def validate_pairs(queries: pa.Table, references: pa.Table, pairs: pa.Table) -> 
     for r in references.to_pylist():
         rs[r["arxiv_id"]].add(r["ref_arxiv_id"])
     got = defaultdict(int)
-    for r in pairs.select(["arxiv_id", "citation_key", "ref_arxiv_id"]).to_pylist():
-        a = r["arxiv_id"]
-        if r["citation_key"] not in qs[a]:
-            raise ValueError(f"[pairs] entry {(a, r['citation_key'])} không có trong queries của bài đó")
-        if r["ref_arxiv_id"] not in rs[a]:
-            raise ValueError(f"[pairs] ứng viên {(a, r['ref_arxiv_id'])} không nằm trong references của chính bài {a}")
+    for a, key, ref in column_rows(pairs, KEYS["pairs"]):
+        if key not in qs[a]:
+            raise ValueError(f"[pairs] entry {(a, key)} không có trong queries của bài đó")
+        if ref not in rs[a]:
+            raise ValueError(f"[pairs] ứng viên {(a, ref)} không nằm trong references của chính bài {a}")
         got[a] += 1
     for a in qs:
         if got[a] != len(qs[a]) * len(rs[a]):
@@ -202,7 +217,7 @@ def validate_labels(labels: pa.Table, pairs: pa.Table, crawl_status: pa.Table,
     man = {r["arxiv_id"] for r in manual.to_pylist()}
     aut = {r["arxiv_id"] for r in auto.to_pylist()}
     ok = {r["arxiv_id"] for r in crawl_status.to_pylist() if r["status"] in USABLE_CRAWL}
-    cand = {(r["arxiv_id"], r["citation_key"], r["ref_arxiv_id"]) for r in pairs.select(KEYS["pairs"]).to_pylist()}
+    cand = set(column_rows(pairs, KEYS["pairs"]))
     for r in labels.to_pylist():
         a, k, src = r["arxiv_id"], r["citation_key"], r["label_source"]
         if a not in ok:
@@ -217,20 +232,48 @@ def validate_labels(labels: pa.Table, pairs: pa.Table, crawl_status: pa.Table,
             raise ValueError(f"[labels] {(a, k)}: member_id={r['member_id']} khác chủ ID range {owner.get(a)}")
 
 
-def validate_splits(splits: pa.Table, labels: pa.Table, manual: pa.Table, auto: pa.Table) -> None:
-    """Mỗi bài đúng một partition, thuộc đúng một pool đã đăng ký; bài valid/test phải có ít nhất một nhãn."""
+def _check_registered_splits(splits, registered):
     validate_table("splits", splits)
-    man = {r["arxiv_id"] for r in manual.to_pylist()}
-    aut = {r["arxiv_id"] for r in auto.to_pylist()}
+    actual = set(splits["arxiv_id"].to_pylist())
+    if extra := actual - registered:
+        raise ValueError(f"[splits] bài {min(extra)} không thuộc pool manual hay auto đã đăng ký")
+    if missing := registered - actual:
+        raise ValueError(f"[splits] thiếu partition cho bài {min(missing)}")
+
+
+MIN_AUTO_EVAL_LABELS = 10
+
+
+def validate_min_auto_labels(min_auto_labels):
+    if type(min_auto_labels) is not int or min_auto_labels < 1:
+        raise ValueError("[splits] min_auto_labels must be >= 1")
+
+
+def validate_splits(splits: pa.Table, labels: pa.Table, manual: pa.Table, auto: pa.Table, *,
+                    min_auto_labels: int = MIN_AUTO_EVAL_LABELS) -> None:
+    """Evaluation papers must have labels; auto requires the group quality floor (default 10)."""
+    validate_min_auto_labels(min_auto_labels)
+    validate_table("labels", labels)
+    registered = {}
+    for source, table in (("manual", manual), ("auto", auto)):
+        validate_table(f"{source}_publications", table)
+        for paper, member in column_rows(table, ("arxiv_id", "member_id")):
+            if paper in registered:
+                raise ValueError(f"[splits] {paper} is in both manual and auto registries")
+            registered[paper] = (source, member)
+    _check_registered_splits(splits, registered.keys())
     n_lab = defaultdict(int)
-    for r in labels.to_pylist():
-        n_lab[r["arxiv_id"]] += 1
+    for paper, source, member in column_rows(labels, ("arxiv_id", "label_source", "member_id")):
+        if registered.get(paper) != (source, member):
+            raise ValueError(f"[labels] {paper}: source/owner disagrees with split registry")
+        n_lab[paper] += 1
     for r in splits.to_pylist():
         a, p = r["arxiv_id"], r["partition"]
-        if a not in man and a not in aut:
-            raise ValueError(f"[splits] bài {a} không thuộc pool manual hay auto đã đăng ký")
-        if p in {"valid", "test"} and n_lab[a] == 0:
-            raise ValueError(f"[splits] bài {a} thuộc {p} nhưng không có nhãn nào")
+        if p in {"valid", "test"}:
+            minimum = min_auto_labels if registered[a][0] == "auto" else 1
+            if n_lab[a] < minimum:
+                raise ValueError(f"[splits] bài {a} thuộc {p}: {n_lab[a]} nhãn, cần >= {minimum}, thiếu {minimum - n_lab[a]}")
+
 
 
 # --------------------------------------------------------------------------------------
@@ -246,9 +289,13 @@ def check_manual_quota(labels: pa.Table, manual: pa.Table, assignments: pa.Table
                        manual_papers: int = 5, min_pairs: int = 20, min_total: int = 100) -> dict[str, dict]:
     """Mỗi thành viên có ít nhất manual_papers bài gán tay, mỗi bài >= min_pairs CẶP MATCH, tổng >= min_total."""
     validate_registry(assignments, manual, make_table("auto_publications", []))
+    validate_table("labels", labels)
+    allowed = set(column_rows(manual, ("arxiv_id", "member_id")))
     per_paper: dict[str, int] = defaultdict(int)
     for r in labels.to_pylist():
         if r["label_source"] == "manual":
+            if (r["arxiv_id"], r["member_id"]) not in allowed:
+                raise ValueError(f"[labels] wrong manual owner for {r['arxiv_id']}")
             per_paper[r["arxiv_id"]] += 1
     report: dict[str, dict] = {}
     for m in sorted({r["member_id"] for r in assignments.to_pylist()}):
@@ -271,10 +318,12 @@ def validate_split_design(splits: pa.Table, manual: pa.Table, auto: pa.Table, as
     """Số bài mỗi pool trong valid/test = (số thành viên) x (hạn mức mỗi thành viên) -- STT 4.3 'căn cứ số lượng
     thành viên'. per_member=True (quyết định N1) còn đòi MỖI thành viên có đúng hạn mức ở mỗi pool/partition,
     để dataset HF của từng người có đủ ba partition."""
-    owner = _owner(assignments)
+    validate_registry(assignments, manual, auto)
+    owner = dict(column_rows(assignments, ("arxiv_id", "member_id")))
     members = sorted(set(owner.values()))
     pool_of = {r["arxiv_id"]: "manual" for r in manual.to_pylist()}
     pool_of.update({r["arxiv_id"]: "auto" for r in auto.to_pylist()})
+    _check_registered_splits(splits, set(pool_of))
     count: dict[tuple, int] = defaultdict(int)
     for r in splits.to_pylist():
         count[(pool_of[r["arxiv_id"]], r["partition"], owner[r["arxiv_id"]])] += 1
@@ -317,8 +366,13 @@ def evaluate_mrr_at_5(*, predictions: pa.Table, labels: pa.Table, splits: pa.Tab
                       manual: pa.Table | None = None) -> MrrResult:
     validate_table("labels", labels)
     validate_table("splits", splits)
+    validate_table("predictions", predictions)
+    if manual is not None:
+        validate_table("manual_publications", manual)
     pred = {(r["arxiv_id"], r["citation_key"]): r for r in predictions.to_pylist()}
     part = {r["arxiv_id"]: r["partition"] for r in splits.to_pylist()}
+    if missing := set(labels["arxiv_id"].to_pylist()) - part.keys():
+        raise ValueError(f"[splits] missing partition for labeled publications: {sorted(missing)}")
     man = {r["arxiv_id"] for r in manual.to_pylist()} if manual is not None else None
     tot: dict[str, float] = defaultdict(float)
     cnt: dict[str, int] = defaultdict(int)
@@ -436,7 +490,7 @@ def self_test() -> None:
     _expect_error(lambda: validate_registry(f["assignments"], wrong_owner, f["auto_publications"]), "đăng ký cho")
     no_lab = make_table("splits", [{"arxiv_id": "2507.00001", "partition": "test"}, {"arxiv_id": "2507.00002", "partition": "valid"}])
     reg2 = make_table("auto_publications", [{"arxiv_id": "2507.00002", "member_id": "24120058"}])
-    _expect_error(lambda: validate_splits(no_lab, f["labels"], f["manual_publications"], reg2), "không có nhãn nào")
+    _expect_error(lambda: validate_splits(no_lab, f["labels"], f["manual_publications"], reg2), "2507.00002")
     _expect_error(lambda: evaluate_mrr_at_5(predictions=f["predictions"].slice(1), labels=f["labels"], splits=f["splits"]), "không có dòng dự đoán")
     only1 = pa.Table.from_pylist(base[:1], schema=SCHEMAS["labels"])
     one = evaluate_mrr_at_5(predictions=f["predictions"], labels=only1, splits=f["splits"])
@@ -469,7 +523,7 @@ def self_test() -> None:
     pairs_d = make_table("pairs", [{"arxiv_id": r["arxiv_id"], "citation_key": "k1", "ref_arxiv_id": r["groundtruth_arxiv_id"]} for r in d["labels"].to_pylist()])
     crawl_d = make_table("crawl_status", [{"arxiv_id": r["arxiv_id"], "status": "ok", "candidate_count": 1} for r in A.to_pylist()])
     validate_labels(d["labels"], pairs_d, crawl_d, A, Mn, Au)
-    validate_splits(S, d["labels"], Mn, Au)
+    validate_splits(S, d["labels"], Mn, Au, min_auto_labels=1)  # tiny synthetic fixture only
 
     # quota gán tay (toy: 3 bài tay mỗi thành viên nên dùng tham số nhỏ)
     rep = check_manual_quota(d["labels"], Mn, A, manual_papers=3, min_pairs=1, min_total=3)

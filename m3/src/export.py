@@ -4,13 +4,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
+from itertools import groupby
 
 import re
+import sqlite3
+import tempfile
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from m3.src.labels import AUTO_RULE_VERSION
 from m3.src.contracts import HF_TABLES, SCHEMAS, validate_table
+from m1.src.schema import valid_arxiv_id
+from m1.src.utils.common import paper_key
+from m2.src.parsing.hierarchy_graph import find_cycle
 
 STR = pa.string()
 
@@ -60,7 +67,9 @@ def _filter_by_pub(t: pa.Table, ids: Iterable[str]) -> pa.Table:
 def _finalize(name: str, t: pa.Table) -> pa.Table:
     schema = HF_SCHEMAS[name]
     t = t.select(schema.names).cast(schema)
-    t = t.sort_by([(c, "ascending") for c in SORT_KEYS[name]])
+    # M2 encodes document position in hierarchy row order before dropping position.
+    if name != "hierarchy":
+        t = t.sort_by([(c, "ascending") for c in SORT_KEYS[name]])
     if name in SCHEMAS:
         validate_table(name, t)
     return t
@@ -140,16 +149,50 @@ def _write_shards(table: pa.Table, schema: pa.Schema, out: Path, rows_per_shard:
     return n
 
 
-def _dataset_card() -> str:
+def _dataset_card(member: str, ids: list[str]) -> str:
     cfgs = "\n".join(
         f"- config_name: {t}\n  data_files:\n  - split: train\n    path: data/{t}/*.parquet" for t in HF_TABLES)
-    return f"---\nconfigs:\n{cfgs}\n---\n\n# arXiv reference matching dataset\n\n" \
-           "Sharded Parquet tables: " + ", ".join(HF_TABLES) + ".\n"
+    return f"""---
+pretty_name: arXiv reference matching
+task_categories:
+- text-ranking
+configs:
+{cfgs}
+---
+
+# arXiv reference matching dataset
+
+Member: {member}. Assigned publication IDs: {ids[0] if ids else 'none'} to {ids[-1] if ids else 'none'} ({len(ids)} assigned IDs; bounds do not imply continuity).
+This export contains the citing publications assigned to one member.
+
+| Configuration | Contents |
+| --- | --- |
+| papers | Metadata for citing publications |
+| references | Candidate cited papers for each citing paper |
+| elements | Parsed document elements |
+| hierarchy | Parent–child relationships between elements |
+| bibtex | Bibliography entries keyed by citing paper and citation key |
+| predictions | Entry ground truth when available, partition and ranked candidate IDs |
+
+The Hugging Face loader exposes each table under its train split. In predictions, the
+partition column records the shared group split by citing paper: train for fitting,
+valid for reporting, test for held-out evaluation. Predictions on train papers are in-sample.
+
+A null groundtruth_arxiv_id marks an unlabeled entry. cand_1 through cand_5 list the
+top five in ranking order. Each non-null ID belongs to that citing paper's references.
+Remaining slots are null when fewer than five candidates are available.
+
+Manual labels record reviewed entry–reference matches. Automatic labels use {AUTO_RULE_VERSION}:
+a unique explicit arXiv ID hit takes priority, followed by conservative title, author
+and year rules. Ambiguous matches receive no label.
+
+Reference metadata source: [Semantic Scholar Academic Graph](https://www.semanticscholar.org/product/api).
+"""
 
 
 def export_dataset(inputs: DatasetInputs, *, output_dir, publication_ids,
                    rows_per_shard: int = 100_000, predictions_scope: str = "all_entries",
-                   preview: bool = False) -> ExportResult:
+                   preview: bool = False, member: str | None = None) -> ExportResult:
     out = Path(output_dir)
     if out.exists():
         raise FileExistsError(f"Thư mục đích phải mới, đã tồn tại: {out}")
@@ -171,38 +214,94 @@ def export_dataset(inputs: DatasetInputs, *, output_dir, publication_ids,
         _check_prediction_coverage(inputs, ids, final["bibtex"], final["predictions"])
     shards = {name: _write_shards(final[name], HF_SCHEMAS[name], out / "data" / name, rows_per_shard)
               for name in HF_TABLES}
-    (out / "README.md").write_text(_dataset_card(), encoding="utf-8")
+    (out / "README.md").write_text(_dataset_card(member or "Unspecified direct export", ids), encoding="utf-8")
     return ExportResult(out, {n: t.num_rows for n, t in final.items()}, shards)
 
 
-def _read_table(root: Path, name: str) -> tuple[pa.Table, int]:
-    """Đọc mọi shard của một bảng; trả về (bảng, tổng dòng theo metadata từng shard)."""
-    files = sorted((root / "data" / name).glob("*.parquet"))
-    if not files:
-        raise FileNotFoundError(f"[{name}] không có shard parquet nào trong {root / 'data' / name}")
-    meta_rows = sum(pq.ParquetFile(f).metadata.num_rows for f in files)
-    return pa.concat_tables([pq.read_table(f) for f in files]), meta_rows
+def _shards(root: Path, name: str):
+    return sorted((root / "data" / name).glob("*.parquet"))
 
 
-def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict:
-    """Kiểm tra dataset đã xuất. Trả về {'ok': bool, 'errors': [...], 'row_counts': {...}}."""
+def _rows(root: Path, name: str, columns=None):
+    for path in _shards(root, name):
+        for batch in pq.ParquetFile(path).iter_batches(batch_size=8192, columns=columns):
+            yield from batch.to_pylist()
+
+
+def check_dataset(output_dir, *, publication_ids, splits: pa.Table | None = None,
+                  preview: bool = False) -> dict:
+    """Check an export using independent splits for official prediction coverage.
+
+    ``splits`` may contain the full group split; coverage is scoped to the supplied
+    publication IDs. It must come from the trusted labeling run, never reconstructed
+    from surviving predictions. Preview may omit it. No internal table is published.
+
+    IDs must use M1's base-ID syntax, including in preview. This is an offline
+    format check: it neither normalizes published values nor establishes existence.
+    """
     root, ids = Path(output_dir), set(publication_ids)
     errors: list[str] = []
-    T: dict[str, pa.Table] = {}
     counts: dict[str, int] = {}
+    paper_ids: dict[str, set[str]] = {}
+    for a in sorted(ids, key=repr):
+        if not valid_arxiv_id(a):
+            errors.append(f"[publication_ids] invalid base arXiv ID: {a!r}")
+    expected_partitions = None
+    if splits is None:
+        if not preview:
+            errors.append("[splits] official dataset validation requires independent splits from the labeling run")
+    elif not isinstance(splits, pa.Table):
+        errors.append("[splits] independent splits must be a pyarrow.Table")
+    else:
+        try:
+            # Validate the complete source before selecting this member's slice.
+            validate_table("splits", splits)
+        except ValueError as exc:
+            errors.append(f"[splits] invalid independent splits: {exc}")
+        else:
+            expected_partitions = {}
+            for r in splits.to_pylist():
+                a = r["arxiv_id"]
+                if not valid_arxiv_id(a):
+                    errors.append(f"[splits] invalid base arXiv ID in arxiv_id: {a!r}")
+                if a in ids:
+                    expected_partitions[a] = r["partition"]
 
-    # 1. đọc 6 bảng, schema, tổng dòng shard
     for name in HF_TABLES:
-        t, meta_rows = _read_table(root, name)
-        T[name], counts[name] = t, t.num_rows
-        if t.schema.names != HF_SCHEMAS[name].names or any(
-                t.schema.field(n).type != HF_SCHEMAS[name].field(n).type for n in t.schema.names):
-            errors.append(f"[{name}] sai schema: {t.schema}")
-        if meta_rows != t.num_rows:
-            errors.append(f"[{name}] tổng dòng shard {meta_rows} khác số dòng bảng {t.num_rows}")
-        if not set(t["arxiv_id"].to_pylist()) <= ids:
-            extra = sorted(set(t["arxiv_id"].to_pylist()) - ids)[:5]
-            errors.append(f"[{name}] có arxiv_id ngoài publication_ids: {extra}")
+        counts[name] = 0
+        paper_ids[name] = set()
+        expected = HF_SCHEMAS[name]
+        shards = _shards(root, name)
+        if not shards:
+            errors.append(f"[{name}] không có shard parquet")
+        for path in shards:
+            try:
+                shard = pq.ParquetFile(path)
+            except pa.ArrowInvalid as exc:
+                errors.append(f"[{name}] invalid Parquet {path.name}: {exc}")
+                continue
+            schema = shard.schema_arrow
+            if not schema.equals(expected, check_metadata=False):
+                errors.append(f"[{name}] sai schema: {path}: {schema}")
+                continue
+            actual = 0
+            for batch in shard.iter_batches(batch_size=8192, columns=["arxiv_id"]):
+                actual += batch.num_rows
+                if batch.column(0).null_count:
+                    errors.append(f"[{name}] null arxiv_id in {path.name}")
+                paper_ids[name].update(a for a in batch.column(0).to_pylist() if a is not None)
+            counts[name] += actual
+            if shard.metadata.num_rows != actual:
+                errors.append(f"[{name}] tổng dòng shard {shard.metadata.num_rows} khác số dòng bảng {actual}")
+        for a in sorted(paper_ids[name]):
+            if not valid_arxiv_id(a):
+                errors.append(f"[{name}] invalid base arXiv ID in arxiv_id: {a!r}")
+        if extra := paper_ids[name] - ids:
+            errors.append(f"[{name}] có arxiv_id ngoài publication_ids: {sorted(extra)[:5]}")
+    if counts["papers"] > len(paper_ids["papers"]):
+        errors.append("[papers] duplicate or null arxiv_id")
+    if errors:
+        return {"ok": False, "errors": errors[:50], "n_errors": len(errors), "row_counts": counts}
     if not preview and not counts["predictions"]:
         errors.append("[predictions] bản xuất cuối không có dòng dự đoán")
 
@@ -213,29 +312,56 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
     if list(root.rglob("*.py")):
         errors.append("dataset không được chứa script nạp .py")
     readme = (root / "README.md").read_text(encoding="utf-8") if (root / "README.md").exists() else ""
+    if "điền sau khi chạy" in readme.casefold():
+        errors.append("README còn placeholder điền sau khi chạy")
     cfg = re.findall(r"config_name:\s*(\S+)", readme)
     if sorted(cfg) != sorted(HF_TABLES):
         errors.append(f"README phải có đúng 6 config_name {sorted(HF_TABLES)}, nhận {sorted(cfg)}")
 
     # 3. papers bao phủ mọi bài xuất hiện ở bảng khác
-    papers = set(T["papers"]["arxiv_id"].to_pylist())
+    papers = paper_ids["papers"]
     if not preview and (missing_papers := ids - papers):
         errors.append(f"[papers] thiếu {len(missing_papers)} bài được giao: {min(missing_papers)}")
     for name in HF_TABLES:
-        missing = set(T[name]["arxiv_id"].to_pylist()) - papers
+        missing = paper_ids[name] - papers
         if missing:
             errors.append(f"[papers] thiếu {len(missing)} bài có ở bảng {name}: {sorted(missing)[:5]}")
 
     # 4. predictions nối được với bibtex theo (arxiv_id, citation_key)
-    bib_keys = {(r["arxiv_id"], r["citation_key"]) for r in T["bibtex"].select(["arxiv_id", "citation_key"]).to_pylist()}
+    bib_keys = set()
+    for r in _rows(root, "bibtex", ["arxiv_id", "citation_key"]):
+        key = (r["arxiv_id"], r["citation_key"])
+        if not (key[1] or "").strip():
+            errors.append(f"[bibtex] empty citation_key for {key[0]}")
+        elif key in bib_keys:
+            errors.append(f"[bibtex] duplicate key {key}")
+        bib_keys.add(key)
+    # A split paper cannot disappear by losing both its bibliography and predictions.
+    if not preview and (without_entries := expected_partitions.keys() - {a for a, _ in bib_keys}):
+        errors.append(f"[splits] {len(without_entries)} bài thiếu BibTeX: {min(without_entries)}")
     refs: dict[str, set[str]] = {}
-    for r in T["references"].select(["arxiv_id", "ref_arxiv_id"]).to_pylist():
-        refs.setdefault(r["arxiv_id"], set()).add(r["ref_arxiv_id"])
+    for r in _rows(root, "references", ["arxiv_id", "ref_arxiv_id"]):
+        candidates = refs.setdefault(r["arxiv_id"], set())
+        ref = r["ref_arxiv_id"]
+        if not valid_arxiv_id(ref):
+            errors.append(f"[references] {r['arxiv_id']}: invalid base arXiv ID in ref_arxiv_id: {ref!r}")
+        elif ref in candidates:
+            errors.append(f"[references] duplicate key {(r['arxiv_id'], ref)}")
+        candidates.add(ref)
     candidate_cols = [f"cand_{i}" for i in range(1, 6)]
     cols = ["groundtruth_arxiv_id", *candidate_cols]
     seen_predictions = set()
-    for r in T["predictions"].to_pylist():
+    paper_partitions = {}
+    for r in _rows(root, "predictions"):
         key = (r["arxiv_id"], r["citation_key"])
+        partition = r["partition"]
+        if partition not in {"train", "valid", "test"} or paper_partitions.setdefault(key[0], partition) != partition:
+            errors.append(f"[predictions] {key}: partition không hợp lệ hoặc không nhất quán")
+        if expected_partitions is not None:
+            if key[0] not in expected_partitions:
+                errors.append(f"[predictions] {key}: publication không thuộc splits đã xác minh")
+            elif partition != expected_partitions[key[0]]:
+                errors.append(f"[predictions] {key}: partition '{partition}' khác splits '{expected_partitions[key[0]]}'")
         if key not in bib_keys:
             errors.append(f"[predictions] {key} không có trong bibtex")
         if key in seen_predictions:
@@ -252,18 +378,79 @@ def check_dataset(output_dir, *, publication_ids, preview: bool = False) -> dict
         # 5. mọi ID ứng viên / groundtruth khác null phải thuộc references của CHÍNH bài
         for c in cols:
             v = r[c]
+            if v is not None and not valid_arxiv_id(v):
+                errors.append(f"[predictions] {key}: invalid base arXiv ID in {c}: {v!r}")
             if v is not None and v not in allowed:
                 errors.append(f"[predictions] {key}: {c}='{v}' không thuộc references của bài {r['arxiv_id']}")
 
-    # 6. hierarchy theo quy ước M2: element_id và parent_id đều là element của chính bài
-    elem = {(r["arxiv_id"], r["element_id"]) for r in T["elements"].select(["arxiv_id", "element_id"]).to_pylist()}
-    for r in T["hierarchy"].to_pylist():
-        a = r["arxiv_id"]
-        for c in ("element_id", "parent_id"):
-            if (a, r[c]) not in elem:
-                errors.append(f"[hierarchy] {a} v{r['version']}: {c}='{r[c]}' không có trong elements")
-    for a, e in elem:
-        if "/" not in a and not e.startswith(a.replace(".", "-") + "#"):
-            errors.append(f"[elements] element_id '{e}' không bắt đầu bằng '{a.replace('.', '-')}#'")
+    if not preview:
+        expected = {key for key in bib_keys if key[0] in expected_partitions}
+        if missing := expected - seen_predictions:
+            errors.append(f"[predictions] thiếu {len(missing)} entry theo bibtex/splits đã xác minh: {min(missing)}")
+
+    # Disk-backed index supports hierarchy references across shards.
+    with tempfile.TemporaryDirectory(prefix="m3-check-") as temp:
+        db = sqlite3.connect(str(Path(temp) / "elements.sqlite"))
+        try:
+            db.execute("CREATE TABLE elements (paper TEXT NOT NULL, element TEXT NOT NULL, kind TEXT, "
+                       "PRIMARY KEY (paper, element)) WITHOUT ROWID")
+            for path in _shards(root, "elements"):
+                for batch in pq.ParquetFile(path).iter_batches(
+                        batch_size=8192, columns=["arxiv_id", "element_id", "kind"]):
+                    for r in batch.to_pylist():
+                        a, e = r["arxiv_id"], r["element_id"]
+                        if a is None or e is None or not a.strip() or not e.strip():
+                            errors.append("[elements] null publication or element key")
+                            continue
+                        if not e.startswith(paper_key(a) + "#") or not e.partition("#")[2]:
+                            errors.append(f"[elements] element_id '{e}' không bắt đầu bằng '{paper_key(a)}#' kèm discriminant")
+                        try:
+                            db.execute("INSERT INTO elements VALUES (?, ?, ?)", (a, e, r["kind"]))
+                        except sqlite3.IntegrityError:
+                            errors.append(f"[elements] duplicate (arxiv_id, element_id): {(a, e)}")
+            db.commit()
+            db.execute("CREATE TABLE edges (paper TEXT, version INTEGER, child TEXT, parent TEXT, "
+                       "PRIMARY KEY (paper, version, child, parent)) WITHOUT ROWID")
+            for r in _rows(root, "hierarchy", ["arxiv_id", "version", "element_id", "parent_id"]):
+                a, version = r["arxiv_id"], r["version"]
+                edge = (a, version, r["element_id"], r["parent_id"])
+                if version is None or version < 1:
+                    errors.append(f"[hierarchy] {a}: version must be a positive integer, got {version}")
+                if edge[2] == edge[3]:
+                    errors.append(f"[hierarchy] {a} v{version}: self-loop at {edge[2]}")
+                # Arrow versions are int32 or null. A text sentinel keeps null-version edges unique in SQLite.
+                if None not in (edge[0], edge[2], edge[3]):
+                    try:
+                        db.execute("INSERT INTO edges VALUES (?, ?, ?, ?)",
+                                   (a, version if version is not None else "unversioned", edge[2], edge[3]))
+                    except sqlite3.IntegrityError:
+                        errors.append(f"[hierarchy] duplicate edge {edge}")
+                for c in ("element_id", "parent_id"):
+                    if db.execute("SELECT 1 FROM elements WHERE paper=? AND element=?", (a, r[c])).fetchone() is None:
+                        errors.append(f"[hierarchy] {a} v{r['version']}: {c}='{r[c]}' không có trong elements")
+            # Each publication/version must be a tree. A deduplicated element
+            # may have different parents across versions, never within one.
+            rows = db.execute("SELECT paper, version, child, parent FROM edges ORDER BY paper, version, child, parent")
+            for (a, version), group in groupby(rows, key=lambda row: row[:2]):
+                parents = {}
+                for _, _, child, parent in group:
+                    parents.setdefault(child, set()).add(parent)
+                for child, parent_ids in parents.items():
+                    if len(parent_ids) > 1:
+                        errors.append(f"[hierarchy] {a} v{version}: {child} has multiple parents "
+                                      f"in this version: {sorted(parent_ids)}")
+                kinds = dict(db.execute("SELECT element, kind FROM elements WHERE paper=?", (a,)))
+                roots = set().union(*parents.values()) - parents.keys()
+                if len(roots) != 1:
+                    errors.append(f"[hierarchy] {a} v{version}: expected one document root, found {len(roots)}")
+                for root in roots:
+                    if root in kinds and kinds[root] != "document":
+                        errors.append(f"[hierarchy] {a} v{version}: root {root} is not a document")
+                if any(kinds.get(child) == "document" for child in parents):
+                    errors.append(f"[hierarchy] {a} v{version}: document root cannot be a child")
+                if (cycle := find_cycle(parents)) is not None:
+                    errors.append(f"[hierarchy] {a} v{version}: cycle through {cycle}")
+        finally:
+            db.close()
 
     return {"ok": not errors, "errors": errors[:50], "n_errors": len(errors), "row_counts": counts}

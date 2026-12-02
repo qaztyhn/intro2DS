@@ -110,6 +110,21 @@ def test_t3_2_train_entry_missing_prediction_is_fine():
         assert (r.mrr_at_5, r.evaluated_entries) == (0.75, 2)
 
 
+def test_missing_paper_split_cannot_silently_reduce_evaluation_denominator():
+    f = fixture()
+    missing = "2507.99999"
+    labels = make_table("labels", [*f["labels"].to_pylist(), dict(
+        arxiv_id=missing, citation_key="lost", groundtruth_arxiv_id=R1, label_source="auto", member_id=M)])
+    predictions = pred_table([*f["predictions"].to_pylist(), dict(
+        arxiv_id=missing, partition="test", citation_key="lost", groundtruth_arxiv_id=R1, cand_1=R2)])
+    complete = make_table("splits", [*f["splits"].to_pylist(), dict(arxiv_id=missing, partition="test")])
+    scored = evaluate_mrr_at_5(predictions=predictions, labels=labels, splits=complete)
+    assert scored.mrr_at_5 == .5 and scored.evaluated_entries == 3
+    for scorer in (per_entry_reciprocal_rank, evaluate_mrr_at_5, contracts.evaluate_mrr_at_5):
+        with pytest.raises(ValueError, match=f"missing partition.*{missing}"):
+            scorer(predictions=predictions, labels=labels, splits=f["splits"])
+
+
 def test_predictions_may_contain_all_partitions():
     f = fixture()
     extra = {"arxiv_id": "2507.00009", "partition": "train", "citation_key": "t1", "groundtruth_arxiv_id": "x", "cand_1": "y"}
