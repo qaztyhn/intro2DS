@@ -175,14 +175,18 @@ M3 không có một CLI điều phối cả 7 stage: catalog dùng `inputs.prepa
 
 ### Đối chiếu đề và Q&A đã xác minh
 
-Đã đọc trực tiếp `matching.md` và bản CSV `[IntroDS] QA Replies - 2627-1 - Milestone 3.csv` được cung cấp, gồm STT 1–7. [Bảng đối chiếu yêu cầu](m3/docs/REQUIREMENTS.md) ghi nguồn, checksum và phân biệt phản hồi của thầy với lựa chọn triển khai của nhóm.
+Đã đối chiếu đề M3 và bản CSV `[IntroDS] QA Replies - 2627-1 - Milestone 3.csv` có **STT 1–11** (checksum và phiên bản file tại [bảng đối chiếu](m3/docs/REQUIREMENTS.md)). Phải phân biệt phản hồi của thầy với các lựa chọn triển khai riêng của nhóm.
 
 - **M3 Q&A STT 1 và 4.1.** Ít nhất 5 publication manual cho mỗi thành viên; quota 20 nhãn mỗi paper trong đề được tính trên các cặp entry–reference match được.
 - **M3 Q&A STT 4.1–2.** Thầy xác nhận entry không có reference tương ứng không phải sample hợp lệ trong Q. Pipeline giữ nhãn positive-only; đây là làm theo phản hồi đã đọc, dù bản đề mô tả cả all-negative rows. Paper đã dùng cho manual không được chuyển sang auto.
 - **M3 Q&A STT 4.3–4.** Chia tập chung toàn nhóm; tỷ lệ auto tính theo publication ngoài pool manual. Nhóm giữ cách chia mỗi thành viên góp một paper mỗi pool vào valid và test, và dùng ngưỡng auto valid/test 10 match như một kiểm soát chất lượng riêng.
-- **Đề, phần predictions.** Final export dùng `all_entries`: mỗi entry của publication thuộc splits có một hàng dự đoán; entry không có nhãn có ground truth null và không thuộc Q. `labeled_only` dành cho thử nghiệm/preview. Bản Q&A được cung cấp không có STT 8 hoặc 9.
+- **Đề và M3 Q&A STT 8.1.** Cả `all_entries` và `labeled_only` đều được chấp nhận. **Nhóm chọn** final export `all_entries`: mỗi entry của paper thuộc splits có một dòng, entry chưa có nhãn có ground truth null và không thuộc Q; `labeled_only` hiện chỉ hỗ trợ cho preview.
 - **M3 Q&A STT 2, 5, 6.** Dùng pipeline chung, trích dữ liệu theo ID range để mỗi thành viên host và nộp link riêng; được cập nhật nội dung tới hạn poster. Xác minh hạn cụ thể trên Moodle, không suy ra ngày nộp từ ngày chạy code.
 - **M3 Q&A STT 7.** Thí nghiệm che ID là kết quả phụ; kết quả chính vẫn từ pairs không mask.
+- **M3 Q&A STT 8.2.** Thầy không đặt số cặp match tối thiểu cho mỗi paper auto; `min_auto_eval_labels=10` là ngưỡng chất lượng do nhóm tự chọn cho valid/test.
+- **M3 Q&A STT 9.** Chia split trên pool chung, rồi xuất predictions theo đúng dải ID của mỗi thành viên với partition đã thống nhất.
+- **M3 Q&A STT 3, 4.7 và 10.** Nhóm được tự chọn phương pháp và định dạng nhãn trung gian; M3 không cần report/Jupyter Book riêng, nhưng cần giải thích feature, phân tích và kết quả trong README, chọn điểm nổi bật cho poster.
+- **M3 Q&A STT 11.** Cho phép thí nghiệm ứng viên mở rộng ngoài arXiv là thí nghiệm chính ngang với arXiv-only; ID Semantic Scholar có thể xuất trong predictions nếu giải thích trong Dataset Card, còn bảng references cuối vẫn chỉ giữ arXiv ID. **Code hiện tại chỉ triển khai arXiv-only** và checker không chấp nhận ID S2 trong predictions; muốn dùng lựa chọn mở rộng phải phát triển/thẩm định riêng.
 
 ### Nguồn gốc nhãn và trạng thái kết quả
 
@@ -215,7 +219,7 @@ Export cuối yêu cầu `snapshot_verified_against_tv2=true`, checksum của c�
 
 Assignment dùng trích dữ liệu theo thành viên phải khớp checksum toàn bảng từ labeling. Metadata easy/hard, nếu model dùng, phải có chuỗi checksum từ labeling qua model input; manual chưa ghi độ khó được báo `unspecified`. Khi sinh mask, dữ liệu BibTeX/catalog gốc cũng phải khớp snapshot trước và sau xử lý, kể cả thay đổi không làm đổi feature.
 
-Final checker kiểm tra schema/nullability và hierarchy theo từng `(arxiv_id, version)`. Mỗi node không phải root phải có đúng một `parent_id` phân biệt trong phiên bản đó; nhiều parent trong cùng phiên bản là lỗi. Deduplication cho phép cùng `element_id` được dùng lại ở các phiên bản khác nhau và gắn với parent khác nhau giữa các phiên bản. Quy tắc này theo cấu trúc cây và ví dụ lưu hierarchy qua các phiên bản trong [đề M2](https://hcmus-cs-ta.github.io/lab-book/intro-ds/statement/parsing/). Hàm `_check_graphs` của [validator M2](m2/src/parsing/validation.py) cũng phát hiện `multi_parent` trong từng phiên bản; final checker M3 chặn trường hợp đó. Xem [đối chiếu yêu cầu](m3/docs/REQUIREMENTS.md).
+Final checker kiểm tra schema/nullability và hierarchy theo từng `(arxiv_id, version)`. Mỗi node không phải root phải có đúng một `parent_id` phân biệt trong phiên bản đó; nhiều parent trong cùng phiên bản là lỗi. Deduplication cho phép cùng `element_id` được dùng lại ở các phiên bản khác nhau và gắn với parent khác nhau giữa các phiên bản. Quy tắc này theo cấu trúc cây và ví dụ lưu hierarchy qua các phiên bản trong [đề M2](https://hcmus-cs-ta.github.io/lab-book/intro-ds/statement/parsing/). Cả [validator M2](m2/src/parsing/validation.py) và final checker M3 đều chặn `multi_parent` trong cùng phiên bản; M2 cũng chặn cạnh trùng `duplicate_edge`. Xem [đối chiếu yêu cầu](m3/docs/REQUIREMENTS.md).
 
 Các ID arXiv trong dataset phải là base ID theo bộ kiểm tra cú pháp chung của M1, gồm cả dạng hiện đại và legacy, dùng chữ số ASCII và tháng `01`–`12`. Checker từ chối URL, tiền tố `arXiv:`, hậu tố version và khoảng trắng; việc chuẩn hóa diễn ra ở đầu vào. Kiểm tra này chạy offline, không chứng minh publication tồn tại. `ref_arxiv_id` có thể trỏ ra ngoài tập `papers` được xuất; prediction vẫn phải thuộc references của chính bài trích dẫn. Xem [phạm vi kiểm tra ID](m3/docs/EXPERIMENTS.md#kiểm-tra-độc-lập-dataset-đã-xuất).
 

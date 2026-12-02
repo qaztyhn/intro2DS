@@ -370,9 +370,9 @@ def test_nonstandard_root_id_is_a_warning(good):
     assert result["passed"] and only_check(result, "root_id_convention") == "warning"
 
 
-# ----------------------------------------------------------- warnings -------
+# --------------------------------------------------- hierarchy integrity ---
 
-def test_element_with_several_parents_is_counted_as_a_warning(tmp_path):
+def test_element_with_several_parents_is_a_validation_error(tmp_path):
     out = write_export(tmp_path / "m", fx.tv4_sentence_two_parents())
     tables = load(out)
     for table in ("hierarchy", "hierarchy_internal"):
@@ -381,11 +381,11 @@ def test_element_with_several_parents_is_counted_as_a_warning(tmp_path):
                 row["element_id"] = f"{KEY}#s2"
     save(out, tables, only=["hierarchy", "hierarchy_internal"])
     result = validation.validate_tables(out)
-    assert result["passed"] and only_check(result, "multi_parent") == "warning"
+    assert not result["passed"] and only_check(result, "multi_parent") == "error"
     assert result["counts"]["issues"]["multi_parent"]["total"] == 1
 
 
-def test_repeated_edge_is_counted_as_a_warning(tmp_path):
+def test_repeated_edge_is_a_validation_error(tmp_path):
     out = write_export(tmp_path / "r", fx.tv4_repeated_sentence_same_parent())
     tables = load(out)
     for table in ("hierarchy", "hierarchy_internal"):
@@ -394,7 +394,10 @@ def test_repeated_edge_is_counted_as_a_warning(tmp_path):
                 row["element_id"] = f"{KEY}#s1"
     save(out, tables, only=["hierarchy", "hierarchy_internal"])
     result = validation.validate_tables(out)
-    assert result["passed"] and only_check(result, "duplicate_edge") == "warning"
+    assert not result["passed"] and only_check(result, "duplicate_edge") == "error"
+
+
+# -------------------------------------------------------- nonfatal warnings ---
 
 
 def test_unknown_cite_key_is_a_warning_with_coverage(good):

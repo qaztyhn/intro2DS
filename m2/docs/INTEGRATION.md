@@ -106,6 +106,10 @@ within a version and cycle-unsafe reuse require separate representatives and
 explicit warnings to preserve the hierarchy under its fixed four-column schema.
 The handoff in `decisions/dedup_export.md` contains historical proposals; current
 policy supersedes its parent-dependent matching and no-TeX-root behavior.
+The independent M2 validator now treats `multi_parent` and `duplicate_edge` within
+one `(arxiv_id, version)` as errors (not warnings), matching the final M3 tree
+integrity requirement. References to the same element with different parents
+across *different* versions remain valid.
 Gathering remains a bounded literal
 TeX interpreter, with unsupported constructs explicitly partial/failed.
 Missing bibliography sources, unsupported TeX and real-data coverage remain QA
