@@ -131,6 +131,10 @@ if not report["ok"]:
 
 Bảng splits có thể chứa toàn nhóm; checker chỉ áp dụng yêu cầu coverage trong phạm vi `publication_ids` hiện kiểm tra. Mỗi paper thuộc splits trong phạm vi này phải còn ít nhất một entry BibTeX. Vì vậy, xóa đồng thời toàn bộ BibTeX và predictions của một paper cũng bị phát hiện. Paper được giao nhưng không thuộc splits không bị buộc có BibTeX hay predictions. Mọi prediction phải thuộc split tương ứng và đúng partition; các entry BibTeX của paper trong split phải có đủ predictions.
 
+Checker dùng chung [`valid_arxiv_id`](../../m1/src/schema.py) của M1 để kiểm tra cú pháp base ID: dạng hiện đại `YYMM.NNNN` hoặc `YYMM.NNNNN`, và dạng legacy `archive/YYMMNNN`, với chữ số ASCII và tháng `01`–`12`. Phạm vi gồm `publication_ids`, toàn bộ `splits.arxiv_id` trước khi chọn phạm vi thành viên, cột `arxiv_id` của cả sáu bảng xuất, `references.ref_arxiv_id`, cùng mọi `predictions.groundtruth_arxiv_id` và `cand_1`–`cand_5` khác null. Quy tắc cú pháp cũng áp dụng khi `preview=True`; null trong các cột prediction vẫn tuân theo schema và quy tắc số ứng viên.
+
+Ví dụ `2401.12345`, `0704.0001` và `hep-th/9901001` hợp lệ về cú pháp; `2413.12345`, `arXiv:2401.12345`, URL, ID kèm `v2` hoặc khoảng trắng bị từ chối trong bảng cuối. Checker báo lỗi, không sửa dữ liệu hay gọi API. Chuẩn hóa alias ở bước đầu vào trước khi ghi snapshot. Đây là kiểm tra cú pháp theo contract M1, không xác minh publication tồn tại, archive legacy có thật hoặc lịch cấp ID. Reference có thể nằm ngoài `publication_ids` và bảng `papers`; mọi ID dự đoán khác null vẫn phải thuộc references của chính publication trích dẫn.
+
 Không dựng lại splits từ chính predictions để gọi checker. Không truyền splits cho lượt kiểm tra chính thức sẽ nhận `ok=false`; `preview=True` vẫn dùng được để kiểm tra sơ bộ khi chưa có splits và không áp dụng yêu cầu coverage chính thức này. Dataset Hugging Face vẫn có sáu bảng; splits được giữ ở artifact labeling bên ngoài dataset.
 
 Sau khi đổi chuẩn hóa tiêu đề, chạy lại `m3.src.pairing` cho bảng gốc và từng mức che vì các file

@@ -61,6 +61,147 @@ def test_export_schema_and_row_counts(tmp_path):
     assert check_dataset(tmp_path / "ds", publication_ids=ALL, splits=fixture()["splits"])["ok"]
 
 
+def _replace_exported_reference_id(root, old, new):
+    """Change already-exported IDs consistently, leaving all foreign keys intact."""
+    columns = {"references": ["ref_arxiv_id"],
+               "predictions": ["groundtruth_arxiv_id", *[f"cand_{i}" for i in range(1, 6)]]}
+    for name, fields in columns.items():
+        for path in (root / "data" / name).glob("*.parquet"):
+            table = pq.read_table(path)
+            rows = table.to_pylist()
+            for row in rows:
+                for field in fields:
+                    if row[field] == old:
+                        row[field] = new
+            pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+
+
+@pytest.mark.parametrize("bad_id", [
+    "not-an-arxiv-id", "2413.12345", "2400.12345", "hep-th/9913001",
+    "2401.123", "2401.123456", "๒๔๐๑.๑๒๓๔๕", "arXiv:2401.12345",
+    "https://arxiv.org/abs/2401.12345", "https://arxiv.org/pdf/2401.12345.pdf",
+    "2401.12345v2", " 2401.12345 ", "2401.12345\n", "", " ",
+])
+@pytest.mark.parametrize("preview", [False, True])
+def test_checker_rejects_matching_invalid_reference_and_prediction_ids(tmp_path, bad_id, preview):
+    inputs = make_inputs()
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL, rows_per_shard=1)
+    assert check_dataset(root, publication_ids=ALL, splits=inputs.splits)["ok"]
+    old = inputs.references["ref_arxiv_id"][0].as_py()
+    _replace_exported_reference_id(root, old, bad_id)
+    before = {path: sha256(path) for path in root.rglob("*.parquet")}
+    report = check_dataset(root, publication_ids=ALL, splits=inputs.splits, preview=preview)
+    assert not report["ok"]
+    assert any("[references]" in e and "invalid base arXiv ID" in e and "ref_arxiv_id" in e
+               for e in report["errors"])
+    for field in ("groundtruth_arxiv_id", "cand_1"):
+        assert any("[predictions]" in e and "invalid base arXiv ID" in e and field in e
+                   for e in report["errors"])
+    assert not any("không thuộc references" in e for e in report["errors"])
+    # Validation reports aliases instead of silently normalizing published data.
+    assert {path: sha256(path) for path in before} == before
+
+
+def test_checker_rejects_invalid_reference_without_predictions(tmp_path):
+    inputs = make_inputs()
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL)
+    _replace_exported_reference_id(root, OTHER_REF, "2413.12345")
+    report = check_dataset(root, publication_ids=ALL, splits=inputs.splits)
+    assert not report["ok"]
+    assert any("[references]" in e and P2 in e and "invalid base arXiv ID" in e
+               for e in report["errors"])
+
+
+@pytest.mark.parametrize("field", ["groundtruth_arxiv_id", *[f"cand_{i}" for i in range(1, 6)]])
+def test_checker_checks_syntax_of_every_prediction_id_column(tmp_path, field):
+    inputs = make_inputs()
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL)
+    path = next((root / "data/predictions").glob("*.parquet"))
+    table = pq.read_table(path)
+    rows = table.to_pylist()
+    rows[0][field] = "not-an-arxiv-id"
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    report = check_dataset(root, publication_ids=ALL, splits=inputs.splits)
+    assert not report["ok"]
+    assert any("[predictions]" in e and "invalid base arXiv ID" in e and field in e
+               for e in report["errors"])
+
+
+@pytest.mark.parametrize("ref_id", ["0704.0001", "2401.12345", "hep-th/9901001", "math.GT/0309136"])
+def test_checker_accepts_modern_and_legacy_references_outside_exported_papers(tmp_path, ref_id):
+    inputs = make_inputs()
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL)
+    assert ref_id not in ALL
+    _replace_exported_reference_id(root, inputs.references["ref_arxiv_id"][0].as_py(), ref_id)
+    report = check_dataset(root, publication_ids=ALL, splits=inputs.splits)
+    assert report["ok"], report["errors"]
+
+
+@pytest.mark.parametrize("name", HF_TABLES)
+@pytest.mark.parametrize("preview", [False, True])
+def test_checker_checks_citing_id_syntax_in_every_table(tmp_path, name, preview):
+    inputs = make_inputs()
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL)
+    path = next((root / "data" / name).glob("*.parquet"))
+    table = pq.read_table(path)
+    rows = table.to_pylist()
+    bad_id = "2513.00001"
+    rows[0]["arxiv_id"] = bad_id
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    report = check_dataset(root, publication_ids=[*ALL, bad_id], splits=inputs.splits, preview=preview)
+    assert not report["ok"]
+    assert any(f"[{name}]" in e and "invalid base arXiv ID in arxiv_id" in e
+               for e in report["errors"])
+
+
+@pytest.mark.parametrize("bad_id", [None, 250700001, "not-an-arxiv-id", "2507.00001v2"])
+def test_checker_validates_publication_id_input_in_preview(tmp_path, bad_id):
+    root = tmp_path / "dataset"
+    export_dataset(make_inputs(), output_dir=root, publication_ids=ALL)
+    report = check_dataset(root, publication_ids=[*ALL, bad_id], preview=True)
+    assert not report["ok"]
+    assert any("[publication_ids] invalid base arXiv ID" in e for e in report["errors"])
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_checker_rejects_invalid_split_id_outside_member_slice(tmp_path, preview):
+    inputs = make_inputs()
+    root = tmp_path / "dataset"
+    export_dataset(inputs, output_dir=root, publication_ids=ALL)
+    splits = make_table("splits", inputs.splits.to_pylist() + [dict(arxiv_id="2513.00001", partition="valid")])
+    report = check_dataset(root, publication_ids=ALL, splits=splits, preview=preview)
+    assert not report["ok"]
+    assert any("[splits] invalid base arXiv ID in arxiv_id" in e for e in report["errors"])
+
+
+@pytest.mark.parametrize("arxiv_id,prefix", [
+    ("0704.0001", "0704-0001"), ("hep-th/9901001", "hep-th__9901001"),
+    ("math.GT/0309136", "math-GT__0309136"),
+])
+def test_checker_accepts_modern_and_legacy_citing_ids(tmp_path, arxiv_id, prefix):
+    inputs = make_inputs()
+    for name in (*HF_TABLES, "splits", "labels"):
+        table = getattr(inputs, name)
+        rows = table.to_pylist()
+        for row in rows:
+            if row["arxiv_id"] == P:
+                row["arxiv_id"] = arxiv_id
+                for field in ("element_id", "parent_id"):
+                    if field in row:
+                        row[field] = prefix + "#" + row[field].split("#", 1)[1]
+        setattr(inputs, name, pa.Table.from_pylist(rows, schema=table.schema))
+    root = tmp_path / "dataset"
+    ids = [arxiv_id, P2, P3]
+    export_dataset(inputs, output_dir=root, publication_ids=ids)
+    report = check_dataset(root, publication_ids=ids, splits=inputs.splits)
+    assert report["ok"], report["errors"]
+
+
 @pytest.mark.parametrize("shard_size", [1, 100])
 def test_check_dataset_reports_duplicate_elements(tmp_path, shard_size):
     from dataclasses import replace

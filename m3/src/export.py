@@ -15,6 +15,7 @@ import pyarrow.parquet as pq
 
 from m3.src.labels import AUTO_RULE_VERSION
 from m3.src.contracts import HF_TABLES, SCHEMAS, validate_table
+from m1.src.schema import valid_arxiv_id
 from m1.src.utils.common import paper_key
 from m2.src.parsing.hierarchy_graph import find_cycle
 
@@ -234,11 +235,17 @@ def check_dataset(output_dir, *, publication_ids, splits: pa.Table | None = None
     ``splits`` may contain the full group split; coverage is scoped to the supplied
     publication IDs. It must come from the trusted labeling run, never reconstructed
     from surviving predictions. Preview may omit it. No internal table is published.
+
+    IDs must use M1's base-ID syntax, including in preview. This is an offline
+    format check: it neither normalizes published values nor establishes existence.
     """
     root, ids = Path(output_dir), set(publication_ids)
     errors: list[str] = []
     counts: dict[str, int] = {}
     paper_ids: dict[str, set[str]] = {}
+    for a in sorted(ids, key=repr):
+        if not valid_arxiv_id(a):
+            errors.append(f"[publication_ids] invalid base arXiv ID: {a!r}")
     expected_partitions = None
     if splits is None:
         if not preview:
@@ -252,8 +259,13 @@ def check_dataset(output_dir, *, publication_ids, splits: pa.Table | None = None
         except ValueError as exc:
             errors.append(f"[splits] invalid independent splits: {exc}")
         else:
-            expected_partitions = {r["arxiv_id"]: r["partition"] for r in splits.to_pylist()
-                                   if r["arxiv_id"] in ids}
+            expected_partitions = {}
+            for r in splits.to_pylist():
+                a = r["arxiv_id"]
+                if not valid_arxiv_id(a):
+                    errors.append(f"[splits] invalid base arXiv ID in arxiv_id: {a!r}")
+                if a in ids:
+                    expected_partitions[a] = r["partition"]
 
     for name in HF_TABLES:
         counts[name] = 0
@@ -281,6 +293,9 @@ def check_dataset(output_dir, *, publication_ids, splits: pa.Table | None = None
             counts[name] += actual
             if shard.metadata.num_rows != actual:
                 errors.append(f"[{name}] tổng dòng shard {shard.metadata.num_rows} khác số dòng bảng {actual}")
+        for a in sorted(paper_ids[name]):
+            if not valid_arxiv_id(a):
+                errors.append(f"[{name}] invalid base arXiv ID in arxiv_id: {a!r}")
         if extra := paper_ids[name] - ids:
             errors.append(f"[{name}] có arxiv_id ngoài publication_ids: {sorted(extra)[:5]}")
     if counts["papers"] > len(paper_ids["papers"]):
@@ -328,8 +343,8 @@ def check_dataset(output_dir, *, publication_ids, splits: pa.Table | None = None
     for r in _rows(root, "references", ["arxiv_id", "ref_arxiv_id"]):
         candidates = refs.setdefault(r["arxiv_id"], set())
         ref = r["ref_arxiv_id"]
-        if not (ref or "").strip():
-            errors.append(f"[references] empty ref_arxiv_id for {r['arxiv_id']}")
+        if not valid_arxiv_id(ref):
+            errors.append(f"[references] {r['arxiv_id']}: invalid base arXiv ID in ref_arxiv_id: {ref!r}")
         elif ref in candidates:
             errors.append(f"[references] duplicate key {(r['arxiv_id'], ref)}")
         candidates.add(ref)
@@ -363,6 +378,8 @@ def check_dataset(output_dir, *, publication_ids, splits: pa.Table | None = None
         # 5. mọi ID ứng viên / groundtruth khác null phải thuộc references của CHÍNH bài
         for c in cols:
             v = r[c]
+            if v is not None and not valid_arxiv_id(v):
+                errors.append(f"[predictions] {key}: invalid base arXiv ID in {c}: {v!r}")
             if v is not None and v not in allowed:
                 errors.append(f"[predictions] {key}: {c}='{v}' không thuộc references của bài {r['arxiv_id']}")
 
