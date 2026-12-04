@@ -1,0 +1,7 @@
+/* Match narrative notebook outputs to the surrounding MyST article text. */
+.article .jp-RenderedHTMLCommon:has(.book-prose) {
+  font-family: inherit;
+  font-size: 1rem;
+  line-height: 1.75;
+  color: var(--myst-color-prose-body);
+}

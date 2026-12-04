@@ -10,6 +10,10 @@ The project consists of three milestones:
 2. **Parsing:** Parse LaTeX documents, extract BibTeX entries, and remove duplicates.
 3. **Matching:** Match BibTeX entries with reference metadata using machine learning.
 
+## Jupyter Book report source
+
+The report source submitted together with the pipeline is in [`jupyter-book/`](jupyter-book/SOURCE_SNAPSHOT.md): MyST Markdown chapters with executable code cells, build configuration, Python helpers and report export/validation scripts for M1–M3. The published book remains at <https://rabbitvn66.github.io/intro2DS-book/>; the separate [build repository](https://github.com/rabbitvn66/intro2DS-book/tree/a003f8494fcd293d850ba6365cef98a408fb1b9c) retains the report data inputs.
+
 ## Milestone 1 — Data Crawling
 
 The crawler supports:

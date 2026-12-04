@@ -1,0 +1,31 @@
+# Corpus results input contract
+
+The book scans available `*.json` files in this directory. One file represents one member range and its paired M1/M2 snapshot. A `status: pending` row is displayed as unavailable and excluded from all totals; absent counts must never be encoded as zero.
+
+Use `code-repo-tools/export_corpus_results.py PLAN.json --out book/data/corpus_results` to produce summaries and coverage CSVs from local corpus/report paths or cached JSON bundles selected from shared ZIPs. Acquisition is separate from export. Do not run a crawler or access Drive from book code cells.
+
+A plan entry contains `member`, `ids_file`, `source`, and either `m1_dir` or `m1_bundles`. For M2 supply `m2_qa` plus `m2_report`, or `m2_bundles`. Optional `m2_version_coverage` contains independently observed output-version identities. For actual root/hierarchy checks use `m2_table_coverage` (`arxiv_id,version,has_hierarchy`). Optional `m2_partial_qa_summary` and `m2_partial_qa_csv` supply the read-only QA summary and per-paper findings. Coverage/QA CSVs are copied into `qa/`; summaries are embedded under `m2.partial_qa`. All source paths in a plan refer to already verified inputs.
+
+Each available range JSON contains:
+
+- `schema_version: 1`, `member` (string), `status: available`, and `expected_publications`.
+- `m1`: assigned/observed/complete publication counts, metadata and extraction status counts, references totals/statuses, version histogram, paired corpus-size totals and measured/unmeasured counts.
+- `m2`: publication and version status counts, missing-publication count, non-root element and BibTeX counts before/after dedup, citation counts, validator errors/warnings and export-coverage consistency counts.
+- `coverage_file` and `versions_file`: relative CSV filenames in this directory.
+- `source`, `evidence`, `definitions`: snapshot origin, source hashes and measurement definitions. ZIP evidence records selected JSON digests, file ID and archive size; it is not a claimed whole-ZIP content hash.
+
+Publication denominators include every assigned ID. Version denominators include every recorded version, including no-TeX and failures. M2 usage success is status-based `ok + partial`, not validated completeness or guaranteed usability for every task. A partial output can contain only a document root. `m2_usable_versions` preserves status/output coverage; `m2_hierarchy_versions` measures actual hierarchy edges and remains null when no table QA is available. No-TeX and missing records are excluded from the usage numerator. M1 completeness and M2 parsing output are separate measurements.
+
+`m2.version_status_file`, when present, contains one row per parsed publication/version with status, has_tex and diagnostic codes. Its usable-version identities must match the independently observed table roots. The source processing reports for 24120085 are selected whole-publication in the merged-table order; the complete version CSV resolves strict ok/partial classifications without changing the M1 snapshot or its measured bytes.
+
+For corpus-size comparisons, `before_bytes` and `after_m1_bytes` must be paired over the same `papers_measured` publications with complete measurements for all versions; excluded publications are counted in `papers_unmeasured`. Parser-derived source bytes are never substituted for the M1 corpus view.
+
+New ranges use the same available JSON and coverage CSV schema; tables and charts scan these files automatically. Keep source provenance and validate sums before rebuilding.
+
+For a verified merged snapshot without per-publication processing reports, `m2_verified_summary` may point to a normalized JSON containing `summary`, `publications`, `evidence`, and `definition`. `ok_or_partial` is a measurement bucket, not a parser status. It preserves known output coverage while strict ok/partial classification remains unknown. `status_detail_available: false` prevents reporting a strict ok rate from this bucket. Version no_tex/failure counts can be retained only when the source QA scopes and overlaps have been checked. Complete failure examples and publication registries may identify no-output publications as failed/no_tex separately. An unavailable pre-dedup count is null with its explanation in `unavailable_measurements`; never sum overlapping run totals. For 24120085, `m2.bibtex_before` is derived in `evidence/24120085_bibtex_before.json` (sum of the five pass totals minus the seven publications counted twice, whose per-publication numbers come from re-running M2 for those seven only; `code-repo-tools/rerun_m2_overlap.py` and `derive_bibtex_before_085.py`); `validate_corpus_results.py` recomputes both subtractions from that file.
+
+The CSVs contain per-publication/version coverage only, not article text. Raw JSON bundles and downloads stay outside this directory. The independent Colab benchmark in `../m1_colab_time_ram.json` is not a runtime measurement for these corpus snapshots.
+
+Collection attempts are distinct from available corpus records. When state/retry evidence exists, pass both `m1_collection_audit` (summary JSON) and `m1_missing_audit` (per-ID CSV) in the export plan. The exporter verifies the missing-ID set against corpus coverage and writes them under `evidence/`, referenced by `m1.collection_audit_file`. Counts such as `observed` and `complete` retain the physical corpus scope. Confirmed collection failures without M2 input are classified as `upstream_failed` in the end-to-end publication results; this is not a parser attempt or a parser-version status. Such IDs remain in the assigned denominator, contribute zero output versions, and are excluded from `publications_missing` (unknown outcome). `publications_reported` still counts actual parser reports. The audit summary preserves Drive file IDs and content hashes without publishing raw logs.
+
+`unsupported_formats.csv` records confirmed unsupported-format cases. `outer_format` describes compression; `inner_format` describes the decompressed bytes. The `evidence` column identifies direct archive-header inspection or confirmation by the team. Archive size remains empty when it was not independently measured. These are confirmed cases, not a rule assigning every unknown format to HTML.
