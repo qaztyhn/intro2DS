@@ -9,8 +9,6 @@ Nhập môn Khoa học Dữ liệu, Milestones 1–3. Đồ án xây dựng chu�
 | Sách (GitHub Pages) | <https://rabbitvn66.github.io/intro2DS-book/> |
 | Repo mã nguồn | <https://github.com/qaztyhn/intro2DS> |
 | Báo cáo chính thức của M3 | [README của repo mã nguồn](https://github.com/qaztyhn/intro2DS#readme). Theo Q&A M3 STT 10, M3 không có report riêng nên README đó là báo cáo; sách chỉ bổ sung |
-| Dataset Hugging Face, 24120085 | <https://huggingface.co/datasets/Maylyn/intro2ds-arxiv-24120085> |
-| Dataset Hugging Face, 24120027 / 24120046 / 24120058 | TODO |
 
 ## Thành viên và phân công
 
