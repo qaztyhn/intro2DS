@@ -65,7 +65,7 @@ Crawler hỗ trợ:
 
 - Khám phá bài báo và các version của chúng
 - Tải nguồn LaTeX
-- Giữ corpus `.tex`/`.bib` của M1 trong `m1_source/` (theo phần Q&A cho phép khôi phục BBL), lưu các asset văn bản gốc trong `original_assets/`, và sinh đầu vào parser của M2 trong `source/`. [Cấu trúc thư mục nguồn và lý do](m1/docs/SOURCE_RECOVERY.md#source-layout-and-retention-decision)
+- Giữ corpus `.tex`/`.bib` của M1 trong `m1_source/`, lưu các asset văn bản gốc trong `original_assets/`, và sinh đầu vào parser của M2 trong `source/`. [Cấu trúc thư mục nguồn và lý do](m1/docs/SOURCE_RECOVERY.md#source-layout-and-retention-decision)
 - Thu thập references từ Semantic Scholar
 - Ghi lỗi và chỉ số hiệu năng
 
@@ -164,9 +164,9 @@ Các lượt crawl M1 mới lưu giữ asset văn bản gốc và sinh đầu v�
 
 ## Milestone 3 — Matching
 
-M3 xếp hạng references của mỗi paper cho từng entry BibTeX, đánh giá MRR@5 và xuất dataset theo thành viên. Dùng Python >= 3.11 (do `hashlib.file_digest`), khuyến nghị Python 3.12. Cài môi trường bằng `python -m pip install -r m3/src/requirements.txt`. Cài thêm `python -m pip install -r m3/src/requirements-extra.txt` để kiểm thử streaming Hugging Face, tải dataset lên Hub hoặc làm poster. Mã xử lý và CLI trong `m3/src/`, công cụ phân tích trong `m3/src/tools/`, cấu hình đường dẫn và thành viên trong `m3/configs/`, kiểm thử trong `m3/tests/`. Xem [đặc trưng](m3/docs/FEATURES.md), [gán nhãn](m3/docs/LABELS.md) và [thí nghiệm](m3/docs/EXPERIMENTS.md).
+M3 xếp hạng references của mỗi paper cho từng entry BibTeX, đánh giá MRR@5 và xuất dataset theo thành viên. Dùng Python >= 3.11 (do `hashlib.file_digest`), khuyến nghị Python 3.12. Cài môi trường bằng `python -m pip install -r m3/src/requirements.txt`. Cài thêm `python -m pip install -r m3/src/requirements-extra.txt` để kiểm thử streaming Hugging Face, tải dataset lên Hub hoặc làm poster. Mã xử lý và CLI trong `m3/src/`, công cụ phân tích trong `m3/src/tools/`, cấu hình đường dẫn và thành viên trong `m3/configs/`, kiểm thử trong `m3/tests/`. 
 
-Mục lục M3: [Bài toán và pipeline](#bài-toán-và-pipeline) · [Gán nhãn](#gán-nhãn) · [Thiết lập thí nghiệm](#thiết-lập-thí-nghiệm) · [Kết quả](#kết-quả) · [Dataset](#dataset) · [Tái lập](#tái-lập) · [Thứ tự chạy](#thứ-tự-chạy) · [Tạo lại artifact](#tạo-lại-artifact-sau-khi-sửa-deduplication) · [Đối chiếu đề và Q&A](#đối-chiếu-đề-và-qa-đã-xác-minh) · [Nguồn gốc nhãn](#nguồn-gốc-nhãn-và-trạng-thái-kết-quả) · [Hạn chế](#hạn-chế)
+Mục lục M3: [Bài toán và pipeline](#bài-toán-và-pipeline) · [Gán nhãn](#gán-nhãn) · [Thiết lập thí nghiệm](#thiết-lập-thí-nghiệm) · [Kết quả](#kết-quả) · [Dataset](#dataset) · [Tái lập](#tái-lập) · [Thứ tự chạy](#thứ-tự-chạy) · [Tạo lại artifact](#tạo-lại-artifact-sau-khi-sửa-deduplication) · [Nguồn gốc nhãn](#nguồn-gốc-nhãn-và-trạng-thái-kết-quả) · [Hạn chế](#hạn-chế)
 
 ### Bài toán và pipeline
 
@@ -263,7 +263,7 @@ Q là tập entry **có GT** của partition được chấm; entry GT trống k
 **Thí nghiệm bổ sung** (chi tiết ở [chương 6](https://rabbitvn66.github.io/intro2DS-book/evaluation-1)):
 
 - **Ablation theo nhóm feature**, chạy với cả LightGBM (mô hình được chọn) và Logistic Regression: bỏ lần lượt từng nhóm trong 7 nhóm, train lại trên cùng train split, đánh giá bằng CV 5 fold rồi valid/test. Δ là điểm khi bỏ nhóm trừ điểm đủ feature của cùng mô hình.
-- **Che ID có train lại.** Câu hỏi: *nếu dữ liệu luôn thiếu ID thì train được mô hình tốt cỡ nào?* Che `arxiv_id_match` theo entry ở mức 0%, 25%, 50%, 100% (chọn entry bằng hash, seed 2026), rồi train và chọn siêu tham số lại bằng CV ở từng mức. Lý do che ID: ID gần như là lối tắt tra cứu, nhãn auto được sinh bởi luật có dùng ID, và nhiều entry thực tế không có ID. Đây là kết quả phụ (Q&A M3 STT 7); kết quả chính dùng pairs không che.
+- **Che ID có train lại.** Câu hỏi: *nếu dữ liệu luôn thiếu ID thì train được mô hình tốt cỡ nào?* Che `arxiv_id_match` theo entry ở mức 0%, 25%, 50%, 100% (chọn entry bằng hash, seed 2026), rồi train và chọn siêu tham số lại bằng CV ở từng mức. Lý do che ID: ID gần như là lối tắt tra cứu, nhãn auto được sinh bởi luật có dùng ID, và nhiều entry thực tế không có ID. Đây là kết quả phụ; kết quả chính dùng pairs không che.
 - **Robustness sau huấn luyện.** Câu hỏi: *model đã train với đủ feature chịu được bao nhiêu khi lúc suy luận bị thiếu trường?* Không train lại; che 6 nhánh (title, author, ID, title+ID, title+author, title+author+ID) trên entry của valid/test ở mức 25%, 50%, 100%, cho 3 phương án (title baseline, LR, LightGBM). Phép đo này khác che có train lại: nó không cho biết model học được gì nếu train trên dữ liệu thiếu.
 
 ### Kết quả
@@ -341,7 +341,7 @@ M3 xuất **sáu bảng Parquet phẳng** cho mỗi thành viên (một Dataset 
 | `bibtex` | `arxiv_id`, `citation_key` | entry_type, title, authors, year, doi, journal, url |
 | `predictions` | `arxiv_id`, `citation_key` | `partition`, `groundtruth_arxiv_id`, `cand_1` … `cand_5` |
 
-**Phạm vi.** `papers`, `references`, `elements`, `hierarchy`, `bibtex` bao phủ cả range 5.000 bài của mỗi thành viên. `predictions` chỉ gồm các bài thuộc train/valid/test (partition dùng chung toàn nhóm); mỗi thành viên chỉ giữ dải ID của mình (Q&A M3 STT 9). Scope là `all_entries`: mỗi entry của bài thuộc split có một dòng, GT chưa biết là null và không thuộc Q; `cand_1`…`cand_5` là thứ tự xếp hạng, null nếu pool có dưới năm candidate. Một bài trích dẫn có thể trỏ tới reference nằm ngoài dải của thành viên. Schema, quan hệ giữa bảng và các bất biến của checker: [chương 7](https://rabbitvn66.github.io/intro2DS-book/dataset).
+**Phạm vi.** `papers`, `references`, `elements`, `hierarchy`, `bibtex` bao phủ cả range 5.000 bài của mỗi thành viên. `predictions` chỉ gồm các bài thuộc train/valid/test (partition dùng chung toàn nhóm); mỗi thành viên chỉ giữ dải ID của mình. Scope là `all_entries`: mỗi entry của bài thuộc split có một dòng, GT chưa biết là null và không thuộc Q; `cand_1`…`cand_5` là thứ tự xếp hạng, null nếu pool có dưới năm candidate. Một bài trích dẫn có thể trỏ tới reference nằm ngoài dải của thành viên. Schema, quan hệ giữa bảng và các bất biến của checker: [chương 7](https://rabbitvn66.github.io/intro2DS-book/dataset).
 
 
 ### Tái lập
@@ -387,7 +387,7 @@ M3 không có một CLI điều phối cả 7 stage: catalog dùng `inputs.prepa
 
    `--bibtex` là bắt buộc cho `labeling run`, kể cả lượt chẩn đoán dùng override manifest. Lệnh kiểm tra fingerprint của các dòng manual đã điền nhãn và checksum của snapshot thực sự được truyền vào. Manifest ghi `bibtex_snapshot_verified` và `manual_fingerprints_verified`; export chính thức yêu cầu cả hai bằng true. Hàm import mức thấp có chế độ legacy tường minh cho CSV không có fingerprint, được mô tả trong [LABELS.md](m3/docs/LABELS.md), nhưng chế độ đó không tạo lượt labeling đã xác minh.
 
-   Luật hiện tại là `auto_rule_v8`: chỉ dùng năm arXiv dự phòng khi ngày reference thiếu/không đọc được, giữ ngày S2 hợp lệ theo Q&A M1. Manifest pairing/labeling khai báo luật cũ bị từ chối. Chạy lại `m3.src.pairing` rồi `m3.src.labeling run` trước khi dựng đầu vào model. Labeling kiểm tra đủ ứng viên và query của paper được chọn theo catalog độc lập, tránh nhận match giả do thiếu dòng pairs.
+   Luật hiện tại là `auto_rule_v8`: chỉ dùng năm arXiv dự phòng khi ngày reference thiếu/không đọc được, giữ ngày S2 hợp lệ. Manifest pairing/labeling khai báo luật cũ bị từ chối. Chạy lại `m3.src.pairing` rồi `m3.src.labeling run` trước khi dựng đầu vào model. Labeling kiểm tra đủ ứng viên và query của paper được chọn theo catalog độc lập, tránh nhận match giả do thiếu dòng pairs.
 
 4. Dựng thư mục đầu vào model mới từ lượt labeling hoàn tất. Công cụ yêu cầu manifest labeling có `complete=true`, kiểm tra SHA-256 của pairs, queries, labels, splits và hai registry manual/auto, rồi lọc pairs và queries theo paper trong splits. `label_meta.csv` được sao chép/xác minh khi có trong manifest và model tự nạp; không cần chỉ CSV bên ngoài. Huấn luyện và xuất với cấu hình đường dẫn của nhóm.
 
