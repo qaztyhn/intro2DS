@@ -17,7 +17,7 @@ Nhóm 5 — thành viên:
 | 24120027 | Lý Ngọc Châu |
 | 24120046 | Nguyễn Hà Minh Hiền |
 | 24120058 | Nguyễn Lưu Hương |
-| 24120085 | Lê Nguyễn Thuỳ Linh |(https://huggingface.co/datasets/Maylyn/intro2ds-arxiv-24120085) |
+| 24120085 | Lê Nguyễn Thuỳ Linh|
 
 - **Jupyter Book** (M1–M3, có biểu đồ tương tác): <https://rabbitvn66.github.io/intro2DS-book/>. Sách nằm ở repo riêng [`rabbitvn66/intro2DS-book`](https://github.com/rabbitvn66/intro2DS-book) và được deploy bằng GitHub Pages.
 
@@ -226,7 +226,7 @@ Kiểm tra bằng cách chạy lại luật trên toàn bộ entry của 20 pape
 
 ### Thiết lập thí nghiệm
 
-**Feature (23 cột, 7 nhóm).** Mỗi cặp entry–reference thành một vector số/Boolean; dùng các phép đo chuỗi cổ điển, không embedding, không dùng hierarchy M2. Lý do chọn: tiêu đề khác định dạng hoặc bị rút gọn (nên có so khớp toàn chuỗi, tập từ và trigram ký tự), tên tác giả viết tắt, năm preprint khác năm xuất bản, nhiều entry không có định danh trực tiếp, và độ khó khác nhau giữa các tập candidate (nên có feature tương đối: rank, gap, margin, z-score trong tập ứng viên). Giá trị thiếu được giữ riêng với "không khớp" qua các cờ `*_missing`. Các cột chẩn đoán `auto_*` của luật gán nhãn **không** là feature. Chi tiết: [FEATURES.md](m3/docs/FEATURES.md), [chương 4](https://rabbitvn66.github.io/intro2DS-book/features).
+**Feature (23 cột, 7 nhóm).** Mỗi cặp entry–reference thành một vector số/Boolean; dùng các phép đo chuỗi cổ điển, không embedding, không dùng hierarchy M2. Lý do chọn: tiêu đề khác định dạng hoặc bị rút gọn (nên có so khớp toàn chuỗi, tập từ và trigram ký tự), tên tác giả viết tắt, năm preprint khác năm xuất bản, nhiều entry không có định danh trực tiếp, và độ khó khác nhau giữa các tập candidate (nên có feature tương đối: rank, gap, margin, z-score trong tập ứng viên). Giá trị thiếu được giữ riêng với "không khớp" qua các cờ `*_missing`. Các cột chẩn đoán `auto_*` của luật gán nhãn **không** là feature. Chi tiết:  [chương 4](https://rabbitvn66.github.io/intro2DS-book/features).
 
 | Nhóm | Số feature | Feature |
 |---|---:|---|
