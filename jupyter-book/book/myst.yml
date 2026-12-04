@@ -1,0 +1,48 @@
+version: 1
+project:
+  title: arXiv Project — Nhóm 5
+  subtitle: Nhập môn Khoa học Dữ liệu — Thu thập, phân tích và đối sánh
+  authors:
+    - name: 24120027 - Lý Ngọc Châu
+    - name: 24120046 - Nguyễn Hà Minh Hiền
+    - name: 24120058 - Nguyễn Lưu Hương
+    - name: 24120085 - Lê Nguyễn Thuỳ Linh
+  github: https://github.com/qaztyhn/intro2DS
+  toc:
+    - file: index.md
+    - title: M1 — Thu thập dữ liệu
+      children:
+        - file: m1/01_overview.md
+        - file: m1/02_bounded_pipeline.md
+        - file: m1/03_pipeline_stages.md
+        - file: m1/04_fault_tolerance.md
+        - file: m1/05_results.md
+        - file: m1/06_evaluation.md
+        - file: m1/07_conclusion.md
+    - title: M2 — Phân tích và chuẩn hóa
+      children:
+        - file: m2/index.md
+        - file: m2/07_profiling.md
+        - file: m2/02_gathering.md
+        - file: m2/03_hierarchy.md
+        - file: m2/04_standardization.md
+        - file: m2/05_bibliography.md
+        - file: m2/06_element_dedup.md
+        - file: m2/08_results_qa.md
+        - file: m2/09_performance.md
+        - file: m2/10_conclusion.md
+    - title: M3 — Đối sánh tài liệu tham khảo
+      children:
+        - file: m3/index.md
+        - file: m3/02_preprocessing.md
+        - file: m3/03_labelling.md
+        - file: m3/04_features.md
+        - file: m3/05_modeling.md
+        - file: m3/06_evaluation.md
+        - file: m3/07_dataset.md
+        - file: m3/08_conclusion.md
+site:
+  template: book-theme
+  title: arXiv Project — Nhóm 5
+  options:
+    style: book-prose.css
