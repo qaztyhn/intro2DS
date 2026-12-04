@@ -1,26 +1,25 @@
-# Introduction to Data Science Project
+# Đồ án Nhập môn Khoa học Dữ liệu
 
-## Overview
+## Tổng quan
 
-This project implements a data processing pipeline for scientific papers from arXiv.
+Đồ án xây dựng pipeline xử lý dữ liệu cho các bài báo khoa học trên arXiv.
 
-The project consists of three milestones:
+Đồ án gồm ba milestone:
 
-1. **Data Crawling:** Collect paper metadata, LaTeX source files, and reference metadata.
-2. **Parsing:** Parse LaTeX documents, extract BibTeX entries, and remove duplicates.
-3. **Matching:** Match BibTeX entries with reference metadata using machine learning.
+1. **Thu thập dữ liệu (Data Crawling):** thu thập metadata của bài báo, file nguồn LaTeX và metadata của references.
+2. **Parsing:** parse tài liệu LaTeX, trích xuất entry BibTeX và loại bỏ trùng lặp.
+3. **Matching:** ghép entry BibTeX với metadata của references bằng học máy.
 
-Nhóm 5 — thành viên và dataset Hugging Face (mỗi thành viên host phần dải ID của mình, theo Q&A M3 STT 9):
+Nhóm 5 — thành viên:
 
-| MSSV | Họ tên | Dataset Hugging Face |
-|---|---|---|
-| 24120027 | Lý Ngọc Châu | TODO |
-| 24120046 | Nguyễn Hà Minh Hiền | TODO |
-| 24120058 | Nguyễn Lưu Hương | TODO |
-| 24120085 | Lê Nguyễn Thuỳ Linh | [Maylyn/intro2ds-arxiv-24120085](https://huggingface.co/datasets/Maylyn/intro2ds-arxiv-24120085) |
+| MSSV | Họ tên |
+|---|---|
+| 24120027 | Lý Ngọc Châu |
+| 24120046 | Nguyễn Hà Minh Hiền |
+| 24120058 | Nguyễn Lưu Hương |
+| 24120085 | Lê Nguyễn Thuỳ Linh |(https://huggingface.co/datasets/Maylyn/intro2ds-arxiv-24120085) |
 
 - **Jupyter Book** (M1–M3, có biểu đồ tương tác): <https://rabbitvn66.github.io/intro2DS-book/>. Sách nằm ở repo riêng [`rabbitvn66/intro2DS-book`](https://github.com/rabbitvn66/intro2DS-book) và được deploy bằng GitHub Pages.
-- **Báo cáo của M3 là README này cùng poster**: theo Q&A M3 STT 10, M3 không có report hay Jupyter Book riêng ([đối chiếu](#đối-chiếu-đề-và-qa-đã-xác-minh)). Sách chỉ là tài liệu bổ sung; mục nào sách có biểu đồ hoặc chi tiết hơn thì README đặt link sang sách.
 
 ### Pipeline tổng
 
@@ -56,57 +55,53 @@ Quy mô M1–M2 theo range (không trộn mẫu số: publication tính trên 5.
 
 Nguồn: `book/data/corpus_results/*.json` của repo sách (nhánh `linh/cleanup`; số BibTeX trước/sau dedup của 24120085 lấy từ lần tổng hợp trong cùng thư mục). Trạng thái M2 là trạng thái parser (`ok`, `partial`, `no_tex`, `failed`), không phải kiểm chứng nội dung đầy đủ.
 
-## Jupyter Book report source
+## Mã nguồn báo cáo Jupyter Book
 
-The report source submitted together with the pipeline is in [`jupyter-book/`](jupyter-book/SOURCE_SNAPSHOT.md): MyST Markdown chapters with executable code cells, build configuration, Python helpers and report export/validation scripts for M1–M3. The published book remains at <https://rabbitvn66.github.io/intro2DS-book/>; the separate [build repository](https://github.com/rabbitvn66/intro2DS-book/tree/a003f8494fcd293d850ba6365cef98a408fb1b9c) retains the report data inputs.
+Mã nguồn báo cáo nộp kèm pipeline nằm trong [`jupyter-book/`](jupyter-book/SOURCE_SNAPSHOT.md): các chương MyST Markdown có code cell chạy được, cấu hình build, các hàm hỗ trợ bằng Python và script xuất/kiểm tra báo cáo cho M1–M3. Sách đã deploy vẫn ở <https://rabbitvn66.github.io/intro2DS-book/>; [repo build](https://github.com/rabbitvn66/intro2DS-book/tree/a003f8494fcd293d850ba6365cef98a408fb1b9c) riêng giữ lại dữ liệu đầu vào của báo cáo.
 
-## Milestone 1 — Data Crawling
+## Milestone 1 — Thu thập dữ liệu
 
-The crawler supports:
+Crawler hỗ trợ:
 
-- Discovering papers and their versions
-- Downloading LaTeX sources
-- Keeping the M1 `.tex`/`.bib` corpus in `m1_source/` with the Q&A allowance for
-  BBL recovery, retaining original text assets in `original_assets/`, and deriving
-  M2 parser inputs in `source/`. [Source layout and rationale](m1/docs/SOURCE_RECOVERY.md#source-layout-and-retention-decision)
-- Collecting references from Semantic Scholar
-- Recording errors and performance metrics
+- Khám phá bài báo và các version của chúng
+- Tải nguồn LaTeX
+- Giữ corpus `.tex`/`.bib` của M1 trong `m1_source/` (theo phần Q&A cho phép khôi phục BBL), lưu các asset văn bản gốc trong `original_assets/`, và sinh đầu vào parser của M2 trong `source/`. [Cấu trúc thư mục nguồn và lý do](m1/docs/SOURCE_RECOVERY.md#source-layout-and-retention-decision)
+- Thu thập references từ Semantic Scholar
+- Ghi lỗi và chỉ số hiệu năng
 
-## Project Structure
+## Cấu trúc dự án
 
-- `m1/src/main.py`: Pipeline orchestration (`python -m m1.src.main` from the repository root)
-- `m1/src/config.py`: Load and validate the run config
-- `m1/src/schema.py`: Manifest fields and path/ID validation
-- `m1/src/metrics.py`: Performance monitoring (`metrics_events.jsonl`, `ResourceMonitor`)
-- `m1/src/alternative_methods/`: Paper metadata and version discovery
-  - `arxiv_api.py`: Baseline discovery through the arXiv API
-  - `oai_pmh.py`: D1 discovery through arXiv OAI-PMH
-  - `kaggle.py`: Discovery from the Kaggle arXiv metadata snapshot
-- `m1/src/downloader/`: Source downloading
-  - `http.py`: Download LaTeX sources, one request per version
-- `m1/src/stages/`: Pipeline stages after download
-  - `extract.py`: Source extraction
-  - `references.py`: Reference metadata collection
-  - `storage.py`: Data storage
-  - `validation.py`: Data validation (used by storage)
-- `m1/src/utils/`: Shared helpers
-  - `common.py`: Status constants, paper IDs, JSON I/O, run event log, stopwatch
-  - `http.py`: HTTP helpers (throttling, retries)
-  - `errors.py`: Error codes
-- `m1/src/tools/`: Standalone scripts for benchmark, recovery and source audits
-- `m1/configs/`: Run configs (`*.yaml`) and ID lists (`*.txt`)
-- `m1/tests/`, `m2/tests/`: Offline unit tests
-- `m1/docs/`, `m2/docs/`: Design and execution notes
+- `m1/src/main.py`: điều phối pipeline (`python -m m1.src.main` chạy từ thư mục gốc của repo)
+- `m1/src/config.py`: nạp và kiểm tra cấu hình của một lượt chạy
+- `m1/src/schema.py`: các trường của manifest và kiểm tra đường dẫn/ID
+- `m1/src/metrics.py`: giám sát hiệu năng (`metrics_events.jsonl`, `ResourceMonitor`)
+- `m1/src/alternative_methods/`: khám phá metadata bài báo và các version
+  - `arxiv_api.py`: khám phá baseline qua arXiv API
+  - `oai_pmh.py`: khám phá D1 qua arXiv OAI-PMH
+  - `kaggle.py`: khám phá từ snapshot metadata arXiv trên Kaggle
+- `m1/src/downloader/`: tải nguồn
+  - `http.py`: tải nguồn LaTeX, mỗi version một request
+- `m1/src/stages/`: các stage của pipeline sau khi tải
+  - `extract.py`: giải nén nguồn
+  - `references.py`: thu thập metadata references
+  - `storage.py`: lưu trữ dữ liệu
+  - `validation.py`: kiểm tra dữ liệu (được `storage` dùng)
+- `m1/src/utils/`: các hàm dùng chung
+  - `common.py`: hằng số trạng thái, ID bài báo, đọc/ghi JSON, log sự kiện của lượt chạy, đồng hồ bấm giờ
+  - `http.py`: hàm hỗ trợ HTTP (giới hạn tốc độ, retry)
+  - `errors.py`: mã lỗi
+- `m1/src/tools/`: các script độc lập để benchmark, khôi phục và kiểm tra nguồn
+- `m1/configs/`: cấu hình chạy (`*.yaml`) và danh sách ID (`*.txt`)
+- `m1/tests/`, `m2/tests/`: unit test chạy offline
+- `m1/docs/`, `m2/docs/`: ghi chú thiết kế và hướng dẫn thực thi
 
-## Repository layout
+## Bố cục repo
 
-Code is split by milestone: `m1/src` (crawler) and `m2/src` (parser), each with its own `tests/`
-and `docs/`. A single `requirements.txt` at the repository root covers both. All commands are run
-from the repository root, e.g. `python -m m1.src.main` and `python -B -m m2.src.parsing.cli`.
+Mã được chia theo milestone: `m1/src` (crawler) và `m2/src` (parser), mỗi phần có `tests/` và `docs/` riêng. Một file `requirements.txt` duy nhất ở thư mục gốc dùng chung cho cả hai. Mọi lệnh đều chạy từ thư mục gốc của repo, ví dụ `python -m m1.src.main` và `python -B -m m2.src.parsing.cli`.
 
-## Installation
+## Cài đặt
 
-Tested with Python 3.12; source preservation uses Python 3.11+ APIs.
+Đã kiểm thử với Python 3.12; phần lưu giữ nguồn dùng API của Python 3.11+.
 
 ```bash
 python3 -m venv .venv
@@ -114,63 +109,58 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## Configuration
+## Cấu hình
 
-All settings of a run are read from `m1/configs/baseline.yaml` by default.
-Config-internal relative paths resolve against `m1/`.
+Mặc định, mọi thiết lập của một lượt chạy được đọc từ `m1/configs/baseline.yaml`. Các đường dẫn tương đối trong cấu hình được tính theo `m1/`.
 
-- `user_agent`: put a real contact email in it (arXiv asks for a descriptive User-Agent).
-- `ids_file`: text file with one base arXiv id per line (no `vN` suffix; blank lines and `#` lines are ignored).
-  - `m1/configs/ids.txt`: small test set (first 20 ids of the assigned range).
-  - `m1/configs/team/ids_<member_id>.txt`: the full assigned range for that member.
-- `run_id`: `B_{timestamp}` starts a new run each time. Set a fixed value such as `B_run01` to resume an interrupted run: versions already `ok` are skipped and failed ones are retried.
-- `arxiv_delay_seconds`: pause between arXiv requests (keep at 3 or more).
-- `s2_max_retries`, `s2_backoff_base_seconds` (optional): retry budget for Semantic Scholar only. If unset, the shared `max_retries` and `backoff_base_seconds` apply.
-- `S2_API_KEY` (environment variable, not in the config): gives a steady 1 request/second instead of the shared pool. Never commit it.
-- `preserve_source_assets`: true by default; retain original text assets, derive parser inputs and audit filtering. Completed legacy caches require a new run or explicit recovery to receive this policy.
-- `m1/configs/baseline_pilot.yaml`: baseline B on the stratified 40-ID pilot.
+- `user_agent`: điền một email liên hệ thật (arXiv yêu cầu User-Agent có mô tả).
+- `ids_file`: file văn bản, mỗi dòng một arXiv ID gốc (không có hậu tố `vN`; dòng trống và dòng bắt đầu bằng `#` bị bỏ qua).
+  - `m1/configs/ids.txt`: tập kiểm thử nhỏ (20 ID đầu tiên của dải được giao).
+  - `m1/configs/team/ids_<member_id>.txt`: toàn bộ dải ID được giao cho thành viên đó.
+- `run_id`: `B_{timestamp}` bắt đầu một lượt chạy mới mỗi lần. Đặt giá trị cố định như `B_run01` để chạy tiếp một lượt bị gián đoạn: các version đã `ok` được bỏ qua và các version lỗi được thử lại.
+- `arxiv_delay_seconds`: thời gian nghỉ giữa các request tới arXiv (giữ từ 3 trở lên).
+- `s2_max_retries`, `s2_backoff_base_seconds` (tùy chọn): ngân sách retry chỉ áp dụng cho Semantic Scholar. Nếu không đặt, dùng `max_retries` và `backoff_base_seconds` chung.
+- `S2_API_KEY` (biến môi trường, không nằm trong cấu hình): cho tốc độ ổn định 1 request/giây thay vì dùng chung pool. Không bao giờ commit key này.
+- `preserve_source_assets`: mặc định là true; giữ lại các asset văn bản gốc, sinh đầu vào cho parser và ghi nhật ký việc lọc. Cache cũ đã hoàn tất cần chạy lại hoặc khôi phục tường minh mới áp dụng chính sách này.
+- `m1/configs/baseline_pilot.yaml`: baseline B trên pilot 40 ID phân tầng.
 
-## Usage
+## Cách dùng
 
 ```bash
 python -m m1.src.main
 python -m m1.src.main m1/configs/team/preserve_24120027.yaml
 ```
 
-## Pipeline and module contract
+## Pipeline và hợp đồng giữa các module
 
-`m1.src.main` baseline processes one paper at a time: discovery -> download (every version) -> extract/preserve/convert -> references -> storage.
-Each paper ends with one `paper` event (status, total seconds). One failing paper never stops the run.
+Baseline của `m1.src.main` xử lý từng bài một: khám phá -> tải (mọi version) -> giải nén/lưu giữ/chuyển đổi -> references -> lưu trữ.
+Mỗi bài kết thúc bằng một sự kiện `paper` (trạng thái, tổng số giây). Một bài lỗi không bao giờ làm dừng cả lượt chạy.
 
-| Module | Function | Called as |
+| Module | Hàm | Được gọi bởi |
 |---|---|---|
-| `m1/src/stages/extract.py` | `extract_paper` | called from `make_extract_hook` in `m1/src/main.py`; one measured `extract` operation per version |
-| `m1/src/stages/references.py` | `crawl_references` | called from `make_references_hook`; writes `<run_dir>/papers/<paper_key>/references.json` |
-| `m1/src/stages/storage.py` | `store_paper` | called from `make_storage_hook`; validates the paper and writes `validation.json` |
-| `m1/src/metrics.py` | `ResourceMonitor` | used by the driver to sample RAM and disk; its logs go to `metrics_events.jsonl` |
+| `m1/src/stages/extract.py` | `extract_paper` | gọi từ `make_extract_hook` trong `m1/src/main.py`; mỗi version có một thao tác `extract` được đo riêng |
+| `m1/src/stages/references.py` | `crawl_references` | gọi từ `make_references_hook`; ghi `<run_dir>/papers/<paper_key>/references.json` |
+| `m1/src/stages/storage.py` | `store_paper` | gọi từ `make_storage_hook`; kiểm tra bài và ghi `validation.json` |
+| `m1/src/metrics.py` | `ResourceMonitor` | driver dùng để lấy mẫu RAM và đĩa; log ghi vào `metrics_events.jsonl` |
 
-Rules for hooks: idempotent (skip work already done on resume), log with `logger.log(stage, status, arxiv_id=..., ...)`,
-raise on unexpected errors (the driver logs them and continues), read inputs from `<run_dir>/papers/<paper_key>/`.
-All three stages (`extract`, `references`, `storage`) are wired in `m1/src/main.py` and timed with `metrics.measure_stage`; their timings go to `metrics_events.jsonl`.
+Quy tắc cho hook: idempotent (bỏ qua phần việc đã làm khi chạy tiếp), ghi log bằng `logger.log(stage, status, arxiv_id=..., ...)`,
+raise khi gặp lỗi bất ngờ (driver sẽ ghi log và chạy tiếp), đọc đầu vào từ `<run_dir>/papers/<paper_key>/`.
+Cả ba stage (`extract`, `references`, `storage`) đều được nối vào `m1/src/main.py` và đo thời gian bằng `metrics.measure_stage`; thời gian của chúng được ghi vào `metrics_events.jsonl`.
 
-`run.json` records `started_at`, `finished_at`, `run_status` (`running`, `completed`, `interrupted`, `crashed`),
-`cache_mode` (`cold` for a new run, `warm` when resuming), `input_ids` and the environment.
+`run.json` ghi lại `started_at`, `finished_at`, `run_status` (`running`, `completed`, `interrupted`, `crashed`),
+`cache_mode` (`cold` cho lượt chạy mới, `warm` khi chạy tiếp), `input_ids` và môi trường chạy.
 
-## Milestone 2 — Integrated parser
+## Milestone 2 — Parser tích hợp
 
-M2 modules live in `m2/src/parsing`; run commands from the repository root.
-See [M2 integration and execution](m2/docs/INTEGRATION.md) for setup, CLI arguments,
-output schemas, QA, tests and current limitations. No crawling or S2 requests occur in M2.
+Các module của M2 nằm trong `m2/src/parsing`; chạy lệnh từ thư mục gốc của repo.
+Xem [tích hợp và thực thi M2](m2/docs/INTEGRATION.md) để biết cách cài đặt, tham số CLI, schema đầu ra, QA, kiểm thử và các hạn chế hiện tại. M2 không crawl hay gọi request tới S2.
 
 ```powershell
 python -B -m pytest m2/tests -q -p no:cacheprovider
 python -B -m m2.src.parsing.cli --help
 ```
 
-Fresh M1 crawls preserve original text assets and derive `.bib`/`.tex` inputs
-for M2, with a per-version filtering/conversion audit. See
-[source preservation and retry](m1/docs/SOURCE_RECOVERY.md) for fresh member
-configs and selective offline recovery. Existing corpora are not overwritten.
+Các lượt crawl M1 mới lưu giữ asset văn bản gốc và sinh đầu vào `.bib`/`.tex` cho M2, kèm nhật ký lọc/chuyển đổi theo từng version. Xem [lưu giữ nguồn và thử lại](m1/docs/SOURCE_RECOVERY.md) để biết cấu hình thành viên mới và cách khôi phục offline có chọn lọc. Corpus đã có sẽ không bị ghi đè.
 
 ## Milestone 3 — Matching
 
@@ -353,16 +343,6 @@ M3 xuất **sáu bảng Parquet phẳng** cho mỗi thành viên (một Dataset 
 
 **Phạm vi.** `papers`, `references`, `elements`, `hierarchy`, `bibtex` bao phủ cả range 5.000 bài của mỗi thành viên. `predictions` chỉ gồm các bài thuộc train/valid/test (partition dùng chung toàn nhóm); mỗi thành viên chỉ giữ dải ID của mình (Q&A M3 STT 9). Scope là `all_entries`: mỗi entry của bài thuộc split có một dòng, GT chưa biết là null và không thuộc Q; `cand_1`…`cand_5` là thứ tự xếp hạng, null nếu pool có dưới năm candidate. Một bài trích dẫn có thể trỏ tới reference nằm ngoài dải của thành viên. Schema, quan hệ giữa bảng và các bất biến của checker: [chương 7](https://rabbitvn66.github.io/intro2DS-book/dataset).
 
-**Ghi chú coverage của 24120085.** Số dòng BibTeX tập trung ở một nhóm nhỏ bài:
-
-| Range | Publication có dòng BibTeX | Publication không có dòng BibTeX | Dòng BibTeX (sau dedup) | Publication > 1.000 entry | Tỷ trọng dòng của nhóm đó |
-|---|---:|---:|---:|---:|---:|
-| 24120085 | 4.576 | 424 | 4.338.872 | 91 (2,0% số bài có dòng) | 90,6% |
-| 24120027, 24120046, 24120058 | TODO | TODO | TODO | TODO | TODO |
-
-Nguồn: `book/data/corpus_results/evidence/24120085_bibtex_volume.json` (nhánh `linh/cleanup` của repo sách; SHA-256 của `bibtex.parquet` nguồn ghi trong file). 91 bài có hơn 1.000 entry chiếm 90,6% số dòng, trung vị chỉ 62 entry mỗi bài; năm bài lớn nhất đều đi kèm file `.bib` khoảng 50 MB trong nguồn và không có dòng nào trùng khóa `(arxiv_id, citation_key)`. 424/5.000 publication không có dòng BibTeX nào. Ba range còn lại: `TODO` (chưa có số trong nguồn).
-
-Link dataset Hugging Face: xem bảng thành viên ở đầu README. Gói kết quả model dùng ở đây chưa kèm manifest export hay kết quả checker của dataset cuối, nên README không công bố số dòng/shard của bản xuất (xem [Hạn chế](#hạn-chế)).
 
 ### Tái lập
 
@@ -425,39 +405,6 @@ Catalog và feature engineering dùng chung cách hợp nhất reference theo t�
 
 Sau thay đổi này, tạo catalog mới từ nguồn M1 đã xác minh, rồi tạo lại pairs gốc và các mức mask. Đối chiếu lại CSV manual với snapshot BibTeX/reference mới, chạy lại labeling để tái tạo nhãn auto và splits, tiếp theo là chuẩn bị đầu vào, training/evaluation và export. Không ghép feature mới với artifact model hoặc kết quả đánh giá cũ.
 
-### Đối chiếu đề và Q&A đã xác minh
-
-Đã đối chiếu đề M3 và bản CSV `[IntroDS] QA Replies - 2627-1 - Milestone 3.csv` có **STT 1–11** (checksum và phiên bản file tại [bảng đối chiếu](m3/docs/REQUIREMENTS.md)). Phải phân biệt phản hồi của thầy với các lựa chọn triển khai riêng của nhóm.
-
-- **M3 Q&A STT 1 và 4.1.** Ít nhất 5 publication manual cho mỗi thành viên; quota 20 nhãn mỗi paper trong đề được tính trên các cặp entry–reference match được.
-- **M3 Q&A STT 4.1–2.** Thầy xác nhận entry không có reference tương ứng không phải sample hợp lệ trong Q. Pipeline giữ nhãn positive-only; đây là làm theo phản hồi đã đọc, dù bản đề mô tả cả all-negative rows. Paper đã dùng cho manual không được chuyển sang auto.
-- **M3 Q&A STT 4.3–4.** Chia tập chung toàn nhóm; tỷ lệ auto tính theo publication ngoài pool manual. Nhóm giữ cách chia mỗi thành viên góp một paper mỗi pool vào valid và test, và dùng ngưỡng auto valid/test 10 match như một kiểm soát chất lượng riêng.
-- **Đề và M3 Q&A STT 8.1.** Cả `all_entries` và `labeled_only` đều được chấp nhận. **Nhóm chọn** final export `all_entries`: mỗi entry của paper thuộc splits có một dòng, entry chưa có nhãn có ground truth null và không thuộc Q; `labeled_only` hiện chỉ hỗ trợ cho preview.
-- **M3 Q&A STT 2, 5, 6.** Dùng pipeline chung, trích dữ liệu theo ID range để mỗi thành viên host và nộp link riêng; được cập nhật nội dung tới hạn poster. Xác minh hạn cụ thể trên Moodle, không suy ra ngày nộp từ ngày chạy code.
-- **M3 Q&A STT 7.** Thí nghiệm che ID là kết quả phụ; kết quả chính vẫn từ pairs không mask.
-- **M3 Q&A STT 8.2.** Thầy không đặt số cặp match tối thiểu cho mỗi paper auto; `min_auto_eval_labels=10` là ngưỡng chất lượng do nhóm tự chọn cho valid/test.
-- **M3 Q&A STT 9.** Chia split trên pool chung, rồi xuất predictions theo đúng dải ID của mỗi thành viên với partition đã thống nhất.
-- **M3 Q&A STT 3, 4.7 và 10.** Nhóm được tự chọn phương pháp và định dạng nhãn trung gian; M3 không cần report/Jupyter Book riêng, nhưng cần giải thích feature, phân tích và kết quả trong README, chọn điểm nổi bật cho poster.
-- **M3 Q&A STT 11.** Cho phép thí nghiệm ứng viên mở rộng ngoài arXiv là thí nghiệm chính ngang với arXiv-only; ID Semantic Scholar có thể xuất trong predictions nếu giải thích trong Dataset Card, còn bảng references cuối vẫn chỉ giữ arXiv ID. **Code hiện tại chỉ triển khai arXiv-only** và checker không chấp nhận ID S2 trong predictions; muốn dùng lựa chọn mở rộng phải phát triển/thẩm định riêng.
-
-### Nguồn gốc nhãn và trạng thái kết quả
-
-Repo chỉ lưu source, không kèm corpus M1/M2, CSV manual đã rà hoặc artifact của một lượt thực nghiệm thật đã xác minh. Các số liệu thực nghiệm của nhóm ở mục [Kết quả](#kết-quả) lấy từ gói kết quả đã đóng gói trong repo sách (`book/data/m3/`, checksum trong `provenance.json`), không lưu ở đây. README này vẫn chưa công bố danh tính người rà. Kiểm thử dùng dữ liệu tổng hợp chỉ xác nhận hành vi của code.
-
-Thông tin cần đối chiếu khi chốt báo cáo:
-
-| Nội dung | Bằng chứng của đúng lượt chạy |
-|---|---|
-| Publication thuộc manual/auto và chủ dải ID | `manual_publications.parquet`, `auto_publications.parquet` của lượt labeling; đối chiếu `assignments.parquet` |
-| Nhãn được xác nhận | CSV manual đã rà, `labels.parquet`, `label_meta.csv` và checksum trong manifest labeling |
-| Công cụ/agent hỗ trợ và phạm vi hỗ trợ | `assisted_by` và `reason` trong CSV manual/`label_meta.csv`; trường trống có nghĩa là chưa ghi nhận |
-| Người kiểm duyệt cuối | Biên bản rà hoặc xác nhận của người rà; `member_id` chỉ là chủ nhãn, không tự chứng minh ai đã kiểm duyệt |
-| Tiêu chí và phân bố easy/hard | Quy ước của đợt rà, `difficulty` cùng `reason`; code chỉ chấp nhận `easy`, `hard` hoặc để trống, không tự suy ra độ khó |
-| Bằng chứng đối chiếu arXiv | `evidence_url` cùng `reason`, ghi rõ tiêu đề, tác giả, năm hoặc ID đã đối chiếu |
-| Quota, coverage, số paper và số entry | `quota_report.json`, `coverage_by_paper.csv` của labeling và `data_summary` trong `experiments.json` |
-| Model, MRR@5 và độ bất định | `metrics.json`, `experiments.json`, `predictions.parquet` và manifest model; metadata độ khó được sao chép/xác minh từ labeling và tự nạp khi chạy model |
-
-Hoàn thiện README, [FEATURES.md](m3/docs/FEATURES.md) và poster bằng các artifact trên sau khi chạy lại trên corpus đã chốt. Ghi kèm commit, run ID, seed, checksum manifest và phạm vi train/valid/test của từng số liệu. Không chuyển số liệu minh họa trong test thành kết quả thực nghiệm của nhóm.
 
 ### Hạn chế
 
